@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+import base64
+import html
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Iterable, List, Tuple
+
+import fitz
+from PIL import Image
+from playwright.sync_api import sync_playwright
+from pptx import Presentation
+from pptx.enum.dml import MSO_FILL
+from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+from factory.schema import Beat, Scene, ScriptMeta, SpokenLine, TTSOptions, VideoScript, save_script
+
+CHROME_MAC_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+SENTENCE_END_CHARS = "。！？!?；;"
+
+
+def split_into_spoken_sentences(text: str) -> List[str]:
+    if not text or not text.strip():
+        return []
+    result: List[str] = []
+    for raw_line in re.split(r"[\r\n\x0b]+", text):
+        cleaned = re.sub(r"\s+", " ", raw_line).strip()
+        if not cleaned:
+            continue
+        parts = re.split(r"(?<=[。！？!?；;])(?![。！？!?；;])\s*", cleaned)
+        for part in parts:
+            stripped = part.strip()
+            if not stripped:
+                continue
+            if not re.sub(r"[。！？!?；;\s]+", "", stripped):
+                continue
+            result.append(stripped)
+    return result
+
+
+def _clean_old_slides(out_dir: Path) -> None:
+    if out_dir.exists():
+        for old_png in out_dir.glob("slide_*.png"):
+            if old_png.is_file():
+                old_png.unlink()
+
+
+def _pdf_page_count(pdf_path: Path) -> int:
+    doc = fitz.open(pdf_path)
+    try:
+        return len(doc)
+    finally:
+        doc.close()
+
+
+def _render_pdf_pages_to_png(pdf_path: Path, out_dir: Path, target_size: Tuple[int, int] = (1920, 1080)) -> List[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _clean_old_slides(out_dir)
+    doc = fitz.open(pdf_path)
+    paths: List[Path] = []
+    tw, th = target_size
+    try:
+        for idx, page in enumerate(doc, start=1):
+            rect = page.rect
+            zoom = max(tw / max(rect.width, 1.0), th / max(rect.height, 1.0)) * 1.5
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            canvas = Image.new("RGB", target_size, (15, 23, 42))
+            img.thumbnail(target_size, Image.Resampling.LANCZOS)
+            ox = (tw - img.width) // 2
+            oy = (th - img.height) // 2
+            canvas.paste(img, (ox, oy))
+            out_p = out_dir / f"slide_{idx:03d}.png"
+            canvas.save(out_p, format="PNG")
+            paths.append(out_p)
+    finally:
+        doc.close()
+    return paths
+
+
+def _shape_color_hex(font_obj, default: str = "#1e293b") -> str:
+    try:
+        if font_obj and font_obj.color and font_obj.color.rgb:
+            return f"#{font_obj.color.rgb}"
+    except Exception:
+        pass
+    return default
+
+
+def _shape_fill_css(shape) -> str:
+    try:
+        fill = shape.fill
+        if fill and fill.type == MSO_FILL.SOLID and fill.fore_color and fill.fore_color.rgb:
+            return f"background:#{fill.fore_color.rgb};"
+    except Exception:
+        pass
+    return ""
+
+
+def _iter_leaf_shapes(shapes) -> Iterable:
+    for shp in shapes:
+        if shp.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shp, "shapes"):
+            yield from _iter_leaf_shapes(shp.shapes)
+        else:
+            yield shp
+
+
+def _group_child_transform(
+    group_shape,
+    parent_transform: Tuple[float, float, float, float, float, float],
+) -> Tuple[float, float, float, float, float, float]:
+    """Compose affine transform (ch_ox, ch_oy, sx, sy, dst_ox, dst_oy) from child EMUs to slide EMUs."""
+    p_ch_ox, p_ch_oy, p_sx, p_sy, p_dst_ox, p_dst_oy = parent_transform
+    try:
+        xfrm = group_shape._element.grpSpPr.xfrm
+        if xfrm is not None and xfrm.off is not None and xfrm.ext is not None and xfrm.chOff is not None and xfrm.chExt is not None:
+            gx = float(xfrm.off.x)
+            gy = float(xfrm.off.y)
+            gw = float(xfrm.ext.cx)
+            gh = float(xfrm.ext.cy)
+            cx = float(xfrm.chOff.x)
+            cy = float(xfrm.chOff.y)
+            cw = float(xfrm.chExt.cx)
+            ch = float(xfrm.chExt.cy)
+            local_sx = (gw / cw) if cw > 0 else 1.0
+            local_sy = (gh / ch) if ch > 0 else 1.0
+            dst_ox = p_dst_ox + (gx - p_ch_ox) * p_sx
+            dst_oy = p_dst_oy + (gy - p_ch_oy) * p_sy
+            return (cx, cy, p_sx * local_sx, p_sy * local_sy, dst_ox, dst_oy)
+    except Exception:
+        pass
+    return parent_transform
+
+
+def _render_single_shape_html(
+    shape,
+    sw: float,
+    sh: float,
+    title_shape,
+    transform: Tuple[float, float, float, float, float, float] = (0.0, 0.0, 1.0, 1.0, 0.0, 0.0),
+) -> str:
+    # Recursively expand group shapes if encountered
+    if shape.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shape, "shapes"):
+        child_tf = _group_child_transform(shape, transform)
+        return "".join(_render_single_shape_html(sub, sw, sh, title_shape, child_tf) for sub in shape.shapes)
+
+    ch_ox, ch_oy, sx, sy, dst_ox, dst_oy = transform
+    raw_left = dst_ox + (float(shape.left or 0) - ch_ox) * sx
+    raw_top = dst_oy + (float(shape.top or 0) - ch_oy) * sy
+    raw_width = float(shape.width or 0) * sx
+    raw_height = float(shape.height or 0) * sy
+
+    left_pct = (raw_left / sw) * 100.0
+    top_pct = (raw_top / sh) * 100.0
+    width_pct = (raw_width / sw) * 100.0
+    height_pct = (raw_height / sh) * 100.0
+    fill_css = _shape_fill_css(shape)
+    box_style = (
+        f"position:absolute;left:{left_pct:.3f}%;top:{top_pct:.3f}%;"
+        f"width:{width_pct:.3f}%;height:{height_pct:.3f}%;box-sizing:border-box;{fill_css}"
+    )
+
+    if shape.shape_type == MSO_SHAPE_TYPE.PICTURE or hasattr(shape, "image"):
+        try:
+            blob = shape.image.blob
+            mime = html.escape(shape.image.content_type or "image/png", quote=True)
+            b64 = base64.b64encode(blob).decode("ascii")
+            return (
+                f'<div style="{box_style}display:flex;align-items:center;justify-content:center;">'
+                f'<img src="data:{mime};base64,{b64}" style="max-width:100%;max-height:100%;object-fit:contain;" />'
+                f"</div>"
+            )
+        except Exception:
+            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                return ""
+
+    if getattr(shape, "has_table", False):
+        rows_html: List[str] = []
+        for r_idx, row in enumerate(shape.table.rows):
+            tag = "th" if r_idx == 0 else "td"
+            cell_parts: List[str] = []
+            for c in row.cells:
+                if getattr(c, "is_spanned", False):
+                    continue
+                span_attrs = ""
+                if getattr(c, "span_width", 1) > 1:
+                    span_attrs += f' colspan="{int(c.span_width)}"'
+                if getattr(c, "span_height", 1) > 1:
+                    span_attrs += f' rowspan="{int(c.span_height)}"'
+                cell_parts.append(
+                    f'<{tag}{span_attrs} style="border:1px solid #cbd5e1;padding:10px 14px;font-size:22px;">'
+                    f"{html.escape(c.text.strip())}</{tag}>"
+                )
+            rows_html.append(f"<tr>{''.join(cell_parts)}</tr>")
+        return (
+            f'<div style="{box_style}overflow:hidden;">'
+            f'<table style="width:100%;border-collapse:collapse;background:#f8fafc;color:#0f172a;">'
+            f"{''.join(rows_html)}</table></div>"
+        )
+
+    if getattr(shape, "has_text_frame", False):
+        is_title = title_shape is not None and shape == title_shape
+        paras_html: List[str] = []
+        non_empty_paras = [p for p in shape.text_frame.paragraphs if p.text.strip()]
+        for p in non_empty_paras:
+            txt = p.text.strip()
+            default_pt = 44 if is_title else 26
+            pt_size = default_pt
+            color_hex = "#0f172a" if is_title else "#334155"
+            bold = is_title
+            if p.font and p.font.size:
+                pt_size = max(14, int(p.font.size.pt * 1.33))
+            if p.font and p.font.bold is not None:
+                bold = bool(p.font.bold)
+            color_hex = _shape_color_hex(p.font, color_hex)
+            for run in p.runs:
+                if not run.text or not run.text.strip():
+                    continue
+                if run.font and run.font.size:
+                    pt_size = max(14, int(run.font.size.pt * 1.33))
+                color_hex = _shape_color_hex(run.font, color_hex)
+                if run.font and run.font.bold:
+                    bold = True
+                break
+            indent = int(p.level or 0) * 28
+            bullet = "• " if (not is_title and len(non_empty_paras) > 1) else ""
+            weight = 700 if bold else 400
+            paras_html.append(
+                f'<div style="font-size:{pt_size}px;font-weight:{weight};color:{color_hex};'
+                f'margin-left:{indent}px;margin-bottom:12px;line-height:1.4;">'
+                f"{bullet}{html.escape(txt)}</div>"
+            )
+        if paras_html:
+            return f'<div style="{box_style}padding:8px 12px;">{"".join(paras_html)}</div>'
+
+    if fill_css:
+        return f'<div style="{box_style}"></div>'
+
+    return ""
+
+
+def _slide_to_html(prs: Presentation, slide, target_size: Tuple[int, int] = (1920, 1080)) -> str:
+    sw = float(prs.slide_width or 12192000)
+    sh = float(prs.slide_height or 6858000)
+    tw, th = target_size
+
+    scale = min(tw / max(sw, 1.0), th / max(sh, 1.0))
+    stage_w = max(1, int(round(sw * scale)))
+    stage_h = max(1, int(round(sh * scale)))
+    stage_left = (tw - stage_w) // 2
+    stage_top = (th - stage_h) // 2
+
+    slide_bg_css = "background: #ffffff;"
+    try:
+        fill = slide.background.fill
+        if fill.type == MSO_FILL.SOLID and fill.fore_color and fill.fore_color.rgb:
+            slide_bg_css = f"background: #{fill.fore_color.rgb};"
+    except Exception:
+        pass
+
+    title_shape = slide.shapes.title
+    elements = [_render_single_shape_html(shape, sw, sh, title_shape) for shape in slide.shapes]
+
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  html, body {{
+    margin: 0; padding: 0; width: {tw}px; height: {th}px; overflow: hidden;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, sans-serif;
+    background: #0f172a;
+  }}
+  .slide-root {{
+    position: absolute;
+    left: {stage_left}px;
+    top: {stage_top}px;
+    width: {stage_w}px;
+    height: {stage_h}px;
+    overflow: hidden;
+    {slide_bg_css}
+  }}
+</style></head>
+<body><div class="slide-root">{''.join(elements)}</div></body></html>"""
+
+
+def _render_pptx_via_chrome(prs: Presentation, out_dir: Path, target_size: Tuple[int, int] = (1920, 1080)) -> List[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _clean_old_slides(out_dir)
+    tw, th = target_size
+    paths: List[Path] = []
+    launch_kwargs = {"headless": True}
+    if CHROME_MAC_PATH.exists():
+        launch_kwargs["executable_path"] = str(CHROME_MAC_PATH)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            page = browser.new_page(viewport={"width": tw, "height": th}, device_scale_factor=1)
+            for idx, slide in enumerate(prs.slides, start=1):
+                doc_html = _slide_to_html(prs, slide, target_size=target_size)
+                page.set_content(doc_html, wait_until="load")
+                out_p = out_dir / f"slide_{idx:03d}.png"
+                page.screenshot(path=str(out_p), type="png")
+                paths.append(out_p)
+        finally:
+            browser.close()
+    return paths
+
+
+def _build_fallback_draft_text(title: str, body_items: List[str]) -> str:
+    segments: List[str] = []
+    for raw in [title, *body_items[:4]]:
+        cleaned = (raw or "").strip()
+        if not cleaned:
+            continue
+        if cleaned[-1] not in SENTENCE_END_CHARS:
+            cleaned += "。"
+        segments.append(cleaned)
+    return "".join(segments)
+
+
+def ingest_ppt_preserve(
+    deck_path: Path,
+    project_dir: Path,
+    tts_profile: str = "free",
+) -> VideoScript:
+    """Mode A: Render original PPT/PDF slides as high-res PNGs and scaffold slide_deck script.yaml."""
+    deck_path = Path(deck_path).resolve()
+    project_dir = Path(project_dir).resolve()
+    if not deck_path.exists():
+        raise FileNotFoundError(f"未找到课件文件: {deck_path}")
+
+    slides_out_dir = project_dir / "work" / "ppt_slides"
+    ext = deck_path.suffix.lower()
+
+    slide_texts: List[Tuple[str, List[str], str]] = []
+    slide_pngs: List[Path] = []
+
+    if ext == ".pdf":
+        slide_pngs = _render_pdf_pages_to_png(deck_path, slides_out_dir)
+        doc = fitz.open(deck_path)
+        try:
+            for page in doc:
+                lines = [ln.strip() for ln in page.get_text("text").splitlines() if ln.strip()]
+                raw_title = lines[0] if lines else ""
+                body = lines[1:] if len(lines) > 1 else []
+                slide_texts.append((raw_title, body, ""))
+        finally:
+            doc.close()
+    elif ext == ".pptx":
+        prs = Presentation(str(deck_path))
+        expected_slides = len(prs.slides)
+        if expected_slides == 0:
+            raise ValueError(f"PPTX 课件没有任何幻灯片页: {deck_path}")
+        for slide in prs.slides:
+            raw_title = ""
+            if slide.shapes.title and slide.shapes.title.text.strip():
+                raw_title = slide.shapes.title.text.strip()
+            body: List[str] = []
+            for shp in _iter_leaf_shapes(slide.shapes):
+                if slide.shapes.title is not None and shp == slide.shapes.title:
+                    continue
+                if getattr(shp, "has_text_frame", False):
+                    for para in shp.text_frame.paragraphs:
+                        t = para.text.strip()
+                        if t:
+                            body.append(t)
+                elif getattr(shp, "has_table", False):
+                    for row in shp.table.rows:
+                        cells = [re.sub(r"\s+", " ", c.text).strip() for c in row.cells if c.text and c.text.strip()]
+                        if cells:
+                            body.append("，".join(cells))
+            notes = ""
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                notes = slide.notes_slide.notes_text_frame.text.strip()
+            slide_texts.append((raw_title, body, notes))
+
+        companion_pdf = deck_path.with_suffix(".pdf")
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if companion_pdf.exists() and _pdf_page_count(companion_pdf) == expected_slides:
+            slide_pngs = _render_pdf_pages_to_png(companion_pdf, slides_out_dir)
+        elif soffice:
+            try:
+                with tempfile.TemporaryDirectory() as tmp_pdf_dir:
+                    subprocess.run(
+                        [soffice, "--headless", "--convert-to", "pdf", "--outdir", tmp_pdf_dir, str(deck_path)],
+                        check=True,
+                        capture_output=True,
+                    )
+                    converted = Path(tmp_pdf_dir) / f"{deck_path.stem}.pdf"
+                    if converted.exists() and _pdf_page_count(converted) == expected_slides:
+                        slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
+            except Exception:
+                slide_pngs = []
+        if not slide_pngs:
+            slide_pngs = _render_pptx_via_chrome(prs, slides_out_dir)
+    else:
+        raise ValueError(f"不支持的课件格式: {deck_path.suffix}（请提供 .pptx 或 .pdf）")
+
+    if not slide_pngs:
+        raise ValueError(f"未能从课件导出任何页面: {deck_path}")
+
+    scenes: List[Scene] = []
+    context_md_lines = [
+        f"# PPT 原画直录导入摘要：`{deck_path.name}`",
+        "",
+        f"- 总页数：**{len(slide_pngs)} 页**",
+        "- 画面模式：**模式 A（原版 PPT 画面直录 `slide_deck` + 底部 12% 独立防遮挡字幕带）**",
+        "",
+    ]
+
+    for idx, (png_path, (raw_title, body_items, notes)) in enumerate(zip(slide_pngs, slide_texts), start=1):
+        display_title = raw_title or f"第 {idx} 页"
+        rel_png = png_path.relative_to(project_dir).as_posix()
+        if notes:
+            sentences = split_into_spoken_sentences(notes)
+            source_tag = "来自 PPT 原生演讲者备注"
+        else:
+            merged = _build_fallback_draft_text(raw_title, body_items)
+            sentences = split_into_spoken_sentences(merged) if merged else [f"下面来看第 {idx} 页内容。"]
+            source_tag = "本页无备注，已根据页面文字提取初稿（建议按口语润色）"
+
+        if not sentences:
+            sentences = [f"下面来看第 {idx} 页内容。"]
+
+        spoken_lines = [SpokenLine(text=s) for s in sentences]
+        scene = Scene(
+            id=f"s{idx:02d}",
+            template="slide_deck",
+            title=display_title,
+            slide_image=rel_png,
+            framing="safe",
+            beats=[Beat(id="b01", lines=spoken_lines)],
+        )
+        scenes.append(scene)
+        context_md_lines.extend(
+            [
+                f"## 第 {idx:02d} 页：{display_title}",
+                f"- 页面画布：`{rel_png}`",
+                f"- 讲稿来源：{source_tag}",
+                "- 口播初稿：",
+                *[f"  - {ln.text}" for ln in spoken_lines],
+                "",
+            ]
+        )
+
+    deck_title = (slide_texts[0][0] if slide_texts and slide_texts[0][0] else "") or deck_path.stem
+    script = VideoScript(
+        meta=ScriptMeta(
+            title=deck_title,
+            aspect_ratio="16:9",
+            theme="tech-dark",
+            tts=TTSOptions(profile=tts_profile),
+        ),
+        scenes=scenes,
+    )
+    (project_dir / "ingested_context.md").write_text("\n".join(context_md_lines), encoding="utf-8")
+    save_script(script, project_dir / "script.yaml")
+    return script
