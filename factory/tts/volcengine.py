@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import base64
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Dict
+
+import httpx
+
+from factory.config import FactoryConfig, ResolvedVoice
+from factory.tts.base import SAMPLE_RATE, TTSProvider, write_pcm16_to_wav
+
+VOLC_V3_UNIDIRECTIONAL_URL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
+
+
+class VolcengineTTSProvider(TTSProvider):
+    """Volcengine Doubao Speech LLM V3 HTTP Chunked 24kHz PCM provider (Seed-TTS 2.0 & Seed-ICL 2.0)."""
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        voice: ResolvedVoice,
+        speed: float,
+        config: FactoryConfig,
+    ) -> None:
+        super().__init__(cache_dir=cache_dir, voice=voice, speed=speed)
+        self.config = config
+        self.client = httpx.Client(timeout=45.0)
+
+    def _build_headers(self) -> Dict[str, str]:
+        api_key = self.config.get("VOLC_API_KEY")
+        app_id = self.config.get("VOLC_APP_ID")
+        access_key = self.config.get("VOLC_ACCESS_KEY")
+        resource_id = self.voice.resource_id or self.config.get("VOLC_RESOURCE_ID", "seed-tts-2.0")
+
+        headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "X-Api-Resource-Id": resource_id,
+            "X-Api-Request-Id": str(uuid.uuid4()),
+        }
+        if api_key:
+            headers["X-Api-Key"] = api_key
+        elif app_id and access_key:
+            headers["X-Api-App-Id"] = app_id
+            headers["X-Api-Access-Key"] = access_key
+        else:
+            raise RuntimeError(
+                "未检测到火山豆包语音密钥！请在项目根目录 `.env` 中配置 `VOLC_API_KEY`（或旧版 `VOLC_APP_ID` + `VOLC_ACCESS_KEY`），"
+                "或者改用免费语音档位 `--tts free`。"
+            )
+        return headers
+
+    def _synthesize_to_wav(self, text: str, dst_wav: Path) -> None:
+        speech_rate = max(-50, min(100, int(round((self.speed - 1.0) * 100))))
+        payload = {
+            "user": {"uid": "video-recording-factory"},
+            "req_params": {
+                "text": text,
+                "speaker": self.voice.voice,
+                "audio_params": {
+                    "format": "pcm",
+                    "sample_rate": SAMPLE_RATE,
+                    "speech_rate": speech_rate,
+                },
+            },
+        }
+
+        # Fail fast without retry sleep if credentials are not configured
+        initial_headers = self._build_headers()
+
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                headers = initial_headers if attempt == 0 else self._build_headers()
+                pcm_chunks = bytearray()
+                with self.client.stream("POST", VOLC_V3_UNIDIRECTIONAL_URL, headers=headers, json=payload) as resp:
+                    log_id = resp.headers.get("X-Tt-Logid", "")
+                    if resp.status_code >= 500 or resp.status_code == 429:
+                        raise RuntimeError(f"HTTP {resp.status_code} (logid={log_id})")
+                    if resp.status_code != 200:
+                        raw_body = resp.read()
+                        body_txt = (
+                            raw_body.decode("utf-8", errors="replace")
+                            if isinstance(raw_body, (bytes, bytearray))
+                            else str(raw_body)
+                        )
+                        raise ValueError(
+                            f"火山豆包 TTS 请求被拒绝 HTTP {resp.status_code} (logid={log_id}): {body_txt}"
+                        )
+
+                    for raw_line in resp.iter_lines():
+                        line = (
+                            raw_line.decode("utf-8", errors="replace")
+                            if isinstance(raw_line, (bytes, bytearray))
+                            else raw_line
+                        ).strip()
+                        if not line:
+                            continue
+                        pkt = json.loads(line)
+                        code = pkt.get("code", 0)
+                        if code == 20000000:
+                            break
+                        if code != 0:
+                            raise ValueError(
+                                f"火山豆包 TTS 错误码 {code} (logid={log_id}, resource={headers['X-Api-Resource-Id']}, "
+                                f"speaker={self.voice.voice}): {pkt.get('message')}"
+                            )
+                        b64_audio = pkt.get("data")
+                        if b64_audio:
+                            pcm_chunks.extend(base64.b64decode(b64_audio))
+
+                if not pcm_chunks:
+                    raise RuntimeError("火山豆包 TTS 返回了空的 PCM 音频流")
+                write_pcm16_to_wav(bytes(pcm_chunks), dst_wav, trim=True)
+                return
+            except ValueError:
+                raise
+            except Exception as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(1.0 * (2**attempt))
+        raise RuntimeError(f"火山豆包 TTS 合成失败（已重试 3 次）: {last_err}")
+
+    def close(self) -> None:
+        self.client.close()
