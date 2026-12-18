@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Literal, Optional, Tuple
+
+import yaml
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+TemplateType = Literal[
+    "slide_deck",
+    "hero",
+    "section",
+    "bullets",
+    "split_media",
+    "flow",
+    "comparison",
+    "quote_code",
+    "summary",
+]
+AspectRatioType = Literal["16:9", "9:16"]
+ThemeType = Literal["tech-dark", "biz-light", "warm-paper"]
+
+
+class TTSOptions(BaseModel):
+    profile: str = "free"
+    provider: str = ""
+    voice: str = ""
+    resource_id: str = ""
+    speed: float = Field(default=1.0, ge=0.7, le=1.4)
+
+
+class PacingOptions(BaseModel):
+    scene_lead_in_ms: int = Field(default=250, ge=0, le=3000)
+    inter_line_ms: int = Field(default=180, ge=0, le=2000)
+    scene_tail_out_ms: int = Field(default=350, ge=0, le=3000)
+
+
+class ScriptMeta(BaseModel):
+    title: str
+    subtitle: str = ""
+    aspect_ratio: AspectRatioType = "16:9"
+    fps: int = Field(default=30, ge=24, le=60)
+    theme: ThemeType = "tech-dark"
+    tts: TTSOptions = Field(default_factory=TTSOptions)
+    pacing: PacingOptions = Field(default_factory=PacingOptions)
+
+    @property
+    def dimensions(self) -> Tuple[int, int]:
+        return (1920, 1080) if self.aspect_ratio == "16:9" else (1080, 1920)
+
+
+class SpotlightRect(BaseModel):
+    x: float = Field(ge=0.0, le=100.0)
+    y: float = Field(ge=0.0, le=100.0)
+    w: float = Field(gt=0.0, le=100.0)
+    h: float = Field(gt=0.0, le=100.0)
+
+
+class SpokenLine(BaseModel):
+    text: str
+    tts_text: str = ""
+
+    @field_validator("text")
+    @classmethod
+    def text_not_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("口播台词 line.text 不能为空")
+        return cleaned
+
+    @property
+    def effective_tts_text(self) -> str:
+        return (self.tts_text.strip() or self.text).strip()
+
+
+class Beat(BaseModel):
+    id: str
+    reveal_index: Optional[int] = None
+    target: str = ""
+    spotlight: Optional[SpotlightRect] = None
+    highlight_lines: List[int] = Field(default_factory=list)
+    lines: List[SpokenLine] = Field(min_length=1)
+
+
+class BulletItem(BaseModel):
+    title: str
+    detail: str = ""
+    badge: str = ""
+    value: str = ""
+
+
+class ComparisonRow(BaseModel):
+    dimension: str = ""
+    left: str
+    right: str
+
+
+class Scene(BaseModel):
+    id: str
+    template: TemplateType
+    tag: str = ""
+    section_title: str = ""
+    chapter_number: str = ""
+    chapters: List[str] = Field(default_factory=list)
+    title: str = ""
+    subtitle: str = ""
+    # slide_deck fields
+    slide_image: str = ""
+    framing: Literal["safe", "full"] = "safe"
+    # split_media fields
+    media_path: str = ""
+    media_caption: str = ""
+    media_side: Literal["left", "right"] = "right"
+    # bullets / flow / summary items
+    items: List[BulletItem] = Field(default_factory=list)
+    # comparison fields
+    left_title: str = "传统方案"
+    right_title: str = "优化方案"
+    rows: List[ComparisonRow] = Field(default_factory=list)
+    # quote_code fields
+    quote: str = ""
+    author: str = ""
+    code: str = ""
+    code_lang: str = ""
+    notes: List[str] = Field(default_factory=list)
+    beats: List[Beat] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_template_requirements(self) -> "Scene":
+        if self.template == "slide_deck" and not self.slide_image.strip():
+            raise ValueError(f"Scene '{self.id}' 使用 slide_deck 模板时必须指定 slide_image")
+        if self.template == "split_media" and not self.media_path.strip():
+            raise ValueError(f"Scene '{self.id}' 使用 split_media 模板时必须指定 media_path")
+        return self
+
+
+class VideoScript(BaseModel):
+    meta: ScriptMeta
+    scenes: List[Scene] = Field(min_length=1)
+
+
+class SubtitleCue(BaseModel):
+    index: int
+    text: str
+    global_start_ms: int
+    global_end_ms: int
+    local_start_ms: int
+    local_end_ms: int
+
+
+class BeatTiming(BaseModel):
+    beat_id: str
+    beat_index: int
+    reveal_index: Optional[int] = None
+    spotlight: Optional[SpotlightRect] = None
+    highlight_lines: List[int] = Field(default_factory=list)
+    local_start_ms: int
+    local_end_ms: int
+    anim_end_ms: int
+
+
+class SceneTimeline(BaseModel):
+    scene_id: str
+    scene_index: int
+    start_sample: int
+    end_sample: int
+    start_ms: int
+    end_ms: int
+    duration_ms: int
+    frame_count: int
+    audio_path: str
+    beats: List[BeatTiming]
+    subtitles: List[SubtitleCue]
+
+
+class TimelineManifest(BaseModel):
+    sample_rate: int = 24000
+    fps: int = 30
+    width: int = 1920
+    height: int = 1080
+    total_samples: int
+    total_duration_ms: int
+    total_frames: int
+    voice_summary: Dict[str, str] = Field(default_factory=dict)
+    scenes: List[SceneTimeline]
+
+
+def load_script(path: Path) -> VideoScript:
+    p = Path(path)
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    return VideoScript.model_validate(raw)
+
+
+def save_script(script: VideoScript, path: Path) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    dumped = yaml.safe_dump(
+        script.model_dump(exclude_defaults=False),
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+    )
+    p.write_text(dumped, encoding="utf-8")
