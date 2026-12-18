@@ -1,33 +1,40 @@
 # 视频录制工厂（Video Recording Factory）系统设计规格书
 
-- **日期**：2026-12-18
+- **日期**：2026-12-18（v1.1 修订：新增 PPT 双模式直录/重排 & 免费+收费个人声音克隆双轨语音体系）
 - **适用硬件与系统基线**：macOS（Apple M1 · 8GB 统一内存 · Python 3.14 · Google Chrome · FFmpeg `h264_videotoolbox`）
-- **核心定位**：面向“多格式文档素材 + 自然语言需求 → 带结构化动态图文、拟真语音与毫秒级一一对应字幕的高清讲解视频”的本地确定性生产工厂，同时支持 **1~5 分钟常规视频**与 **20~30 分钟长视频**，支持 **`16:9` 横屏**与 **`9:16` 竖屏**双画幅切换。
+- **核心定位**：面向“多格式文档 / **PPT 幻灯片**素材 + 自然语言需求 → 带结构化动态图文（或原版 PPT 页面）、配音与毫秒级一一对应字幕的高清讲解视频”的本地确定性生产工厂，同时支持 **1~5 分钟常规视频**与 **20~30 分钟长视频**，支持 **`16:9` 横屏**与 **`9:16` 竖屏**双画幅切换。
 
 ---
 
 ## 1. 设计目标与边界（Goals & Non-Goals）
 
 ### 1.1 核心目标
-1. **两阶段可控生产（支持一键直出）**：
-   - **阶段一（素材解析与分镜编导）**：解析用户提供的 Markdown、TXT、PDF、DOCX 与图片素材，结合用户需求生成唯一分镜真源 `script.yaml` 及人类易读的 `script_preview.md`（含每页模板、画面文字、逐句口播与预估时长），供用户在消耗 TTS 额度与渲染算力前审阅确认；同时支持 `--auto` 参数跳过确认直接出片。
-   - **阶段二（自动配音、对齐与切片渲染）**：全自动完成逐句语音合成、采样级时间轴计算、确定性分镜切片渲染、无损合片与自动质检。
-2. **“音-字-画”毫秒级零误差一一对应**：
-   - 以合成语音的 **24,000 Hz 16-bit 单声道 PCM 真实采样数**作为唯一时间轴基准（彻底消除 MP3 编码帧填充在 30 分钟长视频中造成的数秒累积漂移）。
-   - 画面上的要点卡片/流程节点弹出时机、画面底部烧录字幕、以及导出的独立 `.srt` 字幕共享同一份 `timeline.json` 毫秒时间戳。
-3. **火山引擎 / 豆包语音大模型（Seed-TTS 2.0）原生接入 + 多引擎可插拔**：
-   - 默认主力采用火山豆包语音合成大模型 V3 HTTP 单向流式接口（`seed-tts-2.0` / `seed-icl-2.0`），原生获取 `24000Hz PCM` 音频流。
-   - 内置 `edge-tts`（免费免 Key 在线神经语音）与 `macos_say`（系统离线秒级草稿合成）作为可插拔备选与无 Key 测试引擎。
-4. **20~30 分钟长视频在 M1 8GB 内存下的高性能与增量重渲**：
-   - 采用**分镜切片（Scene Slice）+ 动画期 30fps 确定性截帧 + 朗读稳态期内存帧缓冲复用 + Apple `h264_videotoolbox` 硬件编码**，保证内存占用恒定，20~30 分钟 1080p 视频在 1~3 分钟内完成渲染。
-   - 单句语音与单页分镜视频均按内容 SHA-256 哈希缓存；修改任意一句话仅重配该句音频、重渲该页分镜切片，其余切片通过 `ffmpeg concat -c copy` 秒级无损合片。
+1. **支持通用文档 + PPT 幻灯片的双模式输入与两阶段生产**：
+   - **通用文档输入**：解析 Markdown、TXT、PDF、DOCX 与图片素材，自动编排分镜与逐句讲稿。
+   - **PPT 专属双模式（`.pptx` 及 PPT 导出的 `.pdf`）**：
+     - **原画直录模式（`preserve`）**：完整保留原 PPT 每页视觉画面，自动抽取页面文字与**演讲者备注（Speaker Notes）**生成或复用逐页讲稿；采用**“上方 88% 原版 PPT 画布 + 底部 12% 独立防遮挡字幕带”**布局（可选全屏模式），并支持随每句口播在 PPT 画面上打**局部高亮聚光框（Spotlight）**。
+     - **动态重排模式（`remix`）**：无损提取 `.pptx` 每页标题、正文层级、表格、备注及**所有内嵌高清原图**，拆解重构为逐句弹卡片/图表的动态讲解画面（亦可将横屏 PPT 一键重排为 `9:16` 竖屏短视频）。
+   - **两阶段可控流水线**：阶段一产出 `script.yaml` + 易读的 `script_preview.md` 供审阅确认（支持 `--auto` 一键直出）；阶段二自动配音、对齐、切片渲染与合片。
+2. **“免费 + 收费（含个人声音复制/克隆）”双轨可插拔语音体系**：
+   - **免费轨（零成本日常主力，免 API Key）**：
+     - **`edge`（微软 Edge Neural TTS）**：完全免费、无需注册，提供高质量中文神经网络男/女声（云希/晓晓/云健等），不限时长零费用。
+     - **`macos_say`（系统离线语音）**：断网可用，数秒合成 30 分钟长片草稿用于排期预览。
+   - **收费高阶轨（高拟真播客级 + 个人语音复制/声音克隆）**：
+     - **`volcengine`（火山引擎 · 豆包语音大模型 V3）**：支持 `seed-tts-2.0` 官方高表现力大模型音色，以及 **`seed-icl-2.0` 个人声音复刻大模型**（仅需录制 5~20 秒个人清晰语音，通过内置 `clone-voice` 命令即可复制你本人的声音并用你的声音录制整部视频）。
+   - **一键切换档位**：每期视频甚至每个分镜均可自由指定 `--tts free`（免费 `edge`）、`--tts pro`（豆包精品音色）或 `--tts my-voice`（你克隆的个人音色）。
+3. **“音-字-画”毫秒级零误差一一对应**：
+   - 不论使用免费轨还是收费轨，所有单句音频统一归一化为 **24,000 Hz 16-bit 单声道 PCM WAV**，以真实采样点数反算全局唯一 `timeline.json`（彻底消除 MP3 帧头填充在 30 分钟长视频中的数秒累积漂移）。
+   - 画面元素弹出/高亮框移动、底部烧录字幕、以及导出的独立 `.srt` 字幕共享同一份毫秒时间戳。
+4. **20~30 分钟长视频在 M1 8GB 内存下的高性能与单句增量重渲**：
+   - 采用**分镜切片（Scene Slice）+ 动画期 30fps 确定性截帧 + 朗读稳态期内存帧缓冲复用 + Apple `h264_videotoolbox` 硬件编码**，内存占用恒定，20~30 分钟 1080p 视频 1~3 分钟渲染完毕。
+   - 单句语音与单页分镜视频均按内容 SHA-256 缓存；改 25 分钟视频里的一句话仅重配 1 句音频、重渲 1 个分镜切片，其余通过 `ffmpeg concat -c copy` 秒级无损合片。
 5. **免 `libass` 依赖的高清字幕交付**：
-   - 针对 macOS Homebrew 默认 FFmpeg 未编译 `libass` / `drawtext` 的环境现状，在 HTML 视觉舞台底部直接内建高对比度毛玻璃字幕层（驱动烧录版 `.mp4`），并同时产出纯净无烧录版 `.clean.mp4`（内封 `mov_text` 软字幕轨）与独立 `.srt` 字幕文件。
+   - 针对本机 Homebrew FFmpeg 未编译 `libass` 的现状，在 HTML 视觉舞台底部直接内建高对比度毛玻璃字幕层（产出烧录版 `.mp4`），并同时产出纯净无烧录版 `.clean.mp4`（内封 `mov_text` 软字幕轨）与独立 `.srt` 字幕文件。
 
 ### 1.2 非目标（YAGNI 边界）
-- 第一版不开发重型在线多租户 Web 后台管理界面（交互以 Agent 对话 + 清晰的 `script.yaml` / `script_preview.md` + CLI 工具链完成）。
-- 不在本机 8GB 内存中驻留 4GB+ 的重型本地 TTS 大模型或重型扩散生成式视频模型。
-- 不依赖生成式 AI 画整页含文字的 PPT 图片（避免中文错字、模糊与不可局部编辑问题），所有结构化文字与图表均由 HTML/CSS/SVG 确定性渲染。
+- 第一版不开发重型多租户 Web 后台（以 Agent 对话 + 清晰的 `script.yaml` / `script_preview.md` + CLI 工具链完成）。
+- 不在本机 8GB 内存中驻留 4GB+ 的重型本地语音大模型（个人声音克隆走云端 `seed-icl-2.0`，不占本地内存）。
+- 不依赖生图大模型画整页含小字的 PPT 图，保证中文字体锐利零错字。
 
 ---
 
@@ -35,40 +42,44 @@
 
 ```text
 视频录制工厂/
-├── .env.example                    # 环境变量配置示例（火山豆包语音 Key、音色等）
-├── .gitignore                      # 忽略密钥、缓存及大体积中间媒体文件
-├── README.md                       # 工厂快速上手、音色配置与日常投喂指南
+├── .env.example                    # 火山豆包语音 & 个人克隆音色配置示例（免费轨无需配置）
+├── .gitignore                      # 忽略密钥、音色样本缓存及大体积中间媒体文件
+├── README.md                       # 工厂快速上手、免费/收费切换、个人声音克隆与 PPT 录制指南
 ├── docs/superpowers/specs/         # 设计规格与实施计划文档
 ├── factory/                        # Python 核心引擎包
 │   ├── __init__.py
-│   ├── config.py                   # .env 与运行参数加载（支持项目级覆盖）
-│   ├── schema.py                   # Pydantic v2 分镜脚本与时间轴数据模型及校验器
-│   ├── ingest.py                   # 多格式素材提取器（MD/TXT/PDF/DOCX/图片尺寸元数据）
+│   ├── config.py                   # .env、预设档位（free / pro / my-voice）与音色档案管理
+│   ├── schema.py                   # Pydantic v2 分镜脚本（9 类模板）与时间轴数据模型校验
+│   ├── ingest.py                   # 通用文档提取器（MD/TXT/PDF/DOCX/图片元数据）
+│   ├── ppt_ingest.py               # PPTX/幻灯片PDF 专用解析器（备注/图文拆解 & 高清幻灯片栅格化）
 │   ├── preview.py                  # 从 script.yaml 生成人类审阅版 script_preview.md
 │   ├── tts/
-│   │   ├── __init__.py
-│   │   ├── base.py                 # TTSProvider 抽象基类与 SHA-256 PCM WAV 缓存层
-│   │   ├── volcengine.py           # 火山豆包 Seed-TTS V3 HTTP Chunked 原生 PCM 驱动
-│   │   ├── edge.py                 # 微软 edge-tts 免费免 Key 驱动（统一转 24kHz PCM WAV）
-│   │   └── macos_say.py            # macOS say 离线秒级草稿驱动（统一转 24kHz PCM WAV）
-│   ├── timeline.py                 # PCM 采样级拼接、时间轴计算与 SRT 生成器
+│   │   ├── __init__.py             # Provider 路由工厂（支持 free / pro / my-voice 别名解析）
+│   │   ├── base.py                 # TTSProvider 抽象基类与 SHA-256 24kHz PCM WAV 缓存层
+│   │   ├── edge.py                 # 【免费主力】微软 edge-tts 免 Key 驱动（转 24kHz PCM WAV）
+│   │   ├── macos_say.py            # 【免费离线草稿】macOS say 秒级驱动（转 24kHz PCM WAV）
+│   │   ├── volcengine.py           # 【收费高阶+克隆合成】豆包 Seed-TTS 2.0 / Seed-ICL 2.0 驱动
+│   │   └── volc_clone.py           # 【个人声音复制】豆包 V3 声音复刻上传、状态查询与试听样音保存
+│   ├── timeline.py                 # PCM 采样级拼接、800-sample 帧对齐补齐与 SRT 生成器
 │   ├── renderer.py                 # Playwright Chrome 确定性帧步进 + 稳态帧复用 + 硬件编码器
 │   ├── assembler.py                # FFmpeg 切片无损拼接、-16 LUFS 响度标准化、软字幕封装
 │   ├── qa.py                       # 交付前自动质检与 Contact Sheet 缩略总览图生成
-│   └── cli.py                      # 命令行总入口（python3 -m factory.cli ...）
+│   └── cli.py                      # 命令行总入口（init / ingest-ppt / clone-voice / preview / build / qa）
 ├── stage/                          # HTML/CSS 确定性视觉舞台
-│   ├── index.html                  # 舞台入口（暴露 window.__ loadScene / window.__seek）
-│   ├── stage.css                   # 16:9 与 9:16 响应式栅格、字体排版、底部字幕安全区
+│   ├── index.html                  # 舞台入口（暴露 window.__setupStage / __loadScene / __seek）
+│   ├── stage.css                   # 16:9 与 9:16 响应式栅格、PPT 防遮挡画布、底部字幕安全区
 │   ├── themes.css                  # 3 套视觉主题：tech-dark / biz-light / warm-paper
-│   └── stage.js                    # 8 类动态图文模板渲染器与确定性时间轴插值动画引擎
-├── tests/                          # 自动化单元测试与端到端集成测试
+│   └── stage.js                    # 9 类模板渲染器（含 slide_deck 原版 PPT 聚光灯模板）与确定性动画
+├── voices/                         # 本地个人音色档案目录（保存声音克隆元数据与试听样音，忽略敏感音频）
 └── projects/                       # 每期视频的独立工作目录
     └── <slug>/
-        ├── inputs/                 # 用户原始素材（文档、截图、配图）
-        ├── ingested_context.md     # ingest 自动提取的结构化素材摘要与图片清单
+        ├── inputs/                 # 用户原始素材（MD/PDF/DOCX/PPTX/图片）
+        ├── ingested_context.md     # 自动提取的素材结构、PPT 逐页讲稿备注与图片清单
         ├── script.yaml             # 【阶段一核心真源】结构化分镜与逐句口播脚本
-        ├── script_preview.md       # 【阶段一审阅稿】分镜画面 + 口播 + 预估时长对照表
+        ├── script_preview.md       # 【阶段一审阅稿】分镜画面 + 口播 + 语音档位 + 预估时长表
         ├── work/                   # 增量构建缓存区
+        │   ├── ppt_slides/         # slide_001.png ...（PPT 原画直录导出的高清页图）
+        │   ├── ppt_assets/         # slide_001_img_01.png ...（从 PPTX 提取的内嵌原图）
         │   ├── tts_cache/          # <sha256>.wav (24kHz 16-bit Mono PCM)
         │   ├── scenes_audio/       # <scene_id>.wav (帧对齐后的每页完整 PCM WAV)
         │   ├── scenes_video/       # <scene_id>_<hash>.mp4 (含烧录字幕) & clean 切片
@@ -83,237 +94,166 @@
 
 ---
 
-## 3. 核心数据契约（Schemas）
+## 3. PPT（`.pptx` / 幻灯片 `.pdf`）双模式接入设计（`ppt_ingest.py`）
 
-### 3.1 分镜脚本真源：`script.yaml`
+针对用户投喂 PPT 录制视频的场景，提供两种清晰可控的处理模式：
 
-采用**三层同步结构**：`Scene（一页画面） → Beat（一个画面视觉状态/元素揭示动作） → Line（单句口播 = 单条底部字幕）`。
+### 3.1 模式一：原版 PPT 画面直录模式（`--mode preserve`）
+适用于已经做好视觉排版的成熟 PPT，要求画面 100% 或高保真沿用原 PPT 页面：
+1. **逐页内容与备注抽取**：
+   - 使用 `python-pptx` 提取每页标题、正文文本块、表格文本以及 **演讲者备注（`slide.notes_slide`）**。
+   - 若某页自带备注讲稿，自动按自然短句切分为该页 `beats/lines` 口播初稿；若无备注，则在 `ingested_context.md` 中标记由 Agent 依据该页内容撰写口语化讲稿（避免生硬照念标题）。
+2. **幻灯片高清页面图导出（三级无损/高保真降级链）**：
+   - **优先级 1（PDF 矢量直出，100% 像素级还原）**：若用户同时提供了 PPT 导出的同名 `.pdf`（或直接输入幻灯片 `.pdf`），调用 `PyMuPDF (fitz)` 以 `2x~3x` 超采样栅格化为 `1920x1080` 高清 `work/ppt_slides/slide_NNN.png`。
+   - **优先级 2（本地 Office 无头转 PDF 再超采样）**：若系统检测到已安装 LibreOffice (`soffice`)，自动无头将 `.pptx` 转为临时 PDF 后交由 `PyMuPDF` 导出高清 PNG。
+   - **优先级 3（内置 `pptx-to-html` Chrome 高保真坐标还原器）**：在本机未装 LibreOffice 且仅提供 `.pptx` 时，直接通过 `python-pptx` 解析每页 Slide 的真实 EMU 尺寸、背景填充/背景图、所有 Shape 的精确坐标 `(left, top, width, height)`、字体大小/粗细/RGB 颜色、对齐方式、表格以及内嵌图片（Data URI / 本地文件），生成等比例 HTML 画布并由本机 Google Chrome 截取高清 `slide_NNN.png`。同时在 `ingested_context.md` 提示：若 PPT 含复杂 SmartArt/特殊艺术字，可在 WPS 中“另存为 PDF”放入 `inputs/` 获得 100% 像素级还原。
+3. **防字幕遮挡与局部聚光灯（`slide_deck` 模板）**：
+   - 默认采用 **`framing: "safe"`**：原版 PPT 页面等比缩放在舞台上方 `88%` 区域（带精致圆角与微投影），底部 `12%` 为专属高清字幕带，**彻底杜绝底部字幕遮挡原 PPT 页脚或最后两行正文**（亦可在 `script.yaml` 设 `framing: "full"` 切换为全屏铺满叠加字幕）。
+   - 支持可选的 **`spotlight: {x, y, w, h}`**（百分比坐标 `0~100`）：当讲到 PPT 上的某张子图或某个数据框时，该区域平滑高亮聚焦、其余区域轻微压暗，实现真人讲课般的“指读”效果。
 
+### 3.2 模式二：PPT 素材拆解动态重排模式（`--mode remix`）
+适用于文字草稿型 PPT、大纲型 PPT，或希望把横屏 PPT 重制为 `9:16` 竖屏动态视频的场景：
+- `python-pptx` 自动将每页文本结构与**所有内嵌图片**（无损导出至 `work/ppt_assets/slide_NNN_img_MM.<ext>`）提取到 `ingested_context.md`，随后编排为 `bullets`、`split_media`、`flow`、`comparison` 等动态逐句弹出模板。
+
+---
+
+## 4. 双轨语音体系：免费引擎 + 收费高拟真 & 个人声音克隆
+
+### 4.1 统一语音档位（Profiles）与输出契约
+用户在配置或命令行可通过直观档位一键切换，无需记忆底层参数：
+
+| 档位别名 | 底层 Provider | 费用 | 适用场景 | 默认音色 / 资源 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`free`**（未配收费 Key 时默认） | `edge`（微软 Edge TTS） | **0 元免费**（免 Key） | 日常普通录制、长视频低成本批量出片 | `zh-CN-YunxiNeural`（男）或 `zh-CN-XiaoxiaoNeural`（女） |
+| **`draft`** | `macos_say` | **0 元免费**（纯离线） | 断网环境、20~30 分钟长片秒级排片试看 | macOS 系统中文语音（`Tingting`） |
+| **`pro`** | `volcengine` | 火山字数包计费 | 对外正式发布、高拟真播客呼吸感讲解 | `seed-tts-2.0` + `zh_female_vv_uranus_bigtts` 等精品音色 |
+| **`my-voice`** | `volcengine`（克隆） | 火山复刻计费 | **用你本人的复制声音录制个人 IP / 汇报视频** | `seed-icl-2.0` + 本地注册的个人 `speaker_id` |
+
+- **统一输出与缓存**：无论哪一档，单句合成结果统一保存为 **`24000 Hz, 16-bit, Mono PCM WAV`**，按 `sha256(provider|resource_id|voice|speed|text)` 持久缓存，相同句子绝不重复请求或重复扣费。
+
+### 4.2 火山引擎 / 豆包语音合成大模型（`volcengine.py`）
+- **端点**：`POST https://openspeech.bytedance.com/api/v3/tts/unidirectional`
+- **双鉴权兼容**：优先读取 `.env` 中的新版 `X-Api-Key: ${VOLC_API_KEY}`；若未设置则自动兼容旧版 `X-Api-App-Id` + `X-Api-Access-Key`。
+- **Resource-Id 智能匹配**：
+  - 使用官方 2.0 音色时自动发送 `X-Api-Resource-Id: seed-tts-2.0`；
+  - 使用你的个人克隆音色（`S_` / `ICL_` 开头或在 `voices/profiles.json` 中登记为克隆音色）时，自动切换为 `X-Api-Resource-Id: seed-icl-2.0`（支持 `.env` 中通过 `VOLC_CLONE_RESOURCE_ID` 覆盖）。
+- **流式 PCM 解码与连接复用**：使用持久 `httpx.Client` 连接池请求 `audio_params: {"format": "pcm", "sample_rate": 24000, "speech_rate": round((speed - 1.0) * 100)}`，按行解析 NDJSON Base64 音频块直写 24kHz WAV，内置 3 次指数退避重试。
+
+### 4.3 个人语音复制 / 声音克隆工作流（`volc_clone.py`）
+基于火山豆包官方最新 **声音复刻 V3 接口**（`POST https://openspeech.bytedance.com/api/v3/tts/voice_clone`）：
+1. **录音准备**：用户只需用手机或电脑麦克风在安静环境录制一段 **10~20 秒**的自然普通话音频（支持 `.wav` / `.mp3` / `.m4a`，小于 10MB）。
+2. **一键注册与复刻命令**：
+   ```bash
+   # 方式 A：已在火山控制台购买预付费音色槽位（如 S_xxxxxx）
+   python3 -m factory.cli clone-voice --audio my_sample.m4a --speaker-id S_xxxxxx --alias my-voice
+
+   # 方式 B：使用后付费自定义音色代号（训练与下载试听样音免费，首次调用正式 TTS 合成时转正计费）
+   python3 -m factory.cli clone-voice --audio my_sample.m4a --custom-id kunli_voice_v1 --alias my-voice
+   ```
+3. **费用安全门禁（防误扣费保护）**：
+   - `clone-voice` 上传音频训练完成后（若返回 `demo_audio` 试听链接，自动下载至 `voices/<alias>_demo.wav`），把音色信息写入本地 `voices/profiles.json`。
+   - 若为后付费 `custom_speaker_id`，系统默认标记 `confirmed_for_production: false`，提示用户先试听 `voices/<alias>_demo.wav`，执行 `--confirm-activate`（或在对话中确认满意）后才允许用于正式视频批量合成，避免试听不满意却误触发火山后付费槽位转正扣费。
+
+---
+
+## 5. 核心数据契约与采样级“音-字-画”零误差对齐
+
+### 5.1 `script.yaml` 结构契约
 ```yaml
 meta:
   title: "企业级 RAG 架构演进实战"
   subtitle: "从原型验证到千万级文档生产落地"
-  aspect_ratio: "16:9"          # 可选 "16:9" (1920x1080) 或 "9:16" (1080x1920)
-  fps: 30                       # 默认 30
-  theme: "tech-dark"            # 可选 "tech-dark" | "biz-light" | "warm-paper"
+  aspect_ratio: "16:9"          # "16:9" (1920x1080) 或 "9:16" (1080x1920)
+  fps: 30
+  theme: "tech-dark"            # "tech-dark" | "biz-light" | "warm-paper"
   tts:
-    provider: "volcengine"      # 可选 "volcengine" | "edge" | "macos_say"
-    voice: "zh_female_vv_uranus_bigtts"
-    resource_id: "seed-tts-2.0" # 声音复刻可设 "seed-icl-2.0"
-    speed: 1.0                  # 语速倍率 0.8 ~ 1.3
+    profile: "free"             # "free" | "draft" | "pro" | "my-voice"（也可显式指定 provider/voice）
+    voice: ""                   # 留空则使用该 profile 的默认音色，也可填具体音色 ID
+    speed: 1.0
   pacing:
-    scene_lead_in_ms: 250       # 每页开场留白毫秒数
-    inter_line_ms: 180          # 句间自然呼吸停顿毫秒数
-    scene_tail_out_ms: 350      # 每页结束留白毫秒数
+    scene_lead_in_ms: 250
+    inter_line_ms: 180
+    scene_tail_out_ms: 350
 
 scenes:
   - id: "s01"
-    template: "hero"            # 8 类模板之一
-    tag: "架构专题 · 01"
-    title: "为什么 80% 的 RAG 原型上不了生产？"
-    subtitle: "拆解检索精度、延迟与权限隔离三大生死线"
+    template: "slide_deck"      # 原版 PPT 直录模板示例（其余 8 类动态模板同见 6.2 节）
+    slide_image: "work/ppt_slides/slide_001.png"
+    framing: "safe"             # "safe"（上方 88% 防遮挡）| "full"（全屏铺满）
     beats:
       - id: "b01"
-        target: "hero_main"     # 对应模板内揭示/高亮的元素槽位
         lines:
-          - text: "很多团队用三天就能搭出一个知识库问答原型。"
-          - text: "但一旦接入上万份真实业务文档，准确率就会断崖式下跌。"
-
-  - id: "s02"
-    template: "bullets"
-    section_title: "一、生产级检索的三大核心瓶颈"
-    title: "传统固定切片为什么会失效？"
-    items:
-      - title: "语义跨段断裂"
-        detail: "按固定 500 字硬切，把表格表头与数据行拆散"
-        badge: "痛点 01"
-      - title: "专有名词召回丢失"
-        detail: "纯向量检索对内部型号、错误码极不敏感"
-        badge: "痛点 02"
-      - title: "缺少层级上下文"
-        detail: "丢失章节归属后，相似条款极易张冠李戴"
-        badge: "痛点 03"
-    beats:
-      - id: "b01"
-        reveal_index: 0         # 第 1 句开口瞬间，动画弹出第 1 张要点卡并高亮
-        lines:
-          - text: "第一个常见陷阱是固定字数硬切，它会直接切断表格和上下文。"
+          - text: "大家好，今天我们结合这份架构课件，拆解核心落地方案。"
       - id: "b02"
-        reveal_index: 1         # 开口瞬间，第 2 张要点卡滑入并切换焦点高亮
+        spotlight: { x: 52, y: 24, w: 42, h: 55 }  # 讲到第 2 句时自动框选高亮 PPT 右侧架构图区域
         lines:
-          - text: "第二，纯向量检索面对内部型号和报错代码时经常漏召回。"
-      - id: "b03"
-        reveal_index: 2
-        lines:
-          - text: "第三，切片一旦脱离原来的章节标题，大模型就容易张冠李戴。"
+          - text: "请重点看右侧这张数据流图，检索层被拆成了两级流水线。"
 ```
 
-**Schema 静态校验规则**：
-1. `aspect_ratio` 仅允许 `"16:9"` 或 `"9:16"`；`template` 必须属于 8 类注册模板之一，且必填槽位字段完整（如 `split_media` 校验 `media_path` 文件存在性）。
-2. 每条 `line.text` 为口播原文；若 `tts_text` 可选字段存在（如专有名词读音纠偏），则送入 TTS 合成采用 `tts_text`，屏幕字幕依然显示 `line.text`。
-3. 单条 `line.text` 推荐长度 10~28 字；若超过 28 个有效字符，时间轴生成器会自动在逗号/分号处按字符发音权重拆分为多条子字幕（`SubtitleCue`），防止底部单行字幕溢出或字号缩得过小。
-
-### 3.2 全局时间轴真源：`timeline.json`
-
-由 `timeline.py` 读取各句 `24000Hz 16-bit Mono PCM` 真实采样数计算生成：
-
-```json
-{
-  "sample_rate": 24000,
-  "fps": 30,
-  "width": 1920,
-  "height": 1080,
-  "total_samples": 36048000,
-  "total_duration_ms": 1502000,
-  "total_frames": 45060,
-  "scenes": [
-    {
-      "scene_id": "s01",
-      "scene_index": 0,
-      "start_sample": 0,
-      "end_sample": 196800,
-      "start_ms": 0,
-      "end_ms": 8200,
-      "duration_ms": 8200,
-      "frame_count": 246,
-      "audio_path": "work/scenes_audio/s01.wav",
-      "beats": [
-        {
-          "beat_id": "b01",
-          "reveal_index": 0,
-          "local_start_ms": 250,
-          "local_end_ms": 7850,
-          "anim_end_ms": 750
-        }
-      ],
-      "subtitles": [
-        {
-          "index": 1,
-          "text": "很多团队用三天就能搭出一个知识库问答原型",
-          "global_start_ms": 250,
-          "global_end_ms": 3650,
-          "local_start_ms": 250,
-          "local_end_ms": 3650
-        }
-      ]
-    }
-  ]
-}
-```
+### 5.2 800-Sample 帧对齐零累积漂移算法（`timeline.py`）
+1. 每个分镜内按真实 `24000 Hz` PCM 采样拼接：`[lead_in 静音] + Line_1 + [inter_line 静音] + Line_2 + ... + [tail_out 静音]`。
+2. **帧整数倍补齐**：在 `30fps` 下，每帧严格对应 `24000 / 30 = 800` 个音频采样点。每个分镜末尾自动补齐 `< 800` 个静音采样点，使分镜总采样数严格为 `800` 的整数倍。
+3. **数学零漂移保证**：由此每个分镜的音频时长与视频帧时长达到 **0.000ms 硬件采样级恒等**，即使连续拼接 30 分钟（400+ 句、80+ 页分镜），首尾音画与字幕累计误差严格为 **`0.000ms`**。
+4. **超长句自动拆分子字幕**：若单条 `line.text` 超过 26 个汉字宽度且含逗号/分号，自动按发音字符数 + 标点停顿权重（逗号折算 2.5 字）无缝拆分为多段单行 `SubtitleCue`，首尾仍严格锁死在该句真实 PCM 起止采样点上。
 
 ---
 
-## 4. 语音合成层与火山豆包 Seed-TTS 2.0 规范
+## 6. 视觉舞台与 9 类响应式模板（`16:9` & `9:16`）
 
-### 4.1 统一输出契约与缓存
-- 所有 `TTSProvider.synthesize(text, voice_config) -> Path` 最终落盘格式统一为 **`24000 Hz, 16-bit, Mono PCM WAV`**。
-- **缓存键**：`sha256(f"{provider}|{resource_id}|{voice}|{speed}|{instruction}|{effective_text}")`。命中 `work/tts_cache/<hash>.wav`（或全局共享 `~/.cache/video-factory/tts/` 软链/复用）时直接跳过网络请求。
+### 6.1 确定性帧时钟协议
+舞台页面不运行任何自发定时器，暴露纯函数 `window.__setupStage(cfg)`、`window.__loadScene(scene, timeline)` 与 `window.__seek(localMs)`，任何时刻 `t` 的元素动画插值、聚光框位置与底部毛玻璃字幕文本完全由 `localMs` 唯一决定，支持任意乱序跳转与并发切片渲染。
 
-### 4.2 火山引擎 / 豆包语音大模型（`VolcengineTTSProvider`）
-- **端点**：`POST https://openspeech.bytedance.com/api/v3/tts/unidirectional`
-- **连接复用与重试**：使用持久 `httpx.Client(timeout=30.0)` 复用 TCP/TLS 连接（配合火山 60 秒 Keep-Alive，大幅加速 20~30 分钟长视频的数百句合成）；遇 HTTP 429 / 5xx / 网络闪断自动执行 3 次指数退避重试（`1s -> 2s -> 4s`）。
-- **双模式鉴权兼容**（从 `.env` 读取）：
-  1. **新版控制台 API Key 模式（优先）**：携带 `X-Api-Key: ${VOLC_API_KEY}`、`X-Api-Resource-Id: ${VOLC_RESOURCE_ID:-seed-tts-2.0}`、`X-Api-Request-Id: <uuid4>`。
-  2. **旧版控制台 AppID 模式（兼容回退）**：当未设 `VOLC_API_KEY` 而设有 `VOLC_APP_ID` + `VOLC_ACCESS_KEY` 时，携带 `X-Api-App-Id`、`X-Api-Access-Key`、`X-Api-Resource-Id`、`X-Api-Request-Id`。
-- **请求负载与流式解码**：
-  - `req_params.audio_params`: `{"format": "pcm", "sample_rate": 24000, "speech_rate": round((speed - 1.0) * 100)}`（火山 V3 `speech_rate` 取值 `-50 ~ 100`，`0` 对应 `1.0x` 原速）。
-  - 逐行读取 HTTP Chunked NDJSON 响应：对 `code == 0` 且含 `data` 的分片做 Base64 解码追加至内存 PCM 字节流；收到 `code == 20000000` 标记合成正常完成；若收到非零错误码（如音色与 `X-Api-Resource-Id` 不匹配），抛出携带 `X-Tt-Logid` 与具体修复建议的清晰异常。
-  - 首尾静音微裁切（去除超过 `80ms` 的纯零/底噪空白头尾），随后写入标准 `24000Hz 16-bit Mono WAV` 文件。
+### 6.2 9 类内置模板清单
 
-### 4.3 备选与草稿引擎（`EdgeTTSProvider` & `MacOSSayProvider`）
-- `edge`：调用本机 `edge-tts` 生成音频后通过 `ffmpeg -ar 24000 -ac 1 -sample_fmt s16` 转为标准 24kHz PCM WAV。
-- `macos_say`：调用 `/usr/bin/say -v Tingting`（或系统可用中文语音）导出 AIFF 后转为标准 24kHz PCM WAV，用于离线测试与 30 分钟长片秒级草稿排期验证。
-
----
-
-## 5. 采样级“音-字-画”零误差对齐算法
-
-1. **分镜内 PCM 采样级拼装**：
-   - 每个 `Scene` 的音频由 Python `wave` 标准库在纯 PCM 字节层面拼接：`[scene_lead_in 静音采样] + Line_1 PCM + [inter_line 静音采样] + Line_2 PCM + ... + [scene_tail_out 静音采样]`。
-   - **帧对齐补齐（Frame-Quantized Scene Padding）**：为了保证多个分镜视频切片在 `30fps` 下拼接时音轨与画轨也没有亚帧（Sub-frame）累计误差，每个分镜的总采样数自动向上补齐到单帧采样数 `24000 / 30 = 800 samples`（即 `33.333ms`）的整数倍！
-   - 这一步从数学上彻底锁死：**任意分镜的音频时长与视频帧时长恒等（误差 = 0 个采样点 = `0.000ms`），即使拼接 500 个分镜（60 分钟），全片音画累计漂移依然严格为 `0.000ms`**。
-2. **字幕清洁化与超长句智能切分**：
-   - 屏幕显示字幕默认去除句末句号/逗号（保留问号、感叹号、引号与书名号），视觉更清爽专业。
-   - 若单句超过 26 个汉字宽度且包含逗号/分号/顿号，按各子句发音字符数 + 标点停顿权重（逗号折算 2.5 字时长）将 `[line_start_ms, line_end_ms]` 无缝切分为多段不重叠的 `SubtitleCue`，首尾仍严格锚定该句真实 PCM 边界。
-
----
-
-## 6. 视觉舞台与 8 类响应式动态图文模板
-
-### 6.1 舞台纯函数协议（`stage/index.html`）
-- 页面无任何 `setInterval` / `requestAnimationFrame` 自发计时器，也不使用无种子 `Math.random()`；所有入场过渡、进度指示器与字幕显隐完全是当前毫秒时间 `tMs` 的**确定性纯函数**：
-  - `window.__setupStage(config)`：设置分辨率（`1920x1080` 或 `1080x1920`）、主题类名、是否显示底部内建烧录字幕层（`burnSubtitles: true | false`）。
-  - `window.__loadScene(sceneData, sceneTimeline)`：挂载当前分镜 DOM 与时间表。
-  - `window.__seek(localMs)`：计算各 `Beat` 的揭示进度 `progress = clamp((localMs - beatStartMs) / 450, 0, 1)`（采用 `cubicOut` 缓动驱动位移、透明度与高亮态），并精确更新底部字幕条内容及顶部/底部细线章节进度条。
-
-### 6.2 8 类内置动态图文模板（全量适配 `16:9` 与 `9:16`）
-所有模板均严格遵守**底部字幕安全区约束**（`16:9` 下主体内容限定在 `y <= 880px`，底部 `880~1040px` 专供毛玻璃字幕条；`9:16` 下主体内容限定在 `y <= 1560px`）：
-
-| 模板名 | 适用内容 | 动态联动行为（随每个 Beat 开口触发） |
+| 模板名 | 适用场景 | 随每句/每 Beat 开口的动态行为 |
 | :--- | :--- | :--- |
-| `hero` | 视频开场封面、核心悬念问题 | 顶部标签、主标题、副标题与装饰几何光斑依次平滑上浮聚焦 |
-| `section` | 长视频（20~30 分钟）大章节转场 | 大号章节序号、当前章标题及全片章节路线图高亮切换到当前章 |
-| `bullets` | 3~5 条核心观点、方法论清单 | 已讲卡片保持清晰可见，当前正讲的第 `N` 张要点卡片滑入并呈主题色描边高亮 |
-| `split_media` | 本地截图/架构配图 + 侧边/下方要点解读 | 支持图片缩放聚焦框（Spotlight/Zoom）与旁侧文字解读卡逐条联动弹出 |
-| `flow` | 操作步骤、数据流向、阶段演进（3~6 步） | 流程节点与连接箭头按口播进度逐级点亮推进 |
-| `comparison` | 方案 A vs 方案 B、传统做法 vs 优化做法 | 左右（横屏）或上下（竖屏）双栏对照行按讲解节奏逐行展开对比 |
-| `quote_code` | 核心金句引述、配置/代码片段逐段走读 | 代码块支持按 `highlight_lines` 随每句口播移动高亮行遮罩与旁注气泡 |
-| `summary` | 关键量化指标大字报（1~4 个数字）或全片总结 | 数字指标卡片伴随数值滚动过渡弹出，收束核心行动建议 |
+| `slide_deck` | **原版 PPT / PDF 课件直录** | 上方安全区展示高清原版幻灯片（绝不挡字幕），支持按 `spotlight` 平滑移动局部高亮聚焦框 |
+| `hero` | 视频开场封面、核心主题页 | 标签、主副标题与装饰几何背景平滑上浮聚焦 |
+| `section` | 20~30 分钟长视频大章节过渡页 | 大号章节号与全片目录进度高亮切换至当前章节 |
+| `bullets` | 3~5 条核心观点、方法论清单 | 已讲卡片保持可见，正讲的第 `N` 张要点卡片滑入并呈主题色描边高亮 |
+| `split_media` | 本地截图/PPT 提取配图 + 要点解读 | 一侧展示配图（支持缩放聚焦），另一侧文字解读卡随口播逐条弹出 |
+| `flow` | 操作步骤、链路架构（3~6 步） | 流程节点与连接箭头按口播节奏逐级点亮推进 |
+| `comparison` | 方案优劣对照、前后变革对比 | 双栏对照维度按讲解进度逐行展开 |
+| `quote_code` | 核心金句引述、代码/配置逐段走读 | 代码块随口播移动 `highlight_lines` 高亮行遮罩与旁注说明 |
+| `summary` | 关键量化数据指标卡或全片总结页 | 核心数字指标卡片依次弹出并收束行动结论 |
 
 ---
 
-## 7. M1 8GB 长视频极速切片渲染与合片管线
+## 7. M1 8GB 长视频极速切片渲染与无损合片
 
-### 7.1 智能稳态帧复用（Smart Static-Hold Acceleration）
-在知识讲解视频中，每个 `Beat` 的视觉入场/切换动画集中在开头 `0 ~ 500ms`（约 15 帧），以及页面首尾转场淡入淡出（各 `300ms`，约 9 帧）；其余约 75%~85% 的朗读时间内，当前画面元素与当前短句字幕均处于**视觉稳态**。
-- `renderer.py` 根据 `sceneTimeline` 自动标记每一帧 `f` 属于 **`ACTIVE`（动画/字幕切换帧）** 还是 **`HOLD`（与上一帧像素完全一致的稳态帧）**：
-  - 若 `ACTIVE`：调用 `page.evaluate(f"window.__seek({t_ms})")` 并截取高质量 JPEG 字节流（`quality=95`），缓存为 `last_frame_bytes` 并写入 `ffmpeg` 标准输入管道。
-  - 若 `HOLD`：跳过浏览器 IPC 与截图开销，直接把内存中的 `last_frame_bytes` 写入 `ffmpeg` 管道（耗时 `< 0.05ms`）。
-- **编码参数**：优先使用 Apple Silicon 硬件编码 `-c:v h264_videotoolbox -b:v 8M -pix_fmt yuv420p -r 30`（若环境不支持则自动回退 `libx264 -preset veryfast -crf 18`），配合当前分镜的 `sXX.wav` 一次编码出分镜切片 `.mp4`。
-- **双版本零成本复用或按需导出**：默认渲染带内建字幕的主成品切片；当需要 `.clean.mp4` 时，在稳态区间同样享受帧复用加速（也可通过 `--skip-clean` 仅输出烧录字幕版以进一步提速一倍）。
-
-### 7.2 无损拼接与响度标准化（`assembler.py`）
-1. 将所有分镜的 `24kHz PCM WAV` 合并为全片母带音频，执行 `ffmpeg loudnorm=I=-16:TP=-1.5:LRA=11` 标准化广播级口播响度，编码为 `AAC 192kbps 48kHz`。
-2. 使用 `ffmpeg -f concat -safe 0 -i scenes.txt -c:v copy` 秒级无损拼接所有视频流切片，并与标准化后的母带音轨（及 `.clean.mp4` 的 `-c:s mov_text` 软字幕轨）一次封装输出最终成品。
+1. **智能稳态帧复用（Smart Static-Hold Acceleration）**：
+   - `renderer.py` 自动识别每页分镜内的**动画活跃窗口**（页面转场、卡片/聚光框过渡约 `450ms` 及字幕切换帧）与**朗读稳态窗口**（画面与当句字幕静止期，占长视频 75%~85% 帧数）。
+   - 活跃帧调用本机 Google Chrome (`channel="chrome"`) `window.__seek(t_ms)` 截取高质量帧；稳态帧直接在 Python 内存中零拷贝复用上一帧字节流推入 `ffmpeg` 管道。
+   - 编码优先启用 Apple M1 硬件编码 `h264_videotoolbox -b:v 8M -pix_fmt yuv420p`（自动回退 `libx264`），使 20~30 分钟 1080p 视频在 8GB 内存机器上仅需 1~3 分钟即可稳定渲染完成。
+2. **无损拼接与响度标准化（`assembler.py`）**：
+   - 全片 WAV 母带执行 `loudnorm=I=-16:TP=-1.5:LRA=11` 统一口播响度，编码 `AAC 192k`；
+   - 所有分镜视频流通过 `ffmpeg concat -c:v copy` 秒级无损合片，同时产出带烧录字幕的 `<slug>.mp4`、内封软字幕的 `<slug>.clean.mp4`（可通过 `--skip-clean` 跳过以提速）与独立 `<slug>.srt`。
 
 ---
 
-## 8. 异常处理与自动化交付质检（QA Gate）
+## 8. CLI 接口与自动化质检验收
 
-### 8.1 异常处理
-- **配置缺失提示**：选择 `volcengine` 但 `.env` 未配置 `VOLC_API_KEY`（或 `VOLC_APP_ID` + `VOLC_ACCESS_KEY`）时，启动前立即给出明确的 `.env` 填写指引，不产生半成品脏数据。
-- **单分镜断点续跑**：任意分镜 TTS 或渲染中断后，已生成的单句 `.wav` 与已完成的 `scene_XXX_<hash>.mp4` 均保留在 `work/` 中，修复后重跑自动跳过已完成项。
-- **图片素材缺失/超尺寸保护**：`ingest` 与 `schema` 提前校验本地配图路径是否存在，渲染舞台对任意比例用户配图自动采用 `object-fit: contain` 加圆角阴影容器，绝不拉伸变形或撑破版面。
-
-### 8.2 自动化质检项（`qa.py`，全部通过才算构建成功）
-1. **音画同步时长校验**：用 `ffprobe` 实测成品 `.mp4` 的视频流时长、音频流时长与 `timeline.json` 理论总时长，三者最大偏差必须 **`<= 50ms`**（约 1.5 帧以内）。
-2. **字幕完整性与边界校验**：校验 `.srt` 条目数量非空、时间戳严格单调递增无重叠、最后一条字幕结束时间不超过视频总时长、单条显示文本长度不超过安全上限。
-3. **黑屏/白屏异常抽检**：从每个分镜切片抽取中点帧，计算亮度均值与方差确保画面正常渲染非纯黑/纯白崩溃帧，并自动拼合生成 `output/contact_sheet.jpg` 供肉眼一秒总览全片排版。
-4. **音频响度与静音死区检查**：确保音频轨非空且有效峰值正常（非全静音流）。
-
----
-
-## 9. CLI 命令接口与测试验收计划
-
-### 9.1 CLI 命令契约
+### 8.1 CLI 命令全集
 ```bash
-# 1. 初始化新视频任务并提取 inputs/ 下的多格式文档素材摘要
+# 1. 初始化新项目并解析 inputs/ 下的通用文档（MD/TXT/PDF/DOCX/图片）
 python3 -m factory.cli init projects/<slug>
 
-# 2. 校验 script.yaml 并生成供人工审阅的 script_preview.md（含字数与预估时长）
+# 2. 导入 PPTX 或幻灯片 PDF（支持 preserve 原画直录模式 / remix 动态重排模式）
+python3 -m factory.cli ingest-ppt <deck.pptx|deck.pdf> --project projects/<slug> [--mode preserve|remix]
+
+# 3. 个人语音复制（上传 10~20 秒个人录音，复刻专属音色并保存试听样音）
+python3 -m factory.cli clone-voice --audio <my_voice.m4a> [--speaker-id S_xxx | --custom-id my_voice_01] [--alias my-voice]
+
+# 4. 校验 script.yaml 并生成供人工确认的 script_preview.md
 python3 -m factory.cli preview projects/<slug>
 
-# 3. 执行完整录制流水线（TTS -> Timeline/SRT -> 切片渲染 -> 无损合片 -> QA 质检）
-python3 -m factory.cli build projects/<slug> [--provider volcengine|edge|macos_say] [--aspect 16:9|9:16] [--skip-clean]
+# 5. 一键配音、对齐、切片渲染、合片与自动质检（可随时用 --tts 切换免费/收费/个人克隆音色）
+python3 -m factory.cli build projects/<slug> [--tts free|draft|pro|my-voice] [--aspect 16:9|9:16] [--skip-clean]
 
-# 4. 单独重跑质检
+# 6. 单独执行成品自动质检
 python3 -m factory.cli qa projects/<slug>
 ```
 
-### 9.2 测试与验收标准
-1. **单元测试（`pytest` / `unittest`）**：
-   - `script.yaml` Schema 校验与非法字段拦截测试；
-   - `timeline.py` 24kHz PCM 采样拼接、800-sample 帧对齐补齐（验证多场景拼接 0.00ms 漂移）、超长句标点拆分与 `.srt` 时间戳格式化测试；
-   - `volcengine.py` HTTP Chunked NDJSON 流式 Base64 PCM 解码与错误码解析单元测试（Mock 服务端流响应）。
-2. **端到端真机集成验收**：
-   - 构建一套覆盖全部 8 类动态图文模板的示例工程（同时测试 `16:9` 与 `9:16`），实测生成带声画同步字幕的 `.mp4`、`.clean.mp4`、`.srt` 与 `contact_sheet.jpg`，并确保 `qa.py` 全部质检项 100% `PASS`。
+### 8.2 自动化质检门禁（`qa.py`）与测试覆盖
+- **质检 4 项硬指标**：① 音轨、画轨与 `timeline.json` 总时长最大偏差 `<= 50ms`；② `.srt` 字幕时间戳严格递增无重叠无越界；③ 各分镜中点抽帧非黑屏/白屏并自动拼出 `output/contact_sheet.jpg`；④ 音频流有效非静音。
+- **自动化测试套件**：覆盖 9 类模板 Schema 校验、PPTX 解析（标题/备注/内嵌图提取 + `pptx-to-html` 页面还原）、`timeline.py` 800-sample 零漂移数学验证、豆包 V3 合成与 V3 声音复刻接口协议测试，以及免费轨 `edge` 端到端实测出片验收。
