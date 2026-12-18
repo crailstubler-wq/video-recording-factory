@@ -1,6 +1,7 @@
 # Secrets & Local Config
 .env
 .env.local
+voices/
 
 # Python
 __pycache__/

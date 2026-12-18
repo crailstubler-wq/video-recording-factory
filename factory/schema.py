@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Tuple
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+SAFE_SCENE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+AUDIO_SAMPLE_RATE = 24000
 
 TemplateType = Literal[
     "slide_deck",
@@ -43,6 +47,15 @@ class ScriptMeta(BaseModel):
     theme: ThemeType = "tech-dark"
     tts: TTSOptions = Field(default_factory=TTSOptions)
     pacing: PacingOptions = Field(default_factory=PacingOptions)
+
+    @field_validator("fps")
+    @classmethod
+    def validate_fps_divides_sample_rate(cls, v: int) -> int:
+        if AUDIO_SAMPLE_RATE % v != 0:
+            raise ValueError(
+                f"不支持的帧率 fps={v}：必须能整除 {AUDIO_SAMPLE_RATE}Hz 采样率（例如 24, 25, 30, 40, 48, 50, 60）"
+            )
+        return v
 
     @property
     def dimensions(self) -> Tuple[int, int]:
@@ -125,6 +138,15 @@ class Scene(BaseModel):
     notes: List[str] = Field(default_factory=list)
     beats: List[Beat] = Field(min_length=1)
 
+    @field_validator("id")
+    @classmethod
+    def validate_scene_id(cls, v: str) -> str:
+        if not v or not SAFE_SCENE_ID_RE.match(v):
+            raise ValueError(
+                f"Scene id '{v}' 非法：必须非空且仅包含字母、数字、下划线或连字符（匹配 ^[A-Za-z0-9][A-Za-z0-9_-]*$）"
+            )
+        return v
+
     @model_validator(mode="after")
     def check_template_requirements(self) -> "Scene":
         if self.template == "slide_deck" and not self.slide_image.strip():
@@ -137,6 +159,19 @@ class Scene(BaseModel):
 class VideoScript(BaseModel):
     meta: ScriptMeta
     scenes: List[Scene] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_unique_scene_ids(self) -> "VideoScript":
+        seen: set[str] = set()
+        duplicates: List[str] = []
+        for scene in self.scenes:
+            if scene.id in seen and scene.id not in duplicates:
+                duplicates.append(scene.id)
+            seen.add(scene.id)
+        if duplicates:
+            dup_str = ", ".join(duplicates)
+            raise ValueError(f"VideoScript 中存在重复的 scene.id: {dup_str}")
+        return self
 
 
 class SubtitleCue(BaseModel):
@@ -174,7 +209,7 @@ class SceneTimeline(BaseModel):
 
 
 class TimelineManifest(BaseModel):
-    sample_rate: int = 24000
+    sample_rate: int = AUDIO_SAMPLE_RATE
     fps: int = 30
     width: int = 1920
     height: int = 1080
