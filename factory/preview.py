@@ -48,7 +48,8 @@ def render_script_preview(script: VideoScript, out_path: Path) -> Path:
             or scene.template
         )
         if scene.template == "slide_deck":
-            visual_summary = f"原版 PPT 画布 `{scene.slide_image}` ({scene.title})"
+            title_suffix = f" ({scene.title.strip()})" if scene.title and scene.title.strip() else ""
+            visual_summary = f"原版 PPT 画布 `{scene.slide_image}`{title_suffix}"
         elif scene.items:
             visual_summary += " | 要点：" + " / ".join(it.title for it in scene.items[:4])
 
@@ -56,13 +57,17 @@ def render_script_preview(script: VideoScript, out_path: Path) -> Path:
         rows.append(f"- **画面内容**：{visual_summary}")
         rows.append("- **逐句口播与对应字幕**：")
         for b in scene.beats:
-            spot_note = (
-                f" *(聚光灯框选 x={b.spotlight.x}%, y={b.spotlight.y}%)*"
-                if b.spotlight
-                else (f" *(弹出第 {b.reveal_index + 1} 项)*" if b.reveal_index is not None else "")
-            )
+            note_parts: List[str] = []
+            if b.spotlight is not None:
+                note_parts.append(f"聚光灯框选 x={b.spotlight.x}%, y={b.spotlight.y}%")
+            if b.reveal_index is not None:
+                note_parts.append(f"弹出第 {b.reveal_index + 1} 项")
+            if b.highlight_lines:
+                hl_str = ", ".join(str(n) for n in b.highlight_lines)
+                note_parts.append(f"高亮代码行 {hl_str}")
+            beat_note = "".join(f" *({part})*" for part in note_parts)
             for l_i, ln in enumerate(b.lines):
-                suffix = spot_note if l_i == 0 else ""
+                suffix = beat_note if l_i == 0 else ""
                 rows.append(f"  1. {ln.text}{suffix}")
         rows.append("")
 

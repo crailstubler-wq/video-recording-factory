@@ -2,6 +2,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import docx
 import fitz
@@ -12,7 +13,13 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.util import Inches, Pt
 
 from factory.ingest import extract_text_from_file, ingest_project_inputs
-from factory.ppt_ingest import ingest_ppt_preserve, split_into_spoken_sentences
+from factory.ppt_ingest import (
+    _normalize_image_blob_and_mime,
+    _render_pdf_pages_to_png,
+    _slide_to_html,
+    ingest_ppt_preserve,
+    split_into_spoken_sentences,
+)
 from factory.preview import count_pronounceable_units, render_script_preview
 from factory.schema import (
     Beat,
@@ -43,9 +50,9 @@ class TestIngestAndPPT(unittest.TestCase):
             self.assertIn("arch.png", content)
             self.assertIn("800x600", content)
 
-    def test_ingest_pdf_docx_pptx_hint_and_hidden_files(self):
+    def test_ingest_pdf_docx_pptx_ppt_quotes_corrupt_files_and_hidden_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            proj = Path(tmp) / "ep_multi"
+            proj = Path(tmp) / "ep multi space"
             inputs = proj / "inputs"
             inputs.mkdir(parents=True)
 
@@ -72,11 +79,18 @@ class TestIngestAndPPT(unittest.TestCase):
             tbl.cell(1, 2).text = "就绪"
             d.save(str(docx_path))
 
-            # 3. Plain text and PPTX hint file
+            # 3. Plain text, .pptx (quoted CLI hint), and legacy .ppt (conversion advice)
             (inputs / "extra.txt").write_text("纯文本补充要点", encoding="utf-8")
-            Presentation().save(inputs / "slides.pptx")
+            pptx_in = inputs / "my slides.pptx"
+            Presentation().save(pptx_in)
+            (inputs / "legacy_deck.ppt").write_bytes(b"\xd0\xcf\x11\xe0legacy")
 
-            # 4. Hidden file & hidden directory should be skipped
+            # 4. Corrupt PDF, DOCX, and PNG should log warnings without crashing ingestion
+            (inputs / "corrupt.pdf").write_bytes(b"not a valid pdf")
+            (inputs / "corrupt.docx").write_bytes(b"not a valid zip docx")
+            (inputs / "corrupt.png").write_bytes(b"not a valid png")
+
+            # 5. Hidden file & hidden directory should be skipped
             (inputs / ".DS_Store").write_text("hidden_noise", encoding="utf-8")
             hidden_dir = inputs / ".cache"
             hidden_dir.mkdir()
@@ -94,7 +108,17 @@ class TestIngestAndPPT(unittest.TestCase):
             self.assertNotIn("合并表头 | 合并表头", content)
             self.assertIn("语音模块 | Edge + Volc | 就绪", content)
             self.assertIn("纯文本补充要点", content)
-            self.assertIn("ingest-ppt", content)
+
+            # Quoted path check for .pptx vs conversion advice for .ppt
+            self.assertIn(f'ingest-ppt "{pptx_in.resolve()}" --project "{proj.resolve()}"', content)
+            self.assertIn("旧版 `.ppt` 二进制课件", content)
+            self.assertIn("另存为 `.pptx` 或导出为 `.pdf`", content)
+
+            # Corrupt asset warning checks
+            self.assertIn("`inputs/corrupt.pdf`（解析警告）", content)
+            self.assertIn("`inputs/corrupt.docx`（解析警告）", content)
+            self.assertIn("`inputs/corrupt.png` — ⚠️ 图片读取失败", content)
+
             self.assertNotIn("hidden_noise", content)
             self.assertNotIn("should_not_appear", content)
 
@@ -125,10 +149,15 @@ class TestIngestAndPPT(unittest.TestCase):
             s2.placeholders[1].text = "免费 Edge TTS 与豆包个人声音克隆"
             for p in s2.placeholders[1].text_frame.paragraphs:
                 p.font.size = Pt(24)
+            # Punctuation-only speaker notes on slide 2 should fall back to slide text draft narration
+            s2.notes_slide.notes_text_frame.text = "。。。\n！？"
 
             prs.save(pptx_path)
 
-            script = ingest_ppt_preserve(pptx_path, proj)
+            # Deterministically force Chrome rendering path regardless of LibreOffice presence
+            with patch("factory.ppt_ingest.shutil.which", return_value=None):
+                script = ingest_ppt_preserve(pptx_path, proj)
+
             self.assertEqual(len(script.scenes), 2)
             self.assertEqual(script.scenes[0].template, "slide_deck")
             self.assertEqual(script.scenes[0].framing, "safe")
@@ -145,11 +174,10 @@ class TestIngestAndPPT(unittest.TestCase):
             self.assertEqual(len(lines_s1), 2)
             self.assertIn("欢迎来到第一页架构汇报", lines_s1[0])
 
-            # Slide 2 had no notes -> fallback draft narration generated from slide text
+            # Slide 2 had punctuation-only notes -> fallback draft narration generated from slide text
             lines_s2 = [ln.text for b in script.scenes[1].beats for ln in b.lines]
             self.assertTrue(any("双轨语音体系" in t for t in lines_s2))
 
-            # Verify script.yaml and ingested_context.md were written and round-trip cleanly
             reloaded = load_script(proj / "script.yaml")
             self.assertEqual(len(reloaded.scenes), 2)
             self.assertTrue((proj / "ingested_context.md").exists())
@@ -159,7 +187,7 @@ class TestIngestAndPPT(unittest.TestCase):
             self.assertIn("预估总时长", preview_txt)
             self.assertIn("slide_001.png", preview_txt)
 
-    def test_ppt_preserve_pdf_slide_deck_and_custom_tts_profile(self):
+    def test_ppt_preserve_pdf_slide_deck_bounded_zoom_and_validate_before_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "pdf_deck_ep"
             proj.mkdir(parents=True)
@@ -169,11 +197,10 @@ class TestIngestAndPPT(unittest.TestCase):
             page1 = doc.new_page(width=960, height=540)
             page1.insert_text((60, 90), "Keynote Architecture Overview", fontsize=28)
             page1.insert_text((60, 150), "Deterministic frame timing", fontsize=18)
-            page1.insert_text((60, 190), "Bottom 12 percent subtitle band", fontsize=18)
 
-            # Page 2: graphic-only page with no text -> fallback page title & narration
-            page2 = doc.new_page(width=960, height=540)
-            page2.draw_rect(fitz.Rect(100, 100, 400, 300), color=(0.2, 0.5, 0.9), fill=(0.2, 0.5, 0.9))
+            # Page 2: tall portrait graphic-only page (tests bounded min-axis zoom & empty text fallback)
+            page2 = doc.new_page(width=600, height=3600)
+            page2.draw_rect(fitz.Rect(100, 100, 500, 3200), color=(0.2, 0.5, 0.9), fill=(0.2, 0.5, 0.9))
             doc.save(pdf_deck)
             doc.close()
 
@@ -192,7 +219,83 @@ class TestIngestAndPPT(unittest.TestCase):
             s2_lines = [ln.text for b in script.scenes[1].beats for ln in b.lines]
             self.assertEqual(s2_lines, ["下面来看第 2 页内容。"])
 
-    def test_pptx_with_embedded_images_tables_groups_and_validation_errors(self):
+            # Validate-before-clean: rendering a corrupt or encrypted PDF must NOT wipe existing slide_001.png
+            slides_dir = proj / "work" / "ppt_slides"
+            self.assertTrue((slides_dir / "slide_001.png").exists())
+
+            corrupt_pdf = proj / "corrupt.pdf"
+            corrupt_pdf.write_bytes(b"corrupt-pdf-bytes")
+            with self.assertRaises(Exception):
+                _render_pdf_pages_to_png(corrupt_pdf, slides_dir)
+            self.assertTrue((slides_dir / "slide_001.png").exists())
+
+            enc_pdf = proj / "encrypted.pdf"
+            enc_doc = fitz.open()
+            enc_doc.new_page()
+            enc_doc.save(
+                enc_pdf,
+                encryption=fitz.PDF_ENCRYPT_AES_256,
+                owner_pw="owner123",
+                user_pw="user123",
+            )
+            enc_doc.close()
+            with self.assertRaises(ValueError):
+                _render_pdf_pages_to_png(enc_pdf, slides_dir)
+            self.assertTrue((slides_dir / "slide_001.png").exists())
+
+    def test_slide_to_html_escaping_multirun_spans_soft_breaks_and_image_normalization(self):
+        prs = Presentation()
+        prs.slide_width = Inches(13.333)
+        prs.slide_height = Inches(7.5)
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+
+        # Title with XSS payload and explicit non-bold second run + soft break
+        title_tf = slide.shapes.title.text_frame
+        p_title = title_tf.paragraphs[0]
+        p_title.font.bold = True
+        r1 = p_title.add_run()
+        r1.text = "安全标题 <script>alert(1)</script> "
+        r1.font.color.rgb = RGBColor(0xEF, 0x44, 0x44)
+        r1.font.size = Pt(30)
+
+        r2 = p_title.add_run()
+        r2.text = "副标题行一\x0b副标题行二"
+        r2.font.bold = False
+        r2.font.color.rgb = RGBColor(0x38, 0xBD, 0xF8)
+        r2.font.size = Pt(18)
+
+        p_title.add_line_break()
+        r3 = p_title.add_run()
+        r3.text = "第三行说明"
+        r3.font.bold = False
+
+        # Embedded BMP image -> should be auto-converted to image/png data URI by Pillow
+        bmp_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), color=(40, 180, 90)).save(bmp_buf, format="BMP")
+        bmp_buf.seek(0)
+        slide.shapes.add_picture(bmp_buf, Inches(1), Inches(2), width=Inches(2))
+
+        html_doc = _slide_to_html(prs, slide)
+        self.assertNotIn("<script>alert(1)</script>", html_doc)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_doc)
+        # Run 1 bold red vs Run 2 explicit non-bold sky-blue + <br/> soft break
+        self.assertIn("font-weight:700;color:#EF4444;", html_doc)
+        self.assertIn("font-weight:400;color:#38BDF8;", html_doc)
+        self.assertIn("副标题行一<br/>副标题行二", html_doc)
+        self.assertIn("</span><br/><span", html_doc)
+        self.assertIn("第三行说明", html_doc)
+        # BMP converted to image/png with alt="" and onerror guard
+        self.assertIn('src="data:image/png;base64,', html_doc)
+        self.assertIn('alt=""', html_doc)
+        self.assertIn("onerror=\"this.style.display='none'\"", html_doc)
+
+        # Malformed MIME & undecodable EMF blob falls back to safe image/png MIME without injection
+        raw_emf = b"not-a-pillow-image"
+        norm_blob, norm_mime = _normalize_image_blob_and_mime(raw_emf, 'image/x-emf" onload="evil()')
+        self.assertEqual(norm_blob, raw_emf)
+        self.assertEqual(norm_mime, "image/png")
+
+    def test_pptx_with_corrupt_companion_pdf_tables_groups_and_validation_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "rich_pptx_ep"
             proj.mkdir(parents=True)
@@ -234,21 +337,18 @@ class TestIngestAndPPT(unittest.TestCase):
 
             prs.save(pptx_path)
 
-            # Create an unrelated 2-page companion PDF to verify mismatched page count falls back cleanly
-            mismatch_pdf = proj / "rich.pdf"
-            bad_pdf = fitz.open()
-            bad_pdf.new_page()
-            bad_pdf.new_page()
-            bad_pdf.save(mismatch_pdf)
-            bad_pdf.close()
+            # Corrupt companion PDF next to rich.pptx must fall back gracefully without crashing
+            corrupt_companion = proj / "rich.pdf"
+            corrupt_companion.write_bytes(b"corrupt-companion-pdf-bytes")
 
-            script = ingest_ppt_preserve(pptx_path, proj)
+            with patch("factory.ppt_ingest.shutil.which", return_value=None):
+                script = ingest_ppt_preserve(pptx_path, proj)
+
             self.assertEqual(len(script.scenes), 1)
             png_path = proj / script.scenes[0].slide_image
             self.assertTrue(png_path.exists())
             with Image.open(png_path) as im:
                 self.assertEqual(im.size, (1920, 1080))
-                # Verify rendered slide is non-uniform (contains visual elements beyond background)
                 extrema = im.getextrema()
                 self.assertTrue(any(lo != hi for lo, hi in extrema))
 
@@ -271,8 +371,7 @@ class TestIngestAndPPT(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ingest_ppt_preserve(empty_pptx, proj)
 
-    def test_sentence_splitting_and_preview_annotations(self):
-        # Consecutive punctuation & multi-line speaker notes should not emit orphan punctuation lines
+    def test_sentence_splitting_and_preview_composed_annotations(self):
         sentences = split_into_spoken_sentences("欢迎来到发布现场！！准备好了吗？！\n下面进入架构拆解。\n。。。")
         self.assertEqual(sentences, ["欢迎来到发布现场！！", "准备好了吗？！", "下面进入架构拆解。"])
 
@@ -291,12 +390,14 @@ class TestIngestAndPPT(unittest.TestCase):
                 Scene(
                     id="s01",
                     template="slide_deck",
-                    title="架构总览",
+                    title="",  # Empty title on slide_deck must not render empty ()
                     slide_image="work/ppt_slides/slide_001.png",
                     beats=[
                         Beat(
                             id="b01",
                             spotlight=SpotlightRect(x=12.5, y=20.0, w=40.0, h=30.0),
+                            reveal_index=0,
+                            highlight_lines=[2, 3],
                             lines=[
                                 SpokenLine(text="聚焦左上核心模块。", tts_text="聚焦左上核心模块"),
                                 SpokenLine(text="继续观察数据流向。"),
@@ -315,8 +416,8 @@ class TestIngestAndPPT(unittest.TestCase):
                     beats=[
                         Beat(
                             id="b01",
-                            reveal_index=0,
-                            lines=[SpokenLine(text="第一项是采样级零漂移同步。")],
+                            reveal_index=1,
+                            lines=[SpokenLine(text="第二项是双轨语音合成。")],
                         )
                     ],
                 ),
@@ -326,8 +427,12 @@ class TestIngestAndPPT(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_preview = render_script_preview(script, Path(tmp) / "preview" / "script_preview.md")
             txt = out_preview.read_text(encoding="utf-8")
+            self.assertIn("原版 PPT 画布 `work/ppt_slides/slide_001.png`\n", txt)
+            self.assertNotIn("`work/ppt_slides/slide_001.png` ()", txt)
             self.assertIn("聚光灯框选 x=12.5%, y=20.0%", txt)
             self.assertIn("弹出第 1 项", txt)
+            self.assertIn("高亮代码行 2, 3", txt)
+            self.assertIn("弹出第 2 项", txt)
             self.assertIn("要点：零漂移同步 / 双轨语音", txt)
             self.assertIn("1920×1080", txt)
 
