@@ -11,9 +11,8 @@
 ### 1.1 核心目标
 1. **支持通用文档 + PPT 幻灯片的双模式输入与两阶段生产**：
    - **通用文档输入**：解析 Markdown、TXT、PDF、DOCX 与图片素材，自动编排分镜与逐句讲稿。
-   - **PPT 专属双模式（`.pptx` 及 PPT 导出的 `.pdf`）**：
-     - **原画直录模式（`preserve`）**：完整保留原 PPT 每页视觉画面，自动抽取页面文字与**演讲者备注（Speaker Notes）**生成或复用逐页讲稿；采用**“上方 88% 原版 PPT 画布 + 底部 12% 独立防遮挡字幕带”**布局（可选全屏模式），并支持随每句口播在 PPT 画面上打**局部高亮聚光框（Spotlight）**。
-     - **动态重排模式（`remix`）**：无损提取 `.pptx` 每页标题、正文层级、表格、备注及**所有内嵌高清原图**，拆解重构为逐句弹卡片/图表的动态讲解画面（亦可将横屏 PPT 一键重排为 `9:16` 竖屏短视频）。
+   - **PPT 原画直录模式（`.pptx` 及 PPT 导出的 `.pdf`）**：
+     - 完整保留原 PPT 每页视觉画面（采用 `slide_deck` 模板），自动抽取页面文字与**演讲者备注（Speaker Notes）**生成或复用逐页讲稿；采用**“上方 88% 原版 PPT 画布 + 底部 12% 独立防遮挡字幕带”**布局（可选全屏模式），并支持随每句口播在 PPT 画面上打**局部高亮聚光框（Spotlight）**。
    - **两阶段可控流水线**：阶段一产出 `script.yaml` + 易读的 `script_preview.md` 供审阅确认（支持 `--auto` 一键直出）；阶段二自动配音、对齐、切片渲染与合片。
 2. **“免费 + 收费（含个人声音复制/克隆）”双轨可插拔语音体系**：
    - **免费轨（零成本日常主力，免 API Key）**：
@@ -94,12 +93,12 @@
 
 ---
 
-## 3. PPT（`.pptx` / 幻灯片 `.pdf`）双模式接入设计（`ppt_ingest.py`）
+## 3. PPT（`.pptx` / 幻灯片 `.pdf`）原画直录接入设计（`ppt_ingest.py`）
 
-针对用户投喂 PPT 录制视频的场景，提供两种清晰可控的处理模式：
+针对用户投喂 PPT 录制视频的场景，采用**原版 PPT 画面直录模式（模式 A）**，最大化保留原课件排版视觉并自动对齐配音字幕：
 
-### 3.1 模式一：原版 PPT 画面直录模式（`--mode preserve`）
-适用于已经做好视觉排版的成熟 PPT，要求画面 100% 或高保真沿用原 PPT 页面：
+### 3.1 原版 PPT 画面直录流程
+适用于已有视觉排版的 PPT，画面高保真沿用原 PPT 页面：
 1. **逐页内容与备注抽取**：
    - 使用 `python-pptx` 提取每页标题、正文文本块、表格文本以及 **演讲者备注（`slide.notes_slide`）**。
    - 若某页自带备注讲稿，自动按自然短句切分为该页 `beats/lines` 口播初稿；若无备注，则在 `ingested_context.md` 中标记由 Agent 依据该页内容撰写口语化讲稿（避免生硬照念标题）。
@@ -110,10 +109,6 @@
 3. **防字幕遮挡与局部聚光灯（`slide_deck` 模板）**：
    - 默认采用 **`framing: "safe"`**：原版 PPT 页面等比缩放在舞台上方 `88%` 区域（带精致圆角与微投影），底部 `12%` 为专属高清字幕带，**彻底杜绝底部字幕遮挡原 PPT 页脚或最后两行正文**（亦可在 `script.yaml` 设 `framing: "full"` 切换为全屏铺满叠加字幕）。
    - 支持可选的 **`spotlight: {x, y, w, h}`**（百分比坐标 `0~100`）：当讲到 PPT 上的某张子图或某个数据框时，该区域平滑高亮聚焦、其余区域轻微压暗，实现真人讲课般的“指读”效果。
-
-### 3.2 模式二：PPT 素材拆解动态重排模式（`--mode remix`）
-适用于文字草稿型 PPT、大纲型 PPT，或希望把横屏 PPT 重制为 `9:16` 竖屏动态视频的场景：
-- `python-pptx` 自动将每页文本结构与**所有内嵌图片**（无损导出至 `work/ppt_assets/slide_NNN_img_MM.<ext>`）提取到 `ingested_context.md`，随后编排为 `bullets`、`split_media`、`flow`、`comparison` 等动态逐句弹出模板。
 
 ---
 
@@ -238,8 +233,8 @@ scenes:
 # 1. 初始化新项目并解析 inputs/ 下的通用文档（MD/TXT/PDF/DOCX/图片）
 python3 -m factory.cli init projects/<slug>
 
-# 2. 导入 PPTX 或幻灯片 PDF（支持 preserve 原画直录模式 / remix 动态重排模式）
-python3 -m factory.cli ingest-ppt <deck.pptx|deck.pdf> --project projects/<slug> [--mode preserve|remix]
+# 2. 导入 PPTX 或幻灯片 PDF（原版画面直录模式：导出每页高清画布 + 提取备注生成分镜初稿）
+python3 -m factory.cli ingest-ppt <deck.pptx|deck.pdf> --project projects/<slug>
 
 # 3. 个人语音复制（上传 10~20 秒个人录音，复刻专属音色并保存试听样音）
 python3 -m factory.cli clone-voice --audio <my_voice.m4a> [--speaker-id S_xxx | --custom-id my_voice_01] [--alias my-voice]
