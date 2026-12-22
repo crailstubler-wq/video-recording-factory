@@ -131,6 +131,55 @@ class TestPhase3ProsodyAndKokoro(unittest.TestCase):
             self.assertGreater(ts[1]["end_ms"], ts[0]["end_ms"])
             provider.close()
 
+    def test_volcengine_tts3_streaming_protocol_and_alignment_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "VOLC_API_KEY=fake-key\nVOLC_RESOURCE_ID=seed-tts-3.0\nVOLC_DEFAULT_SPEAKER=multi_male_m191_v3_uranus_bigtts\n",
+                encoding="utf-8",
+            )
+            cfg = FactoryConfig.from_root(root)
+            provider = VolcengineTTSProvider(root / "cache", cfg.resolve_voice(profile="pro"), 1.15, cfg)
+            self.assertTrue(provider._use_tts3)
+
+            raw_pcm = _tone_pcm(12000)
+            lines = [
+                json.dumps({"event": "ready", "session_id": "s1"}),
+                json.dumps({"event": "audio", "audio": base64.b64encode(raw_pcm).decode("ascii")}),
+                json.dumps(
+                    {
+                        "event": "alignment",
+                        "text": "你好世界",
+                        "words": [
+                            {"word": "你", "startTime": 0.05, "endTime": 0.15},
+                            {"word": "好", "startTime": 0.15, "endTime": 0.25},
+                            {"word": "世", "startTime": 0.25, "endTime": 0.35},
+                            {"word": "界", "startTime": 0.35, "endTime": 0.48},
+                        ],
+                    }
+                ),
+                json.dumps({"event": "final", "is_final": True}),
+            ]
+            fake_resp = MagicMock(status_code=200, headers={})
+            fake_resp.iter_lines.return_value = lines
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.__exit__.return_value = False
+
+            with patch.object(provider.client, "stream", return_value=fake_resp) as mock_stream:
+                wav = provider.synthesize("你好世界")
+                called_url = mock_stream.call_args.args[1]
+                sent_body = mock_stream.call_args.kwargs["json"]
+                self.assertIn("voice.cn-beijing.volces.com/api/v3/text-to-speech/multi_male_m191_v3_uranus_bigtts/streaming", called_url)
+                self.assertEqual(sent_body["model_id"], "doubao-seed-tts-3.0")
+                self.assertEqual(sent_body["voice_settings"]["speed"], 1.15)
+                self.assertTrue(sent_body["enable_subtitle"])
+
+            ts = read_word_timestamps(wav)
+            self.assertIsNotNone(ts)
+            self.assertEqual(len(ts), 4)
+            self.assertEqual(ts[0]["word"], "你")
+            provider.close()
+
     def test_kokoro_provider_resolution_missing_weights_and_mocked_synthesis(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

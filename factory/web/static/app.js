@@ -314,17 +314,26 @@ function initStaticControls() {
     },
   });
 
-  // Tab 4: Volcengine official resource ID segmented control (2.0 / 3.0)
+  // Tab 4: Volcengine official resource ID segmented control (3.0 / 2.0)
   ctrls.volcResource = createSegmentedControl($("ctrl-volc-resource"), {
     label: "豆包官方合成版本",
     value: state.volcResourceId,
     compact: true,
     options: [
-      { value: "seed-tts-2.0", label: "Seed-TTS 2.0" },
       { value: "seed-tts-3.0", label: "Seed-TTS 3.0" },
+      { value: "seed-tts-2.0", label: "Seed-TTS 2.0" },
     ],
     onChange(val) {
       state.volcResourceId = val;
+      const presetSel = $("set-volc-speaker-preset");
+      const cur = presetSel.value;
+      if (val === "seed-tts-3.0" && !cur.endsWith("_v3_uranus_bigtts") && cur !== "__custom__") {
+        presetSel.value = "multi_male_m191_v3_uranus_bigtts";
+        $("set-volc-speaker").value = presetSel.value;
+      } else if (val === "seed-tts-2.0" && cur.endsWith("_v3_uranus_bigtts")) {
+        presetSel.value = "zh_male_m191_uranus_bigtts";
+        $("set-volc-speaker").value = presetSel.value;
+      }
     },
   });
 
@@ -2048,7 +2057,16 @@ function bindEvents() {
     const val = e.target.value;
     const isCustom = val === "__custom__";
     $("volc-custom-speaker-wrap").hidden = !isCustom;
-    if (!isCustom) $("set-volc-speaker").value = val;
+    if (!isCustom) {
+      $("set-volc-speaker").value = val;
+      if (val.endsWith("_v3_uranus_bigtts")) {
+        state.volcResourceId = "seed-tts-3.0";
+        ctrls.volcResource.setValue("seed-tts-3.0");
+      } else if (val.endsWith("_uranus_bigtts")) {
+        state.volcResourceId = "seed-tts-2.0";
+        ctrls.volcResource.setValue("seed-tts-2.0");
+      }
+    }
   });
 
   $("btn-test-volc-key").addEventListener("click", async () => {

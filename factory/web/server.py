@@ -680,10 +680,12 @@ def create_app(
             )
         volc_configured = bool(cfg.get("VOLC_API_KEY") or (cfg.get("VOLC_APP_ID") and cfg.get("VOLC_ACCESS_KEY")))
         official_speaker = cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts")
+        official_res = cfg.get("VOLC_RESOURCE_ID", "seed-tts-2.0")
+        official_ver = "3.0" if official_res in ("seed-tts-3.0", "doubao-seed-tts-3.0") else "2.0"
         builtins = [
             {
                 "profile": "pro",
-                "label": "豆包官方音色（Seed-TTS 2.0）",
+                "label": f"豆包官方音色（Seed-TTS {official_ver}）",
                 "provider": "volcengine",
                 "voice": official_speaker,
                 "requires_key": True,
@@ -776,11 +778,45 @@ def create_app(
             except Exception as exc:
                 return {"granted": False, "status": 0, "message": f"连接失败: {type(exc).__name__}"}
 
+        def probe_v3_tts3(speaker: str) -> dict:
+            if not api_key:
+                return {"granted": False, "status": 0, "message": "3.0 仅支持新版 VOLC_API_KEY"}
+            if not speaker:
+                return {"granted": False, "status": 0, "message": "未填写音色 ID"}
+            url = f"https://voice.cn-beijing.volces.com/api/v3/text-to-speech/{speaker}/streaming"
+            payload = {
+                "model_id": "doubao-seed-tts-3.0",
+                "text": "测试",
+                "enable_subtitle": True,
+                "output_format": {"format": "pcm", "sample_rate": 24000},
+            }
+            try:
+                with httpx.Client(trust_env=False, timeout=15.0) as c:
+                    with c.stream("POST", url, headers={"X-Api-Key": api_key, "Content-Type": "application/json"}, json=payload) as resp:
+                        if resp.status_code == 200:
+                            return {"granted": True, "status": 200, "message": f"3.0 已开通且支持逐字时间戳（{speaker}）"}
+                        raw = resp.read().decode("utf-8", "replace")
+                        return {"granted": False, "status": resp.status_code, "message": raw[:180]}
+            except Exception as exc:
+                return {"granted": False, "status": 0, "message": f"连接失败: {type(exc).__name__}"}
+
+        v2_official_spk = (
+            official_spk
+            if official_spk.endswith("_uranus_bigtts") and not official_spk.endswith("_v3_uranus_bigtts")
+            else "zh_male_m191_uranus_bigtts"
+        )
+        v3_official_spk = (
+            official_spk
+            if official_spk.endswith("_v3_uranus_bigtts")
+            else "multi_male_m191_v3_uranus_bigtts"
+        )
         return jsonify(
             {
-                "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk),
-                "official_2_0": probe("seed-tts-2.0", official_spk),
-                "official_3_0": probe("seed-tts-3.0", official_spk),
+                "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk)
+                if cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0") != "seed-tts-3.0"
+                else probe_v3_tts3(clone_spk),
+                "official_2_0": probe("seed-tts-2.0", v2_official_spk),
+                "official_3_0": probe_v3_tts3(v3_official_spk),
             }
         )
 
