@@ -515,6 +515,53 @@ def _extract_pptx_slide_elements(
     return out
 
 
+def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
+    """Convert PPTX to PDF via headless LibreOffice with macOS user/system fonts bridged into UserInstallation."""
+    lo_profile = out_dir / "lo_profile"
+    fonts_dir = lo_profile / "user" / "fonts"
+    fonts_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        font_roots = (
+            Path.home() / "Library" / "Fonts",
+            Path("/Library/Fonts"),
+            Path("/System/Library/Fonts"),
+            Path("/System/Library/Fonts/Supplemental"),
+        )
+        seen_names: set[str] = set()
+        for src_dir in font_roots:
+            if not src_dir.is_dir():
+                continue
+            try:
+                for font_file in src_dir.iterdir():
+                    if (
+                        font_file.is_file()
+                        and font_file.suffix.lower() in (".ttf", ".otf", ".ttc")
+                        and font_file.name not in seen_names
+                    ):
+                        (fonts_dir / font_file.name).symlink_to(font_file)
+                        seen_names.add(font_file.name)
+            except OSError:
+                continue
+
+    subprocess.run(
+        [
+            soffice,
+            f"-env:UserInstallation={lo_profile.as_uri()}",
+            "--headless",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(out_dir),
+            str(pptx_path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=90,
+    )
+    converted = out_dir / f"{pptx_path.stem}.pdf"
+    return converted if converted.is_file() else None
+
+
 def _convert_pptx_via_keynote(pptx_path: Path, out_pdf: Path) -> bool:
     """Use macOS Keynote AppleScript headless export when Keynote is installed."""
     if sys.platform != "darwin" or not Path("/Applications/Keynote.app").exists():
@@ -674,14 +721,8 @@ def ingest_ppt_preserve(
         if not slide_pngs and soffice:
             try:
                 with tempfile.TemporaryDirectory() as tmp_pdf_dir:
-                    subprocess.run(
-                        [soffice, "--headless", "--convert-to", "pdf", "--outdir", tmp_pdf_dir, str(deck_path)],
-                        check=True,
-                        capture_output=True,
-                        timeout=60,
-                    )
-                    converted = Path(tmp_pdf_dir) / f"{deck_path.stem}.pdf"
-                    if converted.exists() and _pdf_page_count(converted) == expected_slides:
+                    converted = _convert_pptx_via_libreoffice(soffice, deck_path, Path(tmp_pdf_dir))
+                    if converted and _pdf_page_count(converted) == expected_slides:
                         slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
                         render_method = "libreoffice"
             except Exception:
