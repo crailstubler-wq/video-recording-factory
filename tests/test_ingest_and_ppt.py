@@ -160,7 +160,7 @@ class TestIngestAndPPT(unittest.TestCase):
 
             self.assertEqual(len(script.scenes), 2)
             self.assertEqual(script.scenes[0].template, "slide_deck")
-            self.assertEqual(script.scenes[0].framing, "safe")
+            self.assertEqual(script.scenes[0].framing, "full")
 
             slide1_png = proj / script.scenes[0].slide_image
             slide2_png = proj / script.scenes[1].slide_image

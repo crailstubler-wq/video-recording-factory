@@ -119,7 +119,7 @@ class Scene(BaseModel):
     subtitle: str = ""
     # slide_deck fields
     slide_image: str = ""
-    framing: Literal["safe", "full"] = "safe"
+    framing: Literal["safe", "full"] = "full"
     # split_media fields
     media_path: str = ""
     media_caption: str = ""

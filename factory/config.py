@@ -236,6 +236,14 @@ class FactoryConfig:
                     voice=voice,
                     resource_id=res_override,
                 )
+            if provider_override == "kokoro":
+                voice = voice_override or self.get("KOKORO_DEFAULT_VOICE", "zm_yunjian")
+                return ResolvedVoice(
+                    profile=profile,
+                    provider="kokoro",
+                    voice=voice,
+                    resource_id=res_override,
+                )
             if provider_override == "volcengine":
                 entries = self.registry.load_all()
                 profile_entry = self.registry.get(raw_profile, data=entries)
@@ -276,6 +284,12 @@ class FactoryConfig:
                 profile="draft",
                 provider="macos_say",
                 voice=voice_override or "Tingting",
+            )
+        if norm in ("local-hd", "kokoro"):
+            return ResolvedVoice(
+                profile="local-hd",
+                provider="kokoro",
+                voice=voice_override or self.get("KOKORO_DEFAULT_VOICE", "zm_yunjian"),
             )
 
         entries = self.registry.load_all()

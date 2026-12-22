@@ -79,24 +79,62 @@ def write_pcm16_to_wav(pcm_bytes: bytes, dst_wav: Path, trim: bool = True) -> Pa
     return dst_wav
 
 
-def trim_pcm16_silence(pcm_bytes: bytes, threshold: int = 180, keep_pad_ms: int = 45) -> bytes:
+def timestamp_sidecar_path(wav_path: Path) -> Path:
+    return Path(wav_path).with_suffix(".ts.json")
+
+
+def write_word_timestamps(wav_path: Path, words: list[dict]) -> None:
+    if not words:
+        return
+    sidecar = timestamp_sidecar_path(wav_path)
+    tmp = sidecar.with_suffix(".tmp.json")
+    try:
+        tmp.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(sidecar)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_word_timestamps(wav_path: Path) -> list[dict] | None:
+    sidecar = timestamp_sidecar_path(wav_path)
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        if isinstance(data, list) and data and all(isinstance(x, dict) and "end_ms" in x for x in data):
+            return data
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def trim_pcm16_silence_with_offset(
+    pcm_bytes: bytes,
+    threshold: int = 180,
+    keep_pad_ms: int = 45,
+) -> tuple[bytes, int]:
     count = len(pcm_bytes) // 2
     if count == 0:
-        return b""
+        return b"", 0
     aligned = pcm_bytes[: count * 2]
     samples = struct.unpack(f"<{count}h", aligned)
     first = 0
     while first < count and abs(samples[first]) < threshold:
         first += 1
     if first == count:
-        return aligned
+        return aligned, 0
     last = count - 1
     while last > first and abs(samples[last]) < threshold:
         last -= 1
     pad = int(SAMPLE_RATE * (keep_pad_ms / 1000.0))
     start = max(0, first - pad)
     end = min(count, last + 1 + pad)
-    return struct.pack(f"<{end - start}h", *samples[start:end])
+    return struct.pack(f"<{end - start}h", *samples[start:end]), start
+
+
+def trim_pcm16_silence(pcm_bytes: bytes, threshold: int = 180, keep_pad_ms: int = 45) -> bytes:
+    trimmed, _ = trim_pcm16_silence_with_offset(pcm_bytes, threshold=threshold, keep_pad_ms=keep_pad_ms)
+    return trimmed
 
 
 def trim_wav_edges_inplace(wav_path: Path) -> None:
@@ -109,6 +147,8 @@ def trim_wav_edges_inplace(wav_path: Path) -> None:
 
 
 class TTSProvider(ABC):
+    supports_whole_line_alignment: bool = False
+
     def __init__(self, cache_dir: Path, voice: ResolvedVoice, speed: float = 1.0) -> None:
         if not math.isfinite(speed) or speed <= 0:
             raise ValueError(f"TTS speed must be a finite positive number, got {speed}")
@@ -143,9 +183,13 @@ class TTSProvider(ABC):
                 self._synthesize_to_wav(cleaned, tmp_out)
                 if not is_valid_wav(tmp_out):
                     raise RuntimeError(f"TTS provider produced empty or invalid WAV output for: {cleaned[:32]}")
+                tmp_sidecar = timestamp_sidecar_path(tmp_out)
+                if tmp_sidecar.is_file():
+                    tmp_sidecar.replace(timestamp_sidecar_path(target))
                 tmp_out.replace(target)
             finally:
                 tmp_out.unlink(missing_ok=True)
+                timestamp_sidecar_path(tmp_out).unlink(missing_ok=True)
         return target
 
     @abstractmethod

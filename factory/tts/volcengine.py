@@ -10,13 +10,21 @@ from typing import Dict
 import httpx
 
 from factory.config import FactoryConfig, ResolvedVoice
-from factory.tts.base import SAMPLE_RATE, TTSProvider, write_pcm16_to_wav
+from factory.tts.base import (
+    SAMPLE_RATE,
+    TTSProvider,
+    trim_pcm16_silence_with_offset,
+    write_pcm16_to_wav,
+    write_word_timestamps,
+)
 
 VOLC_V3_UNIDIRECTIONAL_URL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 
 
 class VolcengineTTSProvider(TTSProvider):
     """Volcengine Doubao Speech LLM V3 HTTP Chunked 24kHz PCM provider (Seed-TTS 2.0 & Seed-ICL 2.0)."""
+
+    supports_whole_line_alignment: bool = True
 
     def __init__(
         self,
@@ -63,6 +71,7 @@ class VolcengineTTSProvider(TTSProvider):
                     "format": "pcm",
                     "sample_rate": SAMPLE_RATE,
                     "speech_rate": speech_rate,
+                    "enable_timestamp": True,
                 },
             },
         }
@@ -75,6 +84,7 @@ class VolcengineTTSProvider(TTSProvider):
             try:
                 headers = initial_headers if attempt == 0 else self._build_headers()
                 pcm_chunks = bytearray()
+                raw_words: list[dict] = []
                 completed = False
                 with self.client.stream("POST", VOLC_V3_UNIDIRECTIONAL_URL, headers=headers, json=payload) as resp:
                     log_id = resp.headers.get("X-Tt-Logid", "")
@@ -109,6 +119,22 @@ class VolcengineTTSProvider(TTSProvider):
                                 f"火山豆包 TTS 错误码 {code} (logid={log_id}, resource={headers['X-Api-Resource-Id']}, "
                                 f"speaker={self.voice.voice}): {pkt.get('message')}"
                             )
+                        sent = pkt.get("sentence")
+                        if isinstance(sent, dict) and isinstance(sent.get("words"), list) and sent["words"]:
+                            for w in sent["words"]:
+                                if isinstance(w, dict) and (w.get("word") or w.get("text")):
+                                    s_val = w.get("startTime", w.get("start_time", 0.0))
+                                    e_val = w.get("endTime", w.get("end_time", 0.0))
+                                    # Volcengine returns seconds (float) or milliseconds (int); normalize to ms
+                                    s_ms = int(round(float(s_val) * 1000)) if float(e_val) < 600 else int(round(float(s_val)))
+                                    e_ms = int(round(float(e_val) * 1000)) if float(e_val) < 600 else int(round(float(e_val)))
+                                    raw_words.append(
+                                        {
+                                            "word": str(w.get("word") or w.get("text")),
+                                            "start_ms": max(0, s_ms),
+                                            "end_ms": max(0, e_ms),
+                                        }
+                                    )
                         b64_audio = pkt.get("data")
                         if b64_audio:
                             pcm_chunks.extend(base64.b64decode(b64_audio))
@@ -117,7 +143,19 @@ class VolcengineTTSProvider(TTSProvider):
                     raise ValueError(f"火山豆包 TTS 音频流未收到完成标记 (logid={log_id})")
                 if not pcm_chunks:
                     raise RuntimeError("火山豆包 TTS 返回了空的 PCM 音频流")
-                write_pcm16_to_wav(bytes(pcm_chunks), dst_wav, trim=True)
+                trimmed_pcm, lead_samples = trim_pcm16_silence_with_offset(bytes(pcm_chunks))
+                write_pcm16_to_wav(trimmed_pcm, dst_wav, trim=False)
+                if raw_words:
+                    shift_ms = int(round(lead_samples * 1000.0 / SAMPLE_RATE))
+                    shifted = [
+                        {
+                            "word": w["word"],
+                            "start_ms": max(0, w["start_ms"] - shift_ms),
+                            "end_ms": max(1, w["end_ms"] - shift_ms),
+                        }
+                        for w in raw_words
+                    ]
+                    write_word_timestamps(dst_wav, shifted)
                 return
             except ValueError:
                 raise

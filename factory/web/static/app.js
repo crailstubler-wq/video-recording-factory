@@ -791,7 +791,10 @@ function renderSceneForm() {
         </div>
       </div>
       <div class="control-block">
-        <span class="control-label">PPT 防遮挡构图</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="control-label">PPT 画面与字幕构图</span>
+          <button type="button" class="btn-link" id="btn-apply-framing-all">应用当前构图到全部 PPT 页</button>
+        </div>
         <div id="ctrl-ppt-framing"></div>
       </div>`;
   } else {
@@ -998,23 +1001,25 @@ function renderSceneForm() {
     ],
   });
 
-  // Mount PPT framing Radio Group (C7)
+  // Mount PPT framing Radio Group (C7 — default: full-screen overlay, safe-band optional)
   const framingHost = container.querySelector("#ctrl-ppt-framing");
   if (framingHost) {
     createRadioGroup(framingHost, {
       name: `ppt-framing-${sc.id}`,
-      label: "PPT 防遮挡构图",
-      value: sc.framing === "full" ? "full" : "safe",
+      label: "PPT 画面与字幕构图",
+      value: sc.framing === "safe" ? "safe" : "full",
       options: [
         {
-          value: "safe",
-          title: "安全防遮挡构图（推荐）",
-          description: "上方 88% 完整展示原版 PPT 画面，底部 12% 留给独立字幕带，绝不挡住原 PPT 页脚文字。",
+          value: "full",
+          title: "全屏铺满叠加字幕（默认）",
+          badge: "默认",
+          badgeClass: "badge-accent",
+          description: "原版 PPT 100% 全屏铺满画布，底部字幕悬浮叠在画面下方，视觉最饱满大气。",
         },
         {
-          value: "full",
-          title: "全屏铺满叠加字幕",
-          description: "原版 PPT 铺满整个画布，底部字幕悬浮叠在画面下方，适合底部本身留白的课件。",
+          value: "safe",
+          title: "安全防遮挡构图（可选）",
+          description: "上方 88% 完整展示原版 PPT 画面，底部 12% 留给独立字幕带，适合底部有密集页脚文字的课件。",
         },
       ],
       onChange(val) {
@@ -1024,6 +1029,19 @@ function renderSceneForm() {
       },
     });
   }
+  container.querySelector("#btn-apply-framing-all")?.addEventListener("click", () => {
+    const mode = sc.framing === "safe" ? "safe" : "full";
+    let count = 0;
+    for (const item of state.script?.scenes || []) {
+      if (item.template === "slide_deck") {
+        item.framing = mode;
+        count++;
+      }
+    }
+    markDirty();
+    refreshPreview();
+    showToast(`已将全部 ${count} 页 PPT 设为「${mode === "full" ? "全屏铺满叠加字幕" : "安全防遮挡构图"}」（记得点保存）。`, "ok");
+  });
 
   // Mount split_media side Segmented Control (C5)
   const mediaSideHost = container.querySelector("#ctrl-media-side");

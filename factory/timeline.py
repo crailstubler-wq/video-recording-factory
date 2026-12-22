@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import array
+import math
 import os
 import re
 import tempfile
 import wave
 from contextlib import contextmanager
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 from factory.schema import BeatTiming, SAFE_SCENE_ID_RE, SceneTimeline, SubtitleCue, TimelineManifest, VideoScript
-from factory.tts.base import SAMPLE_RATE, TTSProvider
+from factory.tts.base import SAMPLE_RATE, TTSProvider, read_word_timestamps
 
 MAX_SINGLE_SUBTITLE_CHARS = 26
 MIN_SEGMENT_CHARS = 8
@@ -86,6 +89,120 @@ def _atomic_output(path: Path):
             os.unlink(temporary)
 
 
+def _segment_duration_weight(text: str) -> float:
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
+    en_words = len(re.findall(r"[A-Za-z0-9]+", text))
+    pauses = len(re.findall(r"[，,；;、：:。！？!?]", text))
+    return max(1.0, cjk * 1.0 + en_words * 1.8 + pauses * 1.6)
+
+
+def _find_acoustic_valley_sample(
+    samples: array.array,
+    pred_sample: int,
+    lo_sample: int,
+    hi_sample: int,
+) -> int:
+    """Snap a predicted clause boundary to the deepest real silence/breath valley in the 24kHz PCM waveform."""
+    lo = max(0, lo_sample)
+    hi = min(len(samples), hi_sample)
+    if hi <= lo:
+        return max(0, min(len(samples), pred_sample))
+
+    win = SAMPLE_RATE // 50  # 20ms analysis window (480 samples)
+    step = SAMPLE_RATE // 100  # 10ms hop (240 samples)
+    if hi - lo <= win:
+        return max(lo, min(hi, pred_sample))
+
+    span = max(1, hi - lo)
+    best_pos = max(lo, min(hi, pred_sample))
+    best_score = float("inf")
+
+    for start in range(lo, hi - win + 1, step):
+        center = start + win // 2
+        energy = 0.0
+        for s in samples[start : start + win]:
+            energy += s * s
+        rms = math.sqrt(energy / win)
+        # Gentle tie-breaking preference toward the predicted center so flat silence picks its midpoint
+        dist_penalty = abs(center - pred_sample) / span
+        score = rms + dist_penalty * 45.0
+        if score < best_score:
+            best_score = score
+            best_pos = center
+    return best_pos
+
+
+def _align_whole_line_segments(
+    pcm: bytes,
+    segments: List[str],
+    word_timestamps: Optional[List[dict]] = None,
+) -> List[Tuple[int, int]]:
+    """Partition a whole-sentence PCM buffer into seamless sample ranges per subtitle clause."""
+    total_samples = len(pcm) // 2
+    n = len(segments)
+    if n <= 1:
+        return [(0, total_samples)]
+
+    min_seg_samples = max(1, min(SAMPLE_RATE // 5, total_samples // (n * 2)))
+
+    # 1. Prefer native word-level timestamps when the TTS provider supplied them
+    if word_timestamps:
+        norm_words = [
+            (re.sub(r"\s+", "", str(w.get("word") or "")), int(w.get("end_ms", 0)))
+            for w in word_timestamps
+            if str(w.get("word") or "").strip()
+        ]
+        if norm_words:
+            cum_word_chars: List[Tuple[int, int]] = []
+            acc = 0
+            for w_txt, end_ms in norm_words:
+                acc += len(w_txt)
+                cum_word_chars.append((acc, int(round(end_ms * SAMPLE_RATE / 1000.0))))
+
+            boundaries = [0]
+            seg_acc = 0
+            valid = True
+            for idx, seg in enumerate(segments[:-1]):
+                seg_acc += len(re.sub(r"[\s，,；;、：:。！？!?]+", "", seg))
+                matched_sample = None
+                for w_chars, w_sample in cum_word_chars:
+                    if w_chars >= seg_acc:
+                        matched_sample = w_sample
+                        break
+                if matched_sample is None:
+                    valid = False
+                    break
+                lo = boundaries[-1] + min_seg_samples
+                hi = total_samples - min_seg_samples * (n - 1 - idx)
+                if hi < lo:
+                    valid = False
+                    break
+                boundaries.append(max(lo, min(hi, matched_sample)))
+            if valid:
+                boundaries.append(total_samples)
+                return list(zip(boundaries, boundaries[1:]))
+
+    # 2. Acoustic breath-valley alignment on the real 24kHz PCM waveform
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    weights = [_segment_duration_weight(s) for s in segments]
+    total_weight = sum(weights)
+    search_radius = int(SAMPLE_RATE * 0.55)  # +/- 550ms around proportional prediction
+
+    boundaries = [0]
+    cum_w = 0.0
+    for idx, w in enumerate(weights[:-1]):
+        cum_w += w
+        pred = int(round(total_samples * (cum_w / total_weight)))
+        lo = max(boundaries[-1] + min_seg_samples, pred - search_radius)
+        hi = min(total_samples - min_seg_samples * (n - 1 - idx), pred + search_radius)
+        cut = _find_acoustic_valley_sample(samples, pred, lo, hi)
+        cut = max(boundaries[-1] + min_seg_samples, min(total_samples - min_seg_samples * (n - 1 - idx), cut))
+        boundaries.append(cut)
+    boundaries.append(total_samples)
+    return list(zip(boundaries, boundaries[1:]))
+
+
 def _local_ms(scene_start_sample: int, local_sample: int) -> int:
     # Round absolute positions once, then derive local time from the same origin.
     return _samples_to_ms(scene_start_sample + local_sample) - _samples_to_ms(scene_start_sample)
@@ -135,17 +252,36 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
             for line in beat.lines:
                 spoken = line.effective_tts_text
                 segments = _split_text(spoken) if spoken == line.text else [spoken]
-                for segment in segments:
-                    audio = _read_pcm16_wav(tts.synthesize(segment))
-                    end = cursor + len(audio) // 2
-                    display = segment if spoken == line.text else line.text
-                    cue = SubtitleCue(index=len(all_cues) + 1, text=clean_subtitle_display_text(display),
-                        local_start_ms=_local_ms(global_cursor, cursor), local_end_ms=_local_ms(global_cursor, end),
-                        global_start_ms=_samples_to_ms(global_cursor + cursor), global_end_ms=_samples_to_ms(global_cursor + end))
-                    cues.append(cue)
-                    all_cues.append(cue)
+                if spoken == line.text and len(segments) > 1 and getattr(tts, "supports_whole_line_alignment", False):
+                    wav_path = tts.synthesize(spoken)
+                    audio = _read_pcm16_wav(wav_path)
+                    word_ts = read_word_timestamps(wav_path)
+                    ranges = _align_whole_line_segments(audio, segments, word_ts)
+                    for segment, (seg_start, seg_end) in zip(segments, ranges):
+                        cue = SubtitleCue(
+                            index=len(all_cues) + 1,
+                            text=clean_subtitle_display_text(segment),
+                            local_start_ms=_local_ms(global_cursor, cursor + seg_start),
+                            local_end_ms=_local_ms(global_cursor, cursor + seg_end),
+                            global_start_ms=_samples_to_ms(global_cursor + cursor + seg_start),
+                            global_end_ms=_samples_to_ms(global_cursor + cursor + seg_end),
+                        )
+                        cues.append(cue)
+                        all_cues.append(cue)
                     pcm.extend(audio)
-                    cursor = end
+                    cursor += len(audio) // 2
+                else:
+                    for segment in segments:
+                        audio = _read_pcm16_wav(tts.synthesize(segment))
+                        end = cursor + len(audio) // 2
+                        display = segment if spoken == line.text else line.text
+                        cue = SubtitleCue(index=len(all_cues) + 1, text=clean_subtitle_display_text(display),
+                            local_start_ms=_local_ms(global_cursor, cursor), local_end_ms=_local_ms(global_cursor, end),
+                            global_start_ms=_samples_to_ms(global_cursor + cursor), global_end_ms=_samples_to_ms(global_cursor + end))
+                        cues.append(cue)
+                        all_cues.append(cue)
+                        pcm.extend(audio)
+                        cursor = end
                 seen += 1
                 if seen < line_count:
                     pcm.extend(b"\0\0" * inter)

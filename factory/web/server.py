@@ -27,6 +27,7 @@ from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
 from factory.ppt_narrator import generate_ppt_course_narration, load_ppt_structure
 from factory.preview import render_script_preview
 from factory.schema import VideoScript, load_script, save_script
+from factory.tts.kokoro import is_kokoro_ready
 from factory.tts.volc_clone import clone_personal_voice
 from factory.web.jobs import BuildJobManager
 
@@ -703,6 +704,17 @@ def create_app(
                 "requires_key": False,
             },
         ]
+        if is_kokoro_ready(root, cfg.get("KOKORO_MODEL_DIR", "")):
+            builtins.insert(
+                1,
+                {
+                    "profile": "local-hd",
+                    "label": "本地免费神经语音（Kokoro-82M 离线）",
+                    "provider": "kokoro",
+                    "voice": cfg.get("KOKORO_DEFAULT_VOICE", "zm_yunjian"),
+                    "requires_key": False,
+                },
+            )
         return jsonify({"builtins": builtins, "cloned": custom_list})
 
     @app.post("/api/voices/test-key")

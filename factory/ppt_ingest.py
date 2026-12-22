@@ -988,7 +988,7 @@ def ingest_ppt_preserve(
         "",
         f"- 总页数：**{len(slide_pngs)} 页**",
         f"- 画面渲染方式：`{render_method}`",
-        "- 画面模式：**模式 A（原版 PPT 画面直录 `slide_deck` + 底部 12% 独立防遮挡字幕带）**",
+        "- 画面模式：**模式 A（原版 PPT 全屏铺满直录 `slide_deck` + 底部悬浮同步字幕，可选切回 88% 安全防遮挡构图）**",
         "",
     ]
     if approximate_render:
@@ -1023,7 +1023,7 @@ def ingest_ppt_preserve(
             template="slide_deck",
             title=display_title,
             slide_image=rel_png,
-            framing="safe",
+            framing="full",
             beats=[Beat(id="b01", lines=spoken_lines)],
         )
         scenes.append(scene)

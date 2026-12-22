@@ -5,12 +5,14 @@ from pathlib import Path
 from factory.config import FactoryConfig
 from factory.tts.base import TTSProvider
 from factory.tts.edge import EdgeTTSProvider
+from factory.tts.kokoro import KokoroTTSProvider
 from factory.tts.macos_say import MacOSSayProvider
 from factory.tts.volcengine import VolcengineTTSProvider
 
 __all__ = [
     "TTSProvider",
     "EdgeTTSProvider",
+    "KokoroTTSProvider",
     "MacOSSayProvider",
     "VolcengineTTSProvider",
     "create_tts_provider",
@@ -36,6 +38,8 @@ def create_tts_provider(
         return EdgeTTSProvider(cache_dir=cache_dir, voice=resolved, speed=speed)
     if resolved.provider == "macos_say":
         return MacOSSayProvider(cache_dir=cache_dir, voice=resolved, speed=speed)
+    if resolved.provider == "kokoro":
+        return KokoroTTSProvider(cache_dir=cache_dir, voice=resolved, speed=speed, config=config)
     if resolved.provider == "volcengine":
         return VolcengineTTSProvider(cache_dir=cache_dir, voice=resolved, speed=speed, config=config)
     raise ValueError(f"不支持的 TTS Provider: {resolved.provider}")
