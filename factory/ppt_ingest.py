@@ -546,14 +546,16 @@ def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
                         sp_pr = sp.find(f"{{{_PML_NS}}}spPr")
                         if sp_pr is None:
                             continue
-                        # Only widen transparent text boxes (no fill and no visible outline) so styled cards stay exact
-                        has_vis_fill = any(
-                            sp_pr.find(f"{{{_DML_NS}}}{tag}") is not None
-                            for tag in ("solidFill", "gradFill", "blipFill", "pattFill")
-                        )
+                        # Only widen explicitly transparent text boxes (<a:noFill/>, no visible outline)
+                        # with >= 4 characters so filled/group-filled shapes and number badges stay exact.
+                        if sp_pr.find(f"{{{_DML_NS}}}noFill") is None:
+                            continue
                         ln = sp_pr.find(f"{{{_DML_NS}}}ln")
                         has_vis_ln = ln is not None and ln.find(f"{{{_DML_NS}}}noFill") is None and len(list(ln)) > 0
-                        if has_vis_fill or has_vis_ln:
+                        if has_vis_ln:
+                            continue
+                        plain_txt = "".join(sp.itertext()).strip()
+                        if len(plain_txt) < 4:
                             continue
                         xfrm = sp_pr.find(f"{{{_DML_NS}}}xfrm")
                         if xfrm is None:
