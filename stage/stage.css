@@ -1,0 +1,519 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  overflow: hidden;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#stage-root {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: radial-gradient(circle at 18% 15%, var(--bg-secondary), var(--bg-primary) 72%);
+}
+
+body.aspect-9-16 #stage-root {
+  width: 1080px;
+  height: 1920px;
+}
+
+.bg-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--card-border) 1px, transparent 1px);
+  background-size: 36px 36px;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.bg-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(90px);
+  background: var(--accent-glow);
+  pointer-events: none;
+}
+.orb-1 { width: 520px; height: 520px; top: -140px; right: -100px; }
+.orb-2 { width: 420px; height: 420px; bottom: -120px; left: -100px; }
+
+#top-progress-track {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  z-index: 30;
+}
+#top-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+}
+
+/* Safe main canvas area strictly above the bottom subtitle band */
+#scene-canvas {
+  position: absolute;
+  top: 44px;
+  left: 88px;
+  right: 88px;
+  bottom: 152px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  z-index: 10;
+}
+
+body.aspect-9-16 #scene-canvas {
+  top: 96px;
+  left: 60px;
+  right: 60px;
+  bottom: 290px;
+}
+
+body.no-subtitles #scene-canvas {
+  bottom: 56px;
+}
+
+body #scene-canvas.deck-full {
+  top: 0; left: 0; right: 0; bottom: 0;
+}
+
+/* Subtitle Band */
+#subtitle-band {
+  position: absolute;
+  left: 72px;
+  right: 72px;
+  bottom: 38px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 40;
+  pointer-events: none;
+}
+
+body.aspect-9-16 #subtitle-band {
+  left: 44px;
+  right: 44px;
+  bottom: 130px;
+  height: 120px;
+}
+
+body.no-subtitles #subtitle-band {
+  display: none !important;
+}
+
+#subtitle-pill {
+  padding: 14px 36px;
+  border-radius: 18px;
+  background: var(--sub-bg);
+  color: var(--sub-text);
+  border: 1.5px solid var(--sub-border);
+  font-size: 38px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  text-align: center;
+  max-width: 94%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+}
+
+body.aspect-9-16 #subtitle-pill {
+  font-size: 40px;
+  padding: 16px 30px;
+}
+
+/* Shared Typography & Cards */
+.scene-tag {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: var(--accent-glow);
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 20px;
+}
+
+.scene-header {
+  margin-bottom: 34px;
+}
+
+.scene-section-kicker {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 10px;
+}
+
+.scene-title {
+  font-size: 56px;
+  font-weight: 800;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+}
+
+.hero-wrap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 1480px;
+}
+
+.hero-title {
+  font-size: 82px;
+  font-weight: 850;
+  line-height: 1.18;
+  margin-bottom: 28px;
+}
+
+body.aspect-9-16 .hero-title { font-size: 68px; }
+
+.hero-subtitle {
+  font-size: 38px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Bullets Grid */
+.bullets-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 22px;
+}
+
+.bullet-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 26px;
+  padding: 28px 34px;
+  border-radius: 22px;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+}
+
+.bullet-card.is-active {
+  background: var(--card-active-bg);
+  border-color: var(--accent);
+  box-shadow: 0 16px 40px var(--accent-glow);
+}
+
+.bullet-badge {
+  flex-shrink: 0;
+  padding: 8px 18px;
+  border-radius: 12px;
+  background: var(--accent-glow);
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.bullet-title {
+  font-size: 36px;
+  font-weight: 750;
+  margin-bottom: 8px;
+}
+
+.bullet-detail {
+  font-size: 27px;
+  color: var(--text-secondary);
+  line-height: 1.42;
+}
+
+/* Mode-A Original PPT Slide Deck Canvas */
+.deck-frame-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.deck-img-box {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.45);
+  border: 2px solid var(--card-border);
+  background: #000;
+}
+
+.deck-full .deck-img-box {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  border: none;
+}
+
+.deck-img-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.deck-spotlight {
+  position: absolute;
+  border: 4px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 0 0 9999px rgba(5, 10, 20, 0.52), 0 0 32px var(--accent);
+  pointer-events: none;
+}
+
+/* Split Media */
+.split-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 42px;
+  align-items: center;
+  flex: 1;
+  min-height: 0;
+}
+
+body.aspect-9-16 .split-grid {
+  grid-template-columns: 1fr;
+}
+
+.media-panel {
+  height: 100%;
+  max-height: 680px;
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.media-panel img {
+  max-width: 100%;
+  max-height: 92%;
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.media-caption {
+  margin-top: 10px;
+  font-size: 22px;
+  color: var(--text-muted);
+}
+
+/* Flow Steps */
+.flow-track {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 24px;
+  align-items: stretch;
+}
+
+body.aspect-9-16 .flow-track {
+  grid-auto-flow: row;
+}
+
+.flow-node {
+  padding: 30px 26px;
+  border-radius: 22px;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.flow-node.is-active {
+  border-color: var(--accent);
+  background: var(--card-active-bg);
+}
+
+.flow-step-num {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+/* Comparison */
+.cmp-table {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cmp-row {
+  display: grid;
+  grid-template-columns: 240px 1fr 1fr;
+  gap: 20px;
+  align-items: stretch;
+}
+
+body.aspect-9-16 .cmp-row {
+  grid-template-columns: 1fr;
+}
+
+.cmp-cell {
+  padding: 22px 28px;
+  border-radius: 18px;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+  font-size: 28px;
+}
+
+.cmp-cell.cmp-right {
+  border-color: var(--accent);
+  background: var(--card-active-bg);
+  font-weight: 650;
+}
+
+/* Quote & Code */
+.code-layout {
+  display: grid;
+  grid-template-columns: 1.25fr 0.75fr;
+  gap: 32px;
+  align-items: stretch;
+}
+body.aspect-9-16 .code-layout { grid-template-columns: 1fr; }
+
+.code-box {
+  background: var(--code-bg);
+  color: #e2e8f0;
+  padding: 28px 32px;
+  border-radius: 22px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 26px;
+  line-height: 1.65;
+  border: 2px solid var(--card-border);
+  overflow: hidden;
+}
+
+.code-line {
+  padding: 2px 12px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+
+.code-line.is-hl {
+  background: rgba(56, 189, 248, 0.22);
+  border-left: 4px solid var(--accent);
+}
+
+.quote-card {
+  padding: 48px 56px;
+  border-radius: 26px;
+  background: var(--card-bg);
+  border-left: 8px solid var(--accent);
+  font-size: 44px;
+  font-weight: 650;
+  line-height: 1.48;
+}
+
+/* Summary Metrics */
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 28px;
+}
+
+.metric-card {
+  padding: 36px 38px;
+  border-radius: 24px;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+}
+
+.metric-card.is-active {
+  border-color: var(--accent);
+  background: var(--card-active-bg);
+}
+
+.metric-val {
+  font-size: 74px;
+  font-weight: 850;
+  color: var(--accent);
+  margin-bottom: 12px;
+}
+
+/* Section Divider */
+.section-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+.chapter-big-num {
+  font-size: 112px;
+  font-weight: 900;
+  color: var(--accent);
+  line-height: 1;
+}
+.chapter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 18px;
+}
+.chapter-pill {
+  padding: 12px 24px;
+  border-radius: 999px;
+  background: var(--card-bg);
+  border: 2px solid var(--card-border);
+  font-size: 26px;
+  color: var(--text-muted);
+}
+.chapter-pill.is-current {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--card-active-bg);
+  font-weight: 700;
+}
+
+/* Original slides occupy a separate 88% area; the subtitle band never overlaps it. */
+body #scene-canvas.deck-safe {
+  inset: 0 0 12% 0;
+  padding: 1.5%;
+}
+body.safe-deck #subtitle-band {
+  inset: auto 0 0;
+  width: 100%;
+  height: 12%;
+  padding: 0 3%;
+  background: var(--bg-primary);
+}
+.deck-img-box {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.deck-img-box img { border-radius: 0; }
+body:not(.aspect-9-16) .flow-node + .flow-node { position: relative; }
+body:not(.aspect-9-16) .flow-node + .flow-node::before {
+  content: '→'; position: absolute; left: -23px; top: 45%; color: var(--accent); z-index: 1;
+}
+body.aspect-9-16 .flow-node + .flow-node { position: relative; }
+body.aspect-9-16 .flow-node + .flow-node::before {
+  content: '↓'; position: absolute; top: -25px; left: 50%; color: var(--accent); z-index: 1;
+}

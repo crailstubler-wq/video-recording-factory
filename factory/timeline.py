@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import wave
+from contextlib import contextmanager
+from pathlib import Path
+
+from factory.schema import BeatTiming, SAFE_SCENE_ID_RE, SceneTimeline, SubtitleCue, TimelineManifest, VideoScript
+from factory.tts.base import SAMPLE_RATE, TTSProvider
+
+MAX_SINGLE_SUBTITLE_CHARS = 26
+MIN_SEGMENT_CHARS = 8
+
+
+def format_srt_timestamp(ms: int) -> str:
+    hours, rem = divmod(max(0, int(ms)), 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def clean_subtitle_display_text(text: str) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"[。，、；,;\.]+$", "", text).strip() or text
+
+
+def _split_text(text: str) -> list[str]:
+    """Split at pauses where possible, retaining all spoken punctuation."""
+    text = text.strip()
+    parts = []
+    while len(text) > MAX_SINGLE_SUBTITLE_CHARS:
+        window = text[:MAX_SINGLE_SUBTITLE_CHARS]
+        cuts = [m.end() for m in re.finditer(r"[，,；;、：:。！？!?\s]", window)
+                if m.end() >= MIN_SEGMENT_CHARS and len(text) - m.end() >= MIN_SEGMENT_CHARS]
+        cut = cuts[-1] if cuts else min(MAX_SINGLE_SUBTITLE_CHARS, len(text) - MIN_SEGMENT_CHARS)
+        part = text[:cut].strip()
+        if part:
+            parts.append(part)
+        text = text[cut:].strip()
+    if text:
+        parts.append(text)
+    return parts
+
+
+def _read_pcm16_wav(wav_path: Path) -> bytes:
+    with wave.open(str(wav_path), "rb") as wf:
+        if (wf.getframerate(), wf.getnchannels(), wf.getsampwidth(), wf.getcomptype()) != (SAMPLE_RATE, 1, 2, "NONE"):
+            raise ValueError(f"音频格式不符合 24kHz 16-bit Mono PCM 契约: {wav_path}")
+        frames = wf.getnframes()
+        pcm = wf.readframes(frames)
+    if len(pcm) != frames * 2:
+        raise ValueError(f"音频数据不完整: {wav_path}")
+    if frames < SAMPLE_RATE // 1000:
+        raise ValueError(f"TTS 音频为空或不足 1 毫秒: {wav_path}")
+    return pcm
+
+
+def _samples_to_ms(samples: int) -> int:
+    return (samples * 1000 + SAMPLE_RATE // 2) // SAMPLE_RATE
+
+
+def _safe_output(root: Path, *parts: str) -> Path:
+    path = root.joinpath(*parts)
+    current = root
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"输出路径不允许符号链接: {current}")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"输出路径超出项目目录: {path}")
+    return path
+
+
+@contextmanager
+def _atomic_output(path: Path):
+    """Publish a complete file by replacing the directory entry, never its inode."""
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            yield output
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _local_ms(scene_start_sample: int, local_sample: int) -> int:
+    # Round absolute positions once, then derive local time from the same origin.
+    return _samples_to_ms(scene_start_sample + local_sample) - _samples_to_ms(scene_start_sample)
+
+
+def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvider) -> tuple[TimelineManifest, Path]:
+    root = Path(project_dir).resolve()
+    fps = script.meta.fps
+    if fps <= 0 or SAMPLE_RATE % fps:
+        raise ValueError(f"采样率 {SAMPLE_RATE} 必须能被帧率 {fps} 整除")
+    ids = [scene.id for scene in script.scenes]
+    if any(not SAFE_SCENE_ID_RE.fullmatch(scene_id) for scene_id in ids) or len(set(ids)) != len(ids):
+        raise ValueError("场景 ID 非法或重复")
+    # Different TTS and display text provide no word-level alignment. Require the
+    # author to split an oversized display line into explicitly paired lines.
+    for scene in script.scenes:
+        for beat in scene.beats:
+            for line in beat.lines:
+                if (line.effective_tts_text != line.text and
+                        len(clean_subtitle_display_text(line.text)) > MAX_SINGLE_SUBTITLE_CHARS):
+                    raise ValueError(
+                        f"场景 {scene.id} 的 tts_text 覆盖字幕超过 {MAX_SINGLE_SUBTITLE_CHARS} 字符；"
+                        "请将显示文本和对应的 tts_text 拆成多条 line，确保逐条对齐"
+                    )
+    per_frame = SAMPLE_RATE // fps
+    pacing = script.meta.pacing
+    lead, inter, tail = (SAMPLE_RATE * ms // 1000 for ms in (pacing.scene_lead_in_ms, pacing.inter_line_ms, pacing.scene_tail_out_ms))
+    audio_dir = _safe_output(root, "work", "scenes_audio")
+    timeline_path = _safe_output(root, "work", "timeline.json")
+    srt_path = _safe_output(root, "output", f"{root.name}.srt")
+    audio_paths = [_safe_output(root, "work", "scenes_audio", f"{scene.id}.wav") for scene in script.scenes]
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    srt_path.parent.mkdir(parents=True, exist_ok=True)
+
+    global_cursor = 0
+    all_cues: list[SubtitleCue] = []
+    scenes: list[SceneTimeline] = []
+    for scene_index, (scene, audio_path) in enumerate(zip(script.scenes, audio_paths)):
+        pcm = bytearray(b"\0\0" * lead)
+        cursor = lead
+        cues: list[SubtitleCue] = []
+        beats: list[BeatTiming] = []
+        line_count = sum(len(beat.lines) for beat in scene.beats)
+        seen = 0
+        for beat_index, beat in enumerate(scene.beats):
+            beat_start = cursor
+            for line in beat.lines:
+                spoken = line.effective_tts_text
+                segments = _split_text(spoken) if spoken == line.text else [spoken]
+                for segment in segments:
+                    audio = _read_pcm16_wav(tts.synthesize(segment))
+                    end = cursor + len(audio) // 2
+                    display = segment if spoken == line.text else line.text
+                    cue = SubtitleCue(index=len(all_cues) + 1, text=clean_subtitle_display_text(display),
+                        local_start_ms=_local_ms(global_cursor, cursor), local_end_ms=_local_ms(global_cursor, end),
+                        global_start_ms=_samples_to_ms(global_cursor + cursor), global_end_ms=_samples_to_ms(global_cursor + end))
+                    cues.append(cue)
+                    all_cues.append(cue)
+                    pcm.extend(audio)
+                    cursor = end
+                seen += 1
+                if seen < line_count:
+                    pcm.extend(b"\0\0" * inter)
+                    cursor += inter
+            start_ms, end_ms = _local_ms(global_cursor, beat_start), _local_ms(global_cursor, cursor)
+            beats.append(BeatTiming(beat_id=beat.id, beat_index=beat_index, reveal_index=beat.reveal_index,
+                spotlight=beat.spotlight, highlight_lines=beat.highlight_lines, local_start_ms=start_ms,
+                local_end_ms=end_ms, anim_end_ms=min(end_ms, start_ms + 480)))
+        padding = tail + (-(cursor + tail) % per_frame)
+        pcm.extend(b"\0\0" * padding)
+        cursor += padding
+        with _atomic_output(audio_path) as output:
+            with wave.open(output, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(SAMPLE_RATE)
+                wf.writeframes(pcm)
+        start, end = global_cursor, global_cursor + cursor
+        scenes.append(SceneTimeline(scene_id=scene.id, scene_index=scene_index, start_sample=start, end_sample=end,
+            start_ms=_samples_to_ms(start), end_ms=_samples_to_ms(end), duration_ms=_local_ms(start, cursor),
+            frame_count=cursor // per_frame, audio_path=audio_path.relative_to(root).as_posix(), beats=beats, subtitles=cues))
+        global_cursor = end
+
+    width, height = script.meta.dimensions
+    voice = tts.voice
+    manifest = TimelineManifest(sample_rate=SAMPLE_RATE, fps=fps, width=width, height=height,
+        total_samples=global_cursor, total_duration_ms=_samples_to_ms(global_cursor), total_frames=global_cursor // per_frame,
+        voice_summary={"profile": voice.profile, "provider": voice.provider, "voice": voice.voice, "resource_id": voice.resource_id}, scenes=scenes)
+    with _atomic_output(timeline_path) as output:
+        output.write(manifest.model_dump_json(indent=2).encode("utf-8"))
+    srt = "\n".join(f"{cue.index}\n{format_srt_timestamp(cue.global_start_ms)} --> {format_srt_timestamp(cue.global_end_ms)}\n{cue.text}\n" for cue in all_cues)
+    with _atomic_output(srt_path) as output:
+        output.write(srt.encode("utf-8"))
+    return manifest, srt_path
