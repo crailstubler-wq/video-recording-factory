@@ -243,14 +243,23 @@
               <div class="editor-right">
                 <div class="preview-header">
                   <div class="preview-title-group">
-                    <span class="preview-label">真实舞台实时预览</span>
+                    <span class="preview-label">真实舞台预览</span>
                     <span id="preview-dim-badge" class="badge mono">1920×1080</span>
+                    <button id="btn-preview-scene-audio" type="button" class="btn btn-primary btn-sm">▶ 试听本页</button>
                   </div>
                   <div class="preview-controls">
                     <div id="ctrl-preview-subs"></div>
                     <div id="ctrl-spotlight-switch" hidden></div>
-                    <button id="btn-spotlight-clear" type="button" class="btn btn-ghost" hidden>清除聚光</button>
+                    <button id="btn-spotlight-clear" type="button" class="btn btn-ghost btn-sm" hidden>清除聚光</button>
                   </div>
+                </div>
+
+                <div class="audio-preview-bar">
+                  <span class="cue-label">试听进度</span>
+                  <div class="audio-progress-track" aria-hidden="true">
+                    <div id="audio-progress-fill" class="audio-progress-fill"></div>
+                  </div>
+                  <span id="audio-time-label" class="audio-time-label mono">0.0s / 0.0s</span>
                 </div>
 
                 <div id="spotlight-active-banner" class="spotlight-hint-bar" hidden>
@@ -264,14 +273,6 @@
                       <div id="spotlight-draft-box" class="spotlight-draft-box" hidden></div>
                     </div>
                   </div>
-                </div>
-
-                <div class="audio-preview-bar">
-                  <button id="btn-preview-scene-audio" type="button" class="btn btn-secondary btn-sm">▶ 试听本页</button>
-                  <div class="audio-progress-track" aria-hidden="true">
-                    <div id="audio-progress-fill" class="audio-progress-fill"></div>
-                  </div>
-                  <span id="audio-time-label" class="audio-time-label mono">0.0s / 0.0s</span>
                 </div>
 
                 <div class="preview-cue-bar">

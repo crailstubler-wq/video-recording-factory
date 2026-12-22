@@ -329,16 +329,25 @@ function syncDocGenModeUI() {
   btn.title = btn.disabled ? "当前未启用 AI 服务，可切换为「免费规则快拆」或前往设置开启 AI" : "";
 }
 
+function preferredDefaultVoice() {
+  const readyClone = (state.voices.cloned || []).find((c) => c.confirmed_for_production);
+  if (readyClone) return readyClone.alias;
+  const pro = (state.voices.builtins || []).find((b) => b.profile === "pro" && b.configured);
+  if (pro) return "pro";
+  return "draft";
+}
+
 function populateVoiceSelects() {
   const options = [];
+  for (const c of state.voices.cloned || []) {
+    const tag = c.is_postpaid_custom && !c.confirmed_for_production ? "（待确认）" : "（我的复刻声音）";
+    options.push({ value: c.alias, label: `${c.alias} ${tag}` });
+  }
   for (const b of state.voices.builtins || []) {
     options.push({ value: b.profile, label: `${b.profile} — ${b.label}` });
   }
-  for (const c of state.voices.cloned || []) {
-    const tag = c.is_postpaid_custom && !c.confirmed_for_production ? "（待确认）" : "（我的声音）";
-    options.push({ value: c.alias, label: `${c.alias} ${tag}` });
-  }
 
+  const defaultChoice = preferredDefaultVoice();
   const fill = (sel, includeEmpty = false) => {
     const current = sel.value;
     sel.innerHTML = "";
@@ -356,6 +365,8 @@ function populateVoiceSelects() {
     }
     if (current && [...sel.options].some((o) => o.value === current)) {
       sel.value = current;
+    } else if (!includeEmpty && [...sel.options].some((o) => o.value === defaultChoice)) {
+      sel.value = defaultChoice;
     }
   };
 
@@ -1696,7 +1707,7 @@ function bindEvents() {
         aspect_ratio: "16:9",
         fps: 30,
         theme: "tech-dark",
-        tts: { profile: "draft", provider: "", voice: "", resource_id: "", speed: 1.0 },
+        tts: { profile: preferredDefaultVoice(), provider: "", voice: "", resource_id: "", speed: 1.0 },
         pacing: { scene_lead_in_ms: 250, inter_line_ms: 180, scene_tail_out_ms: 350 },
       },
       scenes: [
