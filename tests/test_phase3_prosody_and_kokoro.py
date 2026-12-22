@@ -215,6 +215,72 @@ class TestPhase3ProsodyAndKokoro(unittest.TestCase):
                     self.assertEqual((wf.getframerate(), wf.getnchannels(), wf.getsampwidth()), (24000, 1, 2))
                     self.assertGreater(wf.getnframes(), 2400)
 
+    def test_closing_quote_splitter_and_non_speakable_tts_guard(self):
+        from factory.ppt_ingest import split_into_spoken_sentences
+
+        text = "安全负责人说，“这里面有几条高危。明天会上，我到底该怎么讲？”\n下一句继续。"
+        parts = split_into_spoken_sentences(text)
+        self.assertEqual(
+            parts,
+            [
+                "安全负责人说，“这里面有几条高危。",
+                "明天会上，我到底该怎么讲？”",
+                "下一句继续。",
+            ],
+        )
+        # Standalone closing quote on next line merges back instead of becoming an orphan
+        merged = split_into_spoken_sentences("明天会上，我到底该怎么讲？\n”\n...")
+        self.assertEqual(merged, ["明天会上，我到底该怎么讲？”"])
+
+        # Pure punctuation sent to TTSProvider must emit a valid short silent WAV without calling API
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            voice = ResolvedVoice(profile="test", provider="fake", voice="v1", resource_id="")
+
+            class ExplodingProvider(TTSProvider):
+                def _synthesize_to_wav(self, text: str, dst_wav: Path) -> None:
+                    raise AssertionError(f"Should not call TTS API for non-speakable text: {text!r}")
+
+            prov = ExplodingProvider(root / "cache", voice, speed=1.0)
+            wav = prov.synthesize("”")
+            with wave.open(str(wav), "rb") as wf:
+                self.assertEqual((wf.getframerate(), wf.getnchannels(), wf.getsampwidth()), (24000, 1, 2))
+                self.assertEqual(wf.getnframes(), 24000 * 120 // 1000)
+
+    def test_volcengine_tts3_retries_transient_internal_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                "VOLC_API_KEY=test-key\nVOLC_RESOURCE_ID=seed-tts-3.0\nVOLC_DEFAULT_SPEAKER=multi_male_m191_v3_uranus_bigtts\n",
+                encoding="utf-8",
+            )
+            cfg = FactoryConfig.from_root(root)
+            provider = create_tts_provider(cfg, root / "cache", profile="pro", speed=1.0)
+            pcm = _tone_pcm(4800)
+
+            err_resp = MagicMock(status_code=200, headers={"X-Tt-Logid": "log-err"})
+            err_resp.iter_lines.return_value = [
+                json.dumps({"event": "error", "error": {"type": "internal_error", "code": "internal_error", "message": "oops"}})
+            ]
+            err_resp.__enter__.return_value = err_resp
+            err_resp.__exit__.return_value = False
+
+            ok_resp = MagicMock(status_code=200, headers={"X-Tt-Logid": "log-ok"})
+            ok_resp.iter_lines.return_value = [
+                json.dumps({"event": "audio", "audio": base64.b64encode(pcm).decode("ascii")}),
+                json.dumps({"event": "final", "is_final": True}),
+            ]
+            ok_resp.__enter__.return_value = ok_resp
+            ok_resp.__exit__.return_value = False
+
+            with patch.object(provider.client, "stream", side_effect=[err_resp, ok_resp]) as mock_stream, \
+                 patch("factory.tts.volcengine.time.sleep") as mock_sleep:
+                wav = provider.synthesize("重试测试")
+                self.assertEqual(mock_stream.call_count, 2)
+                mock_sleep.assert_called_once()
+                self.assertTrue(wav.is_file())
+            provider.close()
+
 
 if __name__ == "__main__":
     unittest.main()

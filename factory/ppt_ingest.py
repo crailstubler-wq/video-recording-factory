@@ -28,6 +28,13 @@ from factory.schema import Beat, Scene, ScriptMeta, SpokenLine, TTSOptions, Vide
 
 CHROME_MAC_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 SENTENCE_END_CHARS = "。！？!?；;"
+CLOSING_PUNCT_CHARS = "”’」』》）)\"'】\\]"
+SPEAKABLE_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9]")
+CLOSING_PUNCT_ONLY_RE = re.compile(rf"^[{CLOSING_PUNCT_CHARS}]+$")
+SENTENCE_CHUNK_RE = re.compile(
+    rf"[^{SENTENCE_END_CHARS}]+(?:[{SENTENCE_END_CHARS}]+[{CLOSING_PUNCT_CHARS}]*)?"
+    rf"|[{SENTENCE_END_CHARS}{CLOSING_PUNCT_CHARS}]+"
+)
 SAFE_IMAGE_MIME_RE = re.compile(r"^image/[A-Za-z0-9.+-]+$")
 WEB_SAFE_IMAGE_MIMES = {
     "image/png",
@@ -47,12 +54,13 @@ def split_into_spoken_sentences(text: str) -> List[str]:
         cleaned = re.sub(r"\s+", " ", raw_line).strip()
         if not cleaned:
             continue
-        parts = re.split(r"(?<=[。！？!?；;])(?![。！？!?；;])\s*", cleaned)
-        for part in parts:
-            stripped = part.strip()
+        for match in SENTENCE_CHUNK_RE.finditer(cleaned):
+            stripped = match.group(0).strip()
             if not stripped:
                 continue
-            if not re.sub(r"[。！？!?；;\s]+", "", stripped):
+            if not SPEAKABLE_CHAR_RE.search(stripped):
+                if result and CLOSING_PUNCT_ONLY_RE.match(stripped):
+                    result[-1] = f"{result[-1]}{stripped}"
                 continue
             result.append(stripped)
     return result

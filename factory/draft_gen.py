@@ -57,12 +57,17 @@ def _split_to_short_lines(text: str, max_chars: int = MAX_DRAFT_LINE_CHARS) -> L
             window = s[:max_chars]
             cuts = [m.end() for m in re.finditer(r"[，,；;、：:。！？!?\s]", window) if m.end() >= 8]
             cut = cuts[-1] if cuts else max_chars
+            while cut < len(s) and s[cut] in "”’」』》）)\"'】]":
+                cut += 1
             head = s[:cut].strip()
             if head:
                 result.append(head)
             s = s[cut:].strip()
         if s:
-            result.append(s)
+            if result and not re.search(r"[\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9]", s):
+                result[-1] = f"{result[-1]}{s}"
+            else:
+                result.append(s)
     return result
 
 

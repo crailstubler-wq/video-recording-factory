@@ -126,9 +126,21 @@ class VolcengineTTSProvider(TTSProvider):
                         ev = pkt.get("event")
                         if ev == "error":
                             err = pkt.get("error") or pkt
-                            raise ValueError(
-                                f"豆包 Seed-TTS 3.0 合成错误 (speaker={self.voice.voice}): {err}"
-                            )
+                            err_type = str(
+                                (err.get("type") or err.get("code") or "")
+                                if isinstance(err, dict)
+                                else ""
+                            ).lower()
+                            msg = f"豆包 Seed-TTS 3.0 合成错误 (speaker={self.voice.voice}): {err}"
+                            if err_type in {
+                                "internal_error",
+                                "server_error",
+                                "service_unavailable",
+                                "rate_limit_exceeded",
+                                "timeout",
+                            }:
+                                raise RuntimeError(msg)
+                            raise ValueError(msg)
                         if ev == "audio" or pkt.get("audio"):
                             b64_audio = pkt.get("audio")
                             if b64_audio:

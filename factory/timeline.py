@@ -29,21 +29,30 @@ def clean_subtitle_display_text(text: str) -> str:
     return re.sub(r"[。，、；,;\.]+$", "", text).strip() or text
 
 
+_CLOSING_PUNCT_SET = set("”’」』》）)\"'】]")
+_SPEAKABLE_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9]")
+
+
 def _split_text(text: str) -> list[str]:
-    """Split at pauses where possible, retaining all spoken punctuation."""
+    """Split at pauses where possible, retaining all spoken punctuation and closing quotes."""
     text = text.strip()
-    parts = []
+    parts: list[str] = []
     while len(text) > MAX_SINGLE_SUBTITLE_CHARS:
         window = text[:MAX_SINGLE_SUBTITLE_CHARS]
         cuts = [m.end() for m in re.finditer(r"[，,；;、：:。！？!?\s]", window)
                 if m.end() >= MIN_SEGMENT_CHARS and len(text) - m.end() >= MIN_SEGMENT_CHARS]
         cut = cuts[-1] if cuts else min(MAX_SINGLE_SUBTITLE_CHARS, len(text) - MIN_SEGMENT_CHARS)
+        while cut < len(text) and text[cut] in _CLOSING_PUNCT_SET:
+            cut += 1
         part = text[:cut].strip()
         if part:
             parts.append(part)
         text = text[cut:].strip()
     if text:
-        parts.append(text)
+        if parts and not _SPEAKABLE_RE.search(text):
+            parts[-1] = f"{parts[-1]}{text}"
+        else:
+            parts.append(text)
     return parts
 
 

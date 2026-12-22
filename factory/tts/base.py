@@ -5,6 +5,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import uuid
@@ -15,6 +16,7 @@ from pathlib import Path
 from factory.config import ResolvedVoice
 
 SAMPLE_RATE = 24000
+SPEAKABLE_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbfA-Za-z0-9]")
 
 
 def is_valid_wav(path: Path) -> bool:
@@ -180,7 +182,13 @@ class TTSProvider(ABC):
                 return target
             tmp_out = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.wav")
             try:
-                self._synthesize_to_wav(cleaned, tmp_out)
+                if not SPEAKABLE_CHAR_RE.search(cleaned):
+                    # Pure punctuation / non-speakable text (e.g. orphan quote "”"):
+                    # emit a short 120ms silent WAV instead of crashing cloud TTS APIs.
+                    silent_samples = SAMPLE_RATE * 120 // 1000
+                    write_pcm16_to_wav(b"\x00\x00" * silent_samples, tmp_out, trim=False)
+                else:
+                    self._synthesize_to_wav(cleaned, tmp_out)
                 if not is_valid_wav(tmp_out):
                     raise RuntimeError(f"TTS provider produced empty or invalid WAV output for: {cleaned[:32]}")
                 tmp_sidecar = timestamp_sidecar_path(tmp_out)
