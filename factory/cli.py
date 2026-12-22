@@ -157,6 +157,24 @@ def cmd_qa(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     return 0 if report["passed"] else 1
 
 
+def cmd_ui(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    import threading
+    import webbrowser
+
+    from factory.web import create_app
+
+    host = args.host
+    port = int(args.port)
+    url = f"http://{host}:{port}"
+    app = create_app(root_dir=cfg.root_dir)
+    print(f"[UI] 视频录制工厂本地工作台已启动: {url}")
+    print("[UI] 按 Ctrl+C 退出服务。")
+    if not args.no_open:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    app.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="factory", description="视频录制工厂 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -191,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_qa = sub.add_parser("qa", help="单独运行成品自动质检")
     p_qa.add_argument("project", help="项目目录")
 
+    p_ui = sub.add_parser("ui", help="启动本地 Web 可视化工作台")
+    p_ui.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机 127.0.0.1）")
+    p_ui.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
+    p_ui.add_argument("--no-open", action="store_true", help="启动时不自动打开系统浏览器")
+
     return parser
 
 
@@ -208,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         "confirm-voice": cmd_confirm_voice,
         "build": cmd_build,
         "qa": cmd_qa,
+        "ui": cmd_ui,
     }
     try:
         return dispatch[args.command](args, cfg)

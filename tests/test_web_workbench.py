@@ -1,0 +1,340 @@
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import fitz
+from PIL import Image
+from playwright.sync_api import sync_playwright
+from pptx import Presentation
+from werkzeug.serving import make_server
+
+from factory.web.jobs import BuildJobManager
+from factory.web.server import create_app
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def _link_stage(tmp_root: Path) -> None:
+    shutil.copytree(REPO_ROOT / "stage", tmp_root / "stage")
+
+
+def _make_wav_bytes() -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(b"\x01\x10" * 2400)
+    return buf.getvalue()
+
+
+class TestWebWorkbench(unittest.TestCase):
+    def setUp(self) -> None:
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("VOLC_", "EDGE_", "VIDEO_FACTORY_", "LLM_", "DASHSCOPE_"))
+        }
+        self._env_patcher = patch.dict(os.environ, clean_env, clear=True)
+        self._env_patcher.start()
+
+    def tearDown(self) -> None:
+        self._env_patcher.stop()
+
+    def test_projects_upload_draft_ppt_polish_settings_voices_and_security(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _link_stage(root)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # Status & HTML entry
+            with client.get("/") as home_res:
+                self.assertEqual(home_res.status_code, 200)
+            with client.get("/stage/index.html") as stage_res:
+                self.assertEqual(stage_res.status_code, 200)
+            status_res = client.get("/api/status")
+            self.assertEqual(status_res.status_code, 200)
+            self.assertIn("ffmpeg", status_res.get_json())
+
+            # Path-traversal slug rejected
+            for bad_slug in ("../escape", "a/b", ".hidden", ""):
+                r = client.post("/api/projects", json={"slug": bad_slug})
+                self.assertEqual(r.status_code, 400, bad_slug)
+
+            # Create project & upload Markdown + PNG
+            r = client.post("/api/projects", json={"slug": "演示项目-01"})
+            self.assertEqual(r.status_code, 201)
+
+            img_buf = io.BytesIO()
+            Image.new("RGB", (640, 360), (40, 120, 200)).save(img_buf, format="PNG")
+            img_buf.seek(0)
+            md_bytes = "# 产品发布概览\n\n介绍新版本架构。\n\n## 核心亮点\n- 零漂移字幕：采样级对齐。\n- 离线可用：零密钥免费。\n".encode("utf-8")
+
+            up = client.post(
+                "/api/projects/演示项目-01/upload",
+                data={
+                    "files": [
+                        (io.BytesIO(md_bytes), "产品文档.md"),
+                        (img_buf, "架构图.png"),
+                    ]
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(up.status_code, 200, up.get_json())
+            self.assertEqual(len(up.get_json()["inputs"]), 2)
+
+            # Generate free rule-based draft
+            draft_res = client.post("/api/projects/演示项目-01/generate-draft", json={"tts_profile": "draft"})
+            self.assertEqual(draft_res.status_code, 200, draft_res.get_json())
+            script = draft_res.get_json()["script"]
+            self.assertEqual(script["meta"]["title"], "产品发布概览")
+            self.assertGreaterEqual(len(script["scenes"]), 3)
+
+            # Disallowed file path blocked (403)
+            self.assertEqual(client.get("/api/projects/演示项目-01/files/script.yaml").status_code, 403)
+            # Allowed uploaded image serves cleanly
+            img_res = client.get("/api/projects/演示项目-01/files/inputs/架构图.png")
+            self.assertEqual(img_res.status_code, 200)
+            img_res.close()
+
+            # Invalid YAML rejected cleanly with 400
+            bad_yaml = client.put("/api/projects/演示项目-01/script", json={"yaml": "meta: [broken"})
+            self.assertEqual(bad_yaml.status_code, 400)
+
+            # Settings PUT/GET masks secrets and never returns plaintext
+            set_res = client.put(
+                "/api/settings",
+                json={
+                    "values": {
+                        "VOLC_API_KEY": "volc-secret-token-9999",
+                        "LLM_API_KEY": "sk-llm-secret-8888",
+                        "LLM_MODEL": "qwen-plus",
+                    }
+                },
+            )
+            self.assertEqual(set_res.status_code, 200)
+            settings_json = set_res.get_json()["settings"]
+            self.assertTrue(settings_json["VOLC_API_KEY"]["configured"])
+            self.assertNotIn("volc-secret-token-9999", json.dumps(settings_json))
+            self.assertNotIn("sk-llm-secret-8888", json.dumps(settings_json))
+            # Blank secret update keeps previous secret intact
+            keep_res = client.put("/api/settings", json={"values": {"LLM_API_KEY": "", "LLM_MODEL": "qwen-turbo"}})
+            self.assertTrue(keep_res.get_json()["settings"]["LLM_API_KEY"]["configured"])
+            self.assertEqual(keep_res.get_json()["settings"]["LLM_MODEL"]["value"], "qwen-turbo")
+
+            # AI polish & undo via API
+            fake_llm = MagicMock()
+            fake_llm.status_code = 200
+            fake_llm.json.return_value = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "scenes": [
+                                        {
+                                            "id": "s01",
+                                            "beats": [{"id": "b01", "lines": ["润色后的自然开场白。"]}],
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            }
+            with patch("factory.ai_polish.httpx.post", return_value=fake_llm):
+                pol = client.post("/api/projects/演示项目-01/polish", json={"scene_id": "s01", "style": "podcast"})
+            self.assertEqual(pol.status_code, 200, pol.get_json())
+            self.assertEqual(pol.get_json()["script"]["scenes"][0]["beats"][0]["lines"][0]["text"], "润色后的自然开场白。")
+            self.assertTrue(pol.get_json()["has_polish_backup"])
+
+            undo = client.post("/api/projects/演示项目-01/polish/undo")
+            self.assertEqual(undo.status_code, 200)
+            self.assertNotEqual(undo.get_json()["script"]["scenes"][0]["beats"][0]["lines"][0]["text"], "润色后的自然开场白。")
+
+            # PPT ingest endpoint forwards simplified-render warnings cleanly
+            prs = Presentation()
+            s1 = prs.slides.add_slide(prs.slide_layouts[1])
+            s1.shapes.title.text = "PPT 页面一"
+            s1.notes_slide.notes_text_frame.text = "这是第一页讲稿。"
+            pptx_buf = io.BytesIO()
+            prs.save(pptx_buf)
+            pptx_buf.seek(0)
+
+            with patch("factory.ppt_ingest.shutil.which", return_value=None):
+                ppt_res = client.post(
+                    "/api/projects/演示项目-01/ingest-ppt",
+                    data={"files": (pptx_buf, "demo.pptx"), "tts_profile": "draft"},
+                    content_type="multipart/form-data",
+                )
+            self.assertEqual(ppt_res.status_code, 200, ppt_res.get_json())
+            ppt_json = ppt_res.get_json()
+            self.assertEqual(ppt_json["script"]["scenes"][0]["template"], "slide_deck")
+            self.assertTrue(any("简化重绘" in w for w in ppt_json["warnings"]))
+
+            # Voice clone + demo audio + confirm flow
+            fake_clone = MagicMock(status_code=200, headers={"X-Tt-Logid": "web-clone-1"})
+            fake_clone.json.return_value = {
+                "code": 0,
+                "status": 2,
+                "speaker_id": "custom_web_voice01",
+                "demo_audio": "https://example.test/demo.wav",
+            }
+            fake_demo = MagicMock(status_code=200, content=_make_wav_bytes())
+            with patch("factory.tts.volc_clone.httpx.post", return_value=fake_clone), \
+                 patch("factory.tts.volc_clone.httpx.get", return_value=fake_demo):
+                clone_res = client.post(
+                    "/api/voices/clone",
+                    data={
+                        "audio": (io.BytesIO(_make_wav_bytes()), "sample.wav"),
+                        "alias": "my-voice",
+                        "custom_id": "custom_web_voice01",
+                    },
+                    content_type="multipart/form-data",
+                )
+            self.assertEqual(clone_res.status_code, 201, clone_res.get_json())
+            self.assertFalse(clone_res.get_json()["entry"]["confirmed_for_production"])
+
+            demo_audio_res = client.get("/api/voices/my-voice/demo")
+            self.assertEqual(demo_audio_res.status_code, 200)
+            demo_audio_res.close()
+
+            conf_res = client.post("/api/voices/my-voice/confirm")
+            self.assertEqual(conf_res.status_code, 200)
+            self.assertTrue(conf_res.get_json()["entry"]["confirmed_for_production"])
+
+    def test_single_concurrency_build_queue_returns_409_when_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _link_stage(root)
+            started = threading.Event()
+            release = threading.Event()
+
+            def slow_runner(job, project_dir, config, tts_profile, aspect, skip_clean, emit):
+                emit(1, "合成语音", "working")
+                started.set()
+                release.wait(timeout=5)
+                emit(4, "完成", "done")
+
+            mgr = BuildJobManager(runner=slow_runner)
+            app = create_app(root_dir=root, job_manager=mgr)
+            client = app.test_client()
+
+            client.post("/api/projects", json={"slug": "job-demo"})
+            client.put(
+                "/api/projects/job-demo/script",
+                json={
+                    "script": {
+                        "meta": {"title": "并发锁测试", "tts": {"profile": "draft"}},
+                        "scenes": [
+                            {"id": "s01", "template": "hero", "title": "测试", "beats": [{"id": "b01", "lines": [{"text": "测试。"}]}]}
+                        ],
+                    }
+                },
+            )
+            r1 = client.post("/api/projects/job-demo/build", json={})
+            self.assertEqual(r1.status_code, 202)
+            self.assertTrue(started.wait(timeout=3))
+
+            r2 = client.post("/api/projects/job-demo/build", json={})
+            self.assertEqual(r2.status_code, 409)
+            release.set()
+
+            job_id = r1.get_json()["id"]
+            for _ in range(40):
+                st = client.get(f"/api/jobs/{job_id}").get_json()
+                if st["status"] in ("succeeded", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st["status"], "succeeded")
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and all(shutil.which(p) for p in ("say", "ffmpeg", "ffprobe")),
+        "端到端工作台浏览器与成片验收需要 macOS、say 和 FFmpeg",
+    )
+    def test_real_browser_ui_live_stage_preview_and_real_draft_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _link_stage(root)
+            app = create_app(root_dir=root)
+            server = make_server("127.0.0.1", 0, app, threaded=True)
+            port = server.server_port
+            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            srv_thread.start()
+
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                launch_opts = {"headless": True}
+                if CHROME.exists():
+                    launch_opts["executable_path"] = str(CHROME)
+
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(**launch_opts)
+                    page = browser.new_page(viewport={"width": 1440, "height": 900})
+                    errors = []
+                    page.on("pageerror", lambda err: errors.append(str(err)))
+                    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+
+                    page.goto(base_url, wait_until="networkidle")
+                    page.fill("#new-project-slug", "ui-live-demo")
+                    page.click("#create-project-form button[type='submit']")
+                    page.wait_for_selector("#ingest-content:not([hidden])")
+
+                    # Switch to editor, create blank script, verify real stage iframe renders title & subtitle
+                    page.click("[data-tab='editor']")
+                    page.click("#btn-create-blank-script")
+                    page.wait_for_selector("#editor-content:not([hidden])")
+
+                    frame = page.frame_locator("#stage-iframe")
+                    frame.locator(".hero-title").wait_for(state="visible", timeout=5000)
+                    self.assertIn("ui-live-demo", frame.locator(".hero-title").inner_text())
+                    self.assertEqual(frame.locator("#subtitle-pill").inner_text(), "欢迎来到视频录制工厂。")
+
+                    # Edit subtitle in UI and confirm instant live preview update
+                    first_line = page.locator("input[data-beat-idx='0'][data-line-idx='0']")
+                    first_line.fill("实时同步字幕预览成功。")
+                    self.assertEqual(frame.locator("#subtitle-pill").inner_text(), "实时同步字幕预览成功。")
+                    page.click("#btn-save-script")
+
+                    # Trigger a real draft build in Tab 3 and verify video playback & Range delivery
+                    page.click("[data-tab='build']")
+                    page.check("#build-skip-clean")
+                    page.click("#btn-start-build")
+                    page.wait_for_selector("#qa-overall-badge.badge-ok", timeout=90000)
+                    self.assertIn("全部通过", page.locator("#qa-overall-badge").inner_text())
+                    self.assertEqual(errors, [])
+                    browser.close()
+
+                # Verify HTTP Range video streaming and SRT download on produced outputs
+                client = app.test_client()
+                range_res = client.get(
+                    "/api/projects/ui-live-demo/files/output/ui-live-demo.mp4",
+                    headers={"Range": "bytes=0-1023"},
+                )
+                self.assertEqual(range_res.status_code, 206)
+                range_res.close()
+
+                srt_res = client.get("/api/projects/ui-live-demo/files/output/ui-live-demo.srt?download=1")
+                self.assertEqual(srt_res.status_code, 200)
+                self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
+                srt_res.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

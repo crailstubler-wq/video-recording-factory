@@ -1,0 +1,628 @@
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import tempfile
+import warnings
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+import yaml
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from pydantic import ValidationError
+
+from factory.ai_polish import (
+    POLISH_STYLES,
+    detect_polish_backend,
+    polish_scene,
+    polish_script,
+    restore_polish_backup,
+)
+from factory.config import FactoryConfig, VoiceRegistry, parse_dotenv
+from factory.draft_gen import generate_draft_from_inputs
+from factory.ingest import DOC_EXTS, IMG_EXTS, ingest_project_inputs
+from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
+from factory.preview import render_script_preview
+from factory.schema import VideoScript, load_script, save_script
+from factory.tts.volc_clone import clone_personal_voice
+from factory.web.jobs import BuildJobManager
+
+SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
+PPT_EXTS = {".pptx", ".pdf"}
+AUDIO_EXTS = {".wav", ".mp3", ".m4a"}
+UPLOAD_DOC_IMG_EXTS = DOC_EXTS | IMG_EXTS | {".pptx"}
+ALLOWED_FILE_PREFIXES = ("inputs/", "work/ppt_slides/", "work/ppt_assets/", "output/")
+
+ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY"}
+ENV_MANAGED_KEYS = [
+    "EDGE_DEFAULT_VOICE",
+    "VOLC_API_KEY",
+    "VOLC_APP_ID",
+    "VOLC_ACCESS_KEY",
+    "VOLC_RESOURCE_ID",
+    "VOLC_DEFAULT_SPEAKER",
+    "VOLC_CLONE_RESOURCE_ID",
+    "VOLC_CLONE_SPEAKER_ID",
+    "LLM_API_KEY",
+    "LLM_BASE_URL",
+    "LLM_MODEL",
+]
+
+
+def _mask_secret(value: str) -> str:
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if len(v) <= 8:
+        return "*" * len(v)
+    return f"{v[:4]}{'*' * min(12, len(v) - 8)}{v[-4:]}"
+
+
+def _sanitize_filename(raw_name: str, allowed_exts: Set[str]) -> str:
+    name = Path(raw_name or "").name.strip()
+    if not name or name.startswith("."):
+        raise ValueError(f"非法文件名: {raw_name}")
+    ext = Path(name).suffix.lower()
+    if ext not in allowed_exts:
+        raise ValueError(f"不支持的文件格式 '{ext or '无后缀'}'，支持: {', '.join(sorted(allowed_exts))}")
+    stem = Path(name).stem
+    safe_stem = re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", stem).strip("._-") or "file"
+    return f"{safe_stem[:80]}{ext}"
+
+
+def _update_dotenv_file(dotenv_path: Path, updates: Dict[str, str], clear_keys: Set[str]) -> None:
+    existing_lines = dotenv_path.read_text(encoding="utf-8").splitlines() if dotenv_path.exists() else []
+    new_lines: List[str] = []
+    handled: Set[str] = set()
+
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            new_lines.append(line)
+            continue
+        raw_k = stripped.split("=", 1)[0].strip()
+        if raw_k.startswith(("export ", "export\t")):
+            raw_k = raw_k[len("export") :].strip()
+        if raw_k in clear_keys:
+            new_lines.append(f"{raw_k}=")
+            handled.add(raw_k)
+        elif raw_k in updates:
+            val = updates[raw_k].replace("\n", "").replace("\r", "")
+            new_lines.append(f"{raw_k}={val}")
+            handled.add(raw_k)
+        else:
+            new_lines.append(line)
+
+    for k in ENV_MANAGED_KEYS:
+        if k in handled:
+            continue
+        if k in clear_keys:
+            new_lines.append(f"{k}=")
+        elif k in updates:
+            val = updates[k].replace("\n", "").replace("\r", "")
+            new_lines.append(f"{k}={val}")
+
+    dotenv_path.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+
+
+def create_app(
+    root_dir: Optional[Path] = None,
+    job_manager: Optional[BuildJobManager] = None,
+) -> Flask:
+    root = (Path(root_dir) if root_dir is not None else Path(__file__).resolve().parent.parent.parent).resolve()
+    projects_root = root / "projects"
+    stage_dir = root / "stage"
+    static_dir = Path(__file__).resolve().parent / "static"
+    jobs = job_manager or BuildJobManager()
+
+    app = Flask(__name__, static_folder=str(static_dir), static_url_path="/static")
+    app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+    app.config["JSON_AS_ASCII"] = False
+
+    def _cfg() -> FactoryConfig:
+        return FactoryConfig.from_root(root)
+
+    def _project_dir(slug: str, must_exist: bool = True) -> Path:
+        if not slug or not SAFE_SLUG_RE.fullmatch(slug):
+            raise ValueError("项目名仅允许中英文、数字、下划线或连字符（1~64位），且不能包含路径符号")
+        projects_root.mkdir(parents=True, exist_ok=True)
+        candidate = projects_root / slug
+        if candidate.is_symlink():
+            raise ValueError("不允许符号链接项目目录")
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(projects_root.resolve()):
+            raise ValueError("项目路径越界")
+        if must_exist and not resolved.is_dir():
+            raise FileNotFoundError(f"未找到项目: {slug}")
+        return resolved
+
+    def _list_project_summary(pdir: Path) -> dict:
+        slug = pdir.name
+        script_path = pdir / "script.yaml"
+        mp4_path = pdir / "output" / f"{slug}.mp4"
+        qa_path = pdir / "output" / "qa_report.json"
+        title = slug
+        scene_count = 0
+        aspect_ratio = "16:9"
+        tts_profile = "draft"
+        if script_path.is_file():
+            try:
+                sc = load_script(script_path)
+                title = sc.meta.title or slug
+                scene_count = len(sc.scenes)
+                aspect_ratio = sc.meta.aspect_ratio
+                tts_profile = sc.meta.tts.profile
+            except Exception:
+                pass
+        qa_passed = None
+        if qa_path.is_file():
+            try:
+                qa_passed = bool(json.loads(qa_path.read_text(encoding="utf-8")).get("passed"))
+            except Exception:
+                qa_passed = None
+        return {
+            "slug": slug,
+            "title": title,
+            "has_script": script_path.is_file(),
+            "scene_count": scene_count,
+            "aspect_ratio": aspect_ratio,
+            "tts_profile": tts_profile,
+            "has_video": mp4_path.is_file(),
+            "qa_passed": qa_passed,
+            "updated_at": pdir.stat().st_mtime,
+        }
+
+    def _project_detail(pdir: Path) -> dict:
+        slug = pdir.name
+        inputs_dir = pdir / "inputs"
+        inputs_files: List[dict] = []
+        if inputs_dir.is_dir():
+            for item in sorted(inputs_dir.rglob("*")):
+                if not item.is_file():
+                    continue
+                if any(part.startswith(".") for part in item.relative_to(inputs_dir).parts):
+                    continue
+                rel = item.relative_to(pdir).as_posix()
+                inputs_files.append(
+                    {
+                        "name": item.name,
+                        "path": rel,
+                        "ext": item.suffix.lower(),
+                        "size": item.stat().st_size,
+                        "is_image": item.suffix.lower() in IMG_EXTS,
+                    }
+                )
+
+        script_path = pdir / "script.yaml"
+        script_data = None
+        script_yaml = ""
+        script_error = ""
+        if script_path.is_file():
+            script_yaml = script_path.read_text(encoding="utf-8")
+            try:
+                script_data = load_script(script_path).model_dump()
+            except Exception as exc:
+                script_error = str(exc)
+
+        ctx_path = pdir / "ingested_context.md"
+        preview_path = pdir / "script_preview.md"
+        backup_path = pdir / "work" / "script_backup.yaml"
+
+        output_dir = pdir / "output"
+        outputs: Dict[str, str] = {}
+        for key, fname in (
+            ("burned_mp4", f"{slug}.mp4"),
+            ("clean_mp4", f"{slug}.clean.mp4"),
+            ("srt", f"{slug}.srt"),
+            ("contact_sheet", "contact_sheet.jpg"),
+        ):
+            fp = output_dir / fname
+            if fp.is_file():
+                outputs[key] = fp.relative_to(pdir).as_posix()
+
+        qa_report = None
+        qa_path = output_dir / "qa_report.json"
+        if qa_path.is_file():
+            try:
+                qa_report = json.loads(qa_path.read_text(encoding="utf-8"))
+            except Exception:
+                qa_report = None
+
+        slides_dir = pdir / "work" / "ppt_slides"
+        slides = (
+            [p.relative_to(pdir).as_posix() for p in sorted(slides_dir.glob("slide_*.png")) if p.is_file()]
+            if slides_dir.is_dir()
+            else []
+        )
+
+        return {
+            "slug": slug,
+            "inputs": inputs_files,
+            "slides": slides,
+            "ingested_context": ctx_path.read_text(encoding="utf-8") if ctx_path.is_file() else "",
+            "script": script_data,
+            "script_yaml": script_yaml,
+            "script_error": script_error,
+            "script_preview": preview_path.read_text(encoding="utf-8") if preview_path.is_file() else "",
+            "has_polish_backup": backup_path.is_file(),
+            "outputs": outputs,
+            "qa_report": qa_report,
+            "latest_job": jobs.latest_for_slug(slug),
+        }
+
+    @app.errorhandler(ValueError)
+    def handle_value_error(exc: ValueError):
+        return jsonify({"error": str(exc)}), 400
+
+    @app.errorhandler(FileNotFoundError)
+    def handle_not_found(exc: FileNotFoundError):
+        return jsonify({"error": str(exc)}), 404
+
+    @app.errorhandler(PermissionError)
+    def handle_permission_error(exc: PermissionError):
+        return jsonify({"error": str(exc)}), 403
+
+    @app.errorhandler(KeyError)
+    def handle_key_error(exc: KeyError):
+        msg = exc.args[0] if exc.args else str(exc)
+        return jsonify({"error": str(msg)}), 404
+
+    @app.get("/")
+    def index():
+        return send_from_directory(static_dir, "index.html")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return ("", 204)
+
+    @app.get("/stage/<path:subpath>")
+    def serve_stage(subpath: str):
+        target = (stage_dir / subpath).resolve()
+        if not target.is_relative_to(stage_dir.resolve()) or not target.is_file():
+            return jsonify({"error": "未找到舞台资源"}), 404
+        return send_file(target)
+
+    @app.get("/api/status")
+    def api_status():
+        cfg = _cfg()
+        return jsonify(
+            {
+                "ffmpeg": bool(shutil.which("ffmpeg")),
+                "ffprobe": bool(shutil.which("ffprobe")),
+                "chrome": CHROME_MAC_PATH.exists(),
+                "libreoffice": bool(shutil.which("soffice") or shutil.which("libreoffice")),
+                "polish": detect_polish_backend(cfg),
+                "polish_styles": POLISH_STYLES,
+                "active_job": jobs.active_job(),
+            }
+        )
+
+    @app.get("/api/projects")
+    def api_list_projects():
+        projects_root.mkdir(parents=True, exist_ok=True)
+        items = []
+        for child in projects_root.iterdir():
+            if not child.is_dir() or child.name.startswith(".") or child.is_symlink():
+                continue
+            if not SAFE_SLUG_RE.fullmatch(child.name):
+                continue
+            items.append(_list_project_summary(child))
+        items.sort(key=lambda x: x["updated_at"], reverse=True)
+        return jsonify({"projects": items})
+
+    @app.post("/api/projects")
+    def api_create_project():
+        body = request.get_json(silent=True) or {}
+        slug = str(body.get("slug") or "").strip()
+        pdir = _project_dir(slug, must_exist=False)
+        if pdir.exists():
+            return jsonify({"error": f"项目 '{slug}' 已存在"}), 409
+        (pdir / "inputs").mkdir(parents=True, exist_ok=True)
+        ingest_project_inputs(pdir)
+        return jsonify(_project_detail(pdir)), 201
+
+    @app.get("/api/projects/<slug>")
+    def api_get_project(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/upload")
+    def api_upload_inputs(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        files = request.files.getlist("files") or request.files.getlist("file")
+        if not files:
+            raise ValueError("请选择至少一个要上传的文档或图片文件")
+        inputs_dir = pdir / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        saved: List[str] = []
+        for f in files:
+            if not f or not f.filename:
+                continue
+            safe_name = _sanitize_filename(f.filename, UPLOAD_DOC_IMG_EXTS)
+            dst = (inputs_dir / safe_name).resolve()
+            if not dst.is_relative_to(inputs_dir.resolve()):
+                raise ValueError("上传文件名非法")
+            f.save(dst)
+            saved.append(dst.relative_to(pdir).as_posix())
+        if not saved:
+            raise ValueError("未接收到有效文件")
+        ingest_project_inputs(pdir)
+        detail = _project_detail(pdir)
+        detail["uploaded"] = saved
+        return jsonify(detail)
+
+    @app.post("/api/projects/<slug>/ingest-ppt")
+    def api_ingest_ppt(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        files = request.files.getlist("files") or request.files.getlist("file")
+        tts_profile = (request.form.get("tts_profile") or "draft").strip()
+        if not files:
+            raise ValueError("请上传 .pptx 或幻灯片 .pdf 文件")
+        inputs_dir = pdir / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        saved_paths: List[Path] = []
+        for f in files:
+            if not f or not f.filename:
+                continue
+            safe_name = _sanitize_filename(f.filename, PPT_EXTS)
+            dst = (inputs_dir / safe_name).resolve()
+            if not dst.is_relative_to(inputs_dir.resolve()):
+                raise ValueError("上传文件名非法")
+            f.save(dst)
+            saved_paths.append(dst)
+        if not saved_paths:
+            raise ValueError("未接收到有效的 PPTX 或 PDF 文件")
+
+        # Prefer .pptx as primary deck when both deck.pptx and companion deck.pdf are uploaded together
+        primary = next((p for p in saved_paths if p.suffix.lower() == ".pptx"), saved_paths[0])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            script = ingest_ppt_preserve(primary, pdir, tts_profile=tts_profile)
+        render_script_preview(script, pdir / "script_preview.md")
+        detail = _project_detail(pdir)
+        detail["warnings"] = [str(w.message) for w in caught]
+        return jsonify(detail)
+
+    @app.post("/api/projects/<slug>/generate-draft")
+    def api_generate_draft(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        generate_draft_from_inputs(
+            pdir,
+            title=str(body.get("title") or ""),
+            tts_profile=str(body.get("tts_profile") or "draft"),
+            aspect_ratio=body.get("aspect_ratio") or "16:9",
+            theme=body.get("theme") or "tech-dark",
+        )
+        return jsonify(_project_detail(pdir))
+
+    @app.put("/api/projects/<slug>/script")
+    def api_save_script(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        try:
+            if "yaml" in body and isinstance(body["yaml"], str):
+                raw = yaml.safe_load(body["yaml"])
+                if not isinstance(raw, dict):
+                    raise ValueError("YAML 内容必须是一个合法对象")
+                script = VideoScript.model_validate(raw)
+            elif "script" in body and isinstance(body["script"], dict):
+                script = VideoScript.model_validate(body["script"])
+            else:
+                raise ValueError("请提供 script JSON 或 yaml 文本")
+        except (yaml.YAMLError, ValidationError) as exc:
+            return jsonify({"error": f"脚本格式校验失败: {exc}"}), 400
+
+        save_script(script, pdir / "script.yaml")
+        render_script_preview(script, pdir / "script_preview.md")
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/polish")
+    def api_polish_script(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        script_path = pdir / "script.yaml"
+        if not script_path.is_file():
+            raise FileNotFoundError("请先导入 PPT 或生成分镜初稿后再润色")
+        body = request.get_json(silent=True) or {}
+        scene_id = str(body.get("scene_id") or "").strip()
+        style = str(body.get("style") or "lecture").strip()
+        script = load_script(script_path)
+        cfg = _cfg()
+        try:
+            if scene_id:
+                polish_scene(script, scene_id, style=style, config=cfg, project_dir=pdir)
+            else:
+                polish_script(script, style=style, config=cfg, project_dir=pdir)
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 502
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/polish/undo")
+    def api_polish_undo(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        restore_polish_backup(pdir)
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/build")
+    def api_start_build(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        if not (pdir / "script.yaml").is_file():
+            raise FileNotFoundError("当前项目还没有 script.yaml，请先导入 PPT 或生成初稿")
+        body = request.get_json(silent=True) or {}
+        tts_profile = str(body.get("tts") or "").strip()
+        aspect = str(body.get("aspect") or "").strip()
+        skip_clean = bool(body.get("skip_clean", False))
+        try:
+            job = jobs.submit(
+                slug=slug,
+                project_dir=pdir,
+                config=_cfg(),
+                tts_profile=tts_profile,
+                aspect=aspect,
+                skip_clean=skip_clean,
+            )
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+        return jsonify(job), 202
+
+    @app.get("/api/jobs/<job_id>")
+    def api_get_job(job_id: str):
+        job = jobs.get_job(job_id)
+        if not job:
+            return jsonify({"error": "未找到构建任务"}), 404
+        return jsonify(job)
+
+    @app.get("/api/jobs/<job_id>/events")
+    def api_job_events(job_id: str):
+        return Response(
+            jobs.iter_events(job_id),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/projects/<slug>/files/<path:subpath>")
+    def api_project_file(slug: str, subpath: str):
+        pdir = _project_dir(slug, must_exist=True)
+        norm = subpath.lstrip("/")
+        if not any(norm.startswith(prefix) for prefix in ALLOWED_FILE_PREFIXES):
+            return jsonify({"error": "不允许访问该目录"}), 403
+        target = (pdir / norm).resolve()
+        if not target.is_relative_to(pdir.resolve()) or not target.is_file():
+            return jsonify({"error": "未找到请求的文件"}), 404
+        download = request.args.get("download") in ("1", "true", "yes")
+        return send_file(target, conditional=True, as_attachment=download, download_name=target.name)
+
+    @app.get("/api/voices")
+    def api_voices():
+        cfg = _cfg()
+        entries = cfg.registry.load_all()
+        custom_list = []
+        for alias, entry in sorted(entries.items()):
+            demo_path = Path(entry.get("demo_audio_path") or "") if entry.get("demo_audio_path") else None
+            has_demo = bool(demo_path and demo_path.is_file())
+            custom_list.append(
+                {
+                    "alias": entry.get("alias", alias),
+                    "speaker_id": entry.get("speaker_id", ""),
+                    "resource_id": entry.get("resource_id", "seed-icl-2.0"),
+                    "is_postpaid_custom": bool(entry.get("is_postpaid_custom")),
+                    "confirmed_for_production": bool(entry.get("confirmed_for_production")),
+                    "has_demo": has_demo,
+                }
+            )
+        builtins = [
+            {
+                "profile": "draft",
+                "label": "免费离线语音（macOS 系统）",
+                "provider": "macos_say",
+                "voice": "Tingting",
+                "requires_key": False,
+            },
+            {
+                "profile": "free",
+                "label": "免费云端语音（Edge TTS，受限时自动降级系统语音）",
+                "provider": "edge",
+                "voice": cfg.get("EDGE_DEFAULT_VOICE", "zh-CN-YunxiNeural"),
+                "requires_key": False,
+            },
+            {
+                "profile": "pro",
+                "label": "火山豆包高拟真语音（Seed-TTS 2.0）",
+                "provider": "volcengine",
+                "voice": cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts"),
+                "requires_key": True,
+                "configured": bool(cfg.get("VOLC_API_KEY") or (cfg.get("VOLC_APP_ID") and cfg.get("VOLC_ACCESS_KEY"))),
+            },
+        ]
+        return jsonify({"builtins": builtins, "cloned": custom_list})
+
+    @app.post("/api/voices/clone")
+    def api_clone_voice():
+        audio = request.files.get("audio")
+        if not audio or not audio.filename:
+            raise ValueError("请上传 10~20 秒清晰录音样本（.wav / .mp3 / .m4a）")
+        safe_name = _sanitize_filename(audio.filename, AUDIO_EXTS)
+        alias = (request.form.get("alias") or "my-voice").strip()
+        speaker_id = (request.form.get("speaker_id") or "").strip()
+        custom_id = (request.form.get("custom_id") or "").strip()
+        reference_text = (request.form.get("text") or "").strip()
+        cfg = _cfg()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_audio = Path(tmp) / safe_name
+            audio.save(tmp_audio)
+            try:
+                entry = clone_personal_voice(
+                    config=cfg,
+                    audio_path=tmp_audio,
+                    alias=alias,
+                    speaker_id=speaker_id,
+                    custom_speaker_id=custom_id,
+                    reference_text=reference_text,
+                )
+            except (RuntimeError, TimeoutError) as exc:
+                return jsonify({"error": str(exc)}), 502
+        return jsonify({"entry": entry}), 201
+
+    @app.post("/api/voices/<alias>/confirm")
+    def api_confirm_voice(alias: str):
+        VoiceRegistry._validate_alias(alias)
+        entry = _cfg().registry.confirm(alias)
+        return jsonify({"entry": entry})
+
+    @app.get("/api/voices/<alias>/demo")
+    def api_voice_demo(alias: str):
+        VoiceRegistry._validate_alias(alias)
+        cfg = _cfg()
+        entry = cfg.registry.get(alias)
+        if not entry or not entry.get("demo_audio_path"):
+            return jsonify({"error": "该音色没有可用的试听样音"}), 404
+        demo_path = Path(entry["demo_audio_path"]).resolve()
+        voices_root = (root / "voices").resolve()
+        if not demo_path.is_relative_to(voices_root) or not demo_path.is_file():
+            return jsonify({"error": "试听样音文件不存在或路径越界"}), 404
+        return send_file(demo_path, conditional=True)
+
+    @app.get("/api/settings")
+    def api_get_settings():
+        dotenv_vals = parse_dotenv(root / ".env")
+        cfg = _cfg()
+        fields: Dict[str, dict] = {}
+        for k in ENV_MANAGED_KEYS:
+            val = cfg.get(k, "")
+            if k in ENV_SECRET_KEYS:
+                fields[k] = {
+                    "is_secret": True,
+                    "configured": bool(val),
+                    "masked": _mask_secret(val),
+                    "in_dotenv": bool(dotenv_vals.get(k, "").strip()),
+                }
+            else:
+                fields[k] = {
+                    "is_secret": False,
+                    "value": val,
+                }
+        return jsonify({"settings": fields, "polish": detect_polish_backend(cfg)})
+
+    @app.put("/api/settings")
+    def api_put_settings():
+        body = request.get_json(silent=True) or {}
+        raw_values = body.get("values") or {}
+        clear_secrets = set(body.get("clear_secrets") or []) & ENV_SECRET_KEYS
+        if not isinstance(raw_values, dict):
+            raise ValueError("values 必须是键值对象")
+
+        updates: Dict[str, str] = {}
+        for key, val in raw_values.items():
+            if key not in ENV_MANAGED_KEYS:
+                continue
+            text = str(val or "").strip()
+            if key in ENV_SECRET_KEYS and not text:
+                continue
+            updates[key] = text
+
+        _update_dotenv_file(root / ".env", updates, clear_secrets)
+        return api_get_settings()
+
+    return app

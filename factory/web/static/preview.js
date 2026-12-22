@@ -1,0 +1,253 @@
+/**
+ * Drives the real /stage/index.html iframe deterministically for instant WYSIWYG
+ * preview and interactive PPT spotlight rectangle drawing.
+ */
+export class StagePreviewController {
+  constructor({ outerEl, boxEl, iframeEl, overlayEl, draftBoxEl, dimBadgeEl, onSpotlightChange }) {
+    this.outerEl = outerEl;
+    this.boxEl = boxEl;
+    this.iframeEl = iframeEl;
+    this.overlayEl = overlayEl;
+    this.draftBoxEl = draftBoxEl;
+    this.dimBadgeEl = dimBadgeEl;
+    this.onSpotlightChange = onSpotlightChange;
+
+    this.ready = false;
+    this.spotlightMode = false;
+    this.dragStart = null;
+    this.lastRenderArgs = null;
+
+    this.iframeEl.addEventListener("load", () => {
+      this.ready = true;
+      if (this.lastRenderArgs) {
+        this.render(this.lastRenderArgs);
+      }
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      this._ro = new ResizeObserver(() => {
+        if (this.lastRenderArgs) {
+          this._fitViewport(this.lastRenderArgs.meta?.aspect_ratio || "16:9");
+        }
+      });
+      this._ro.observe(this.outerEl);
+    }
+
+    this._bindSpotlightDraw();
+  }
+
+  setSpotlightMode(enabled) {
+    this.spotlightMode = Boolean(enabled);
+    this.overlayEl.hidden = !this.spotlightMode;
+    this.draftBoxEl.hidden = true;
+    this.dragStart = null;
+  }
+
+  _fitViewport(aspectRatio) {
+    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
+    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
+    const availW = Math.max(240, this.outerEl.clientWidth - 28);
+    const availH = Math.max(200, this.outerEl.clientHeight - 28);
+    const scale = Math.min(availW / stageW, availH / stageH);
+    const displayW = Math.max(160, Math.round(stageW * scale));
+    const displayH = Math.max(90, Math.round(stageH * scale));
+
+    this.boxEl.style.width = `${displayW}px`;
+    this.boxEl.style.height = `${displayH}px`;
+    this.iframeEl.style.width = `${stageW}px`;
+    this.iframeEl.style.height = `${stageH}px`;
+    this.iframeEl.style.transform = `scale(${scale})`;
+    this.dimBadgeEl.textContent = `${stageW}×${stageH}`;
+    this._stageDims = { stageW, stageH, scale, displayW, displayH };
+  }
+
+  _resolveAssetUrl(slug, path) {
+    if (!path) return "";
+    if (/^(https?:|data:|\/)/.test(path)) return path;
+    const clean = String(path).replace(/^\/+/, "");
+    return `/api/projects/${encodeURIComponent(slug)}/files/${clean.split("/").map(encodeURIComponent).join("/")}`;
+  }
+
+  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles }) {
+    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles };
+    const aspectRatio = meta?.aspect_ratio || "16:9";
+    this._fitViewport(aspectRatio);
+
+    if (!this.ready || !scene) return;
+    const win = this.iframeEl.contentWindow;
+    if (!win || typeof win.__setupStage !== "function") return;
+
+    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
+    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
+
+    const previewScene = structuredClone(scene);
+    if (previewScene.slide_image) {
+      previewScene.slide_image = this._resolveAssetUrl(slug, previewScene.slide_image);
+    }
+    if (previewScene.media_path) {
+      previewScene.media_path = this._resolveAssetUrl(slug, previewScene.media_path);
+    }
+
+    // Build deterministic synthetic timeline matching stage.js contract
+    const beats = previewScene.beats || [];
+    const tlBeats = [];
+    const tlSubs = [];
+    let cursor = 300;
+    let targetSeekMs = 600;
+    let cueIndex = 1;
+
+    beats.forEach((b, bi) => {
+      const bStart = cursor;
+      const lines = b.lines || [];
+      lines.forEach((ln, li) => {
+        const lStart = cursor;
+        const lEnd = lStart + 1800;
+        tlSubs.push({
+          index: cueIndex++,
+          text: ln.text || "",
+          local_start_ms: lStart,
+          local_end_ms: lEnd,
+          global_start_ms: lStart,
+          global_end_ms: lEnd,
+        });
+        if (bi === beatIndex && li === lineIndex) {
+          targetSeekMs = lStart + 900;
+        }
+        cursor = lEnd + 180;
+      });
+      const bEnd = Math.max(bStart + 600, cursor - 180);
+      tlBeats.push({
+        beat_id: b.id || `b${bi + 1}`,
+        beat_index: bi,
+        reveal_index: b.reveal_index ?? null,
+        spotlight: b.spotlight || null,
+        highlight_lines: b.highlight_lines || [],
+        local_start_ms: bStart,
+        local_end_ms: bEnd,
+        anim_end_ms: Math.min(bEnd, bStart + 450),
+      });
+      if (bi === beatIndex && lines.length === 0) {
+        targetSeekMs = bStart + 480;
+      }
+    });
+
+    const timeline = {
+      duration_ms: Math.max(2400, cursor + 500),
+      beats: tlBeats,
+      subtitles: tlSubs,
+    };
+
+    win.__setupStage({
+      width: stageW,
+      height: stageH,
+      aspect_ratio: aspectRatio,
+      theme: meta?.theme || "tech-dark",
+      burn_subtitles: Boolean(burnSubtitles),
+      total_scenes: Math.max(1, totalScenes || 1),
+    });
+    win.__loadScene(previewScene, timeline, sceneIndex || 0);
+
+    const seekNow = () => {
+      try {
+        win.__seek(targetSeekMs);
+      } catch (_err) {
+        // Ignore oversized preview subtitle while user is actively typing
+      }
+    };
+
+    const imgs = Array.from(win.document.images || []);
+    if (imgs.length > 0) {
+      Promise.all(imgs.map((img) => img.decode().catch(() => {}))).then(seekNow);
+    }
+    seekNow();
+  }
+
+  _bindSpotlightDraw() {
+    const getLocalPoint = (e) => {
+      const rect = this.overlayEl.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(rect.width, e.clientX - rect.left)),
+        y: Math.max(0, Math.min(rect.height, e.clientY - rect.top)),
+      };
+    };
+
+    this.overlayEl.addEventListener("pointerdown", (e) => {
+      if (!this.spotlightMode) return;
+      e.preventDefault();
+      this.overlayEl.setPointerCapture(e.pointerId);
+      this.dragStart = getLocalPoint(e);
+      this.draftBoxEl.hidden = false;
+      this._updateDraftBox(this.dragStart, this.dragStart);
+    });
+
+    this.overlayEl.addEventListener("pointermove", (e) => {
+      if (!this.dragStart) return;
+      this._updateDraftBox(this.dragStart, getLocalPoint(e));
+    });
+
+    this.overlayEl.addEventListener("pointerup", (e) => {
+      if (!this.dragStart) return;
+      const end = getLocalPoint(e);
+      const start = this.dragStart;
+      this.dragStart = null;
+      this.draftBoxEl.hidden = true;
+
+      const x1 = Math.min(start.x, end.x);
+      const y1 = Math.min(start.y, end.y);
+      const w = Math.abs(end.x - start.x);
+      const h = Math.abs(end.y - start.y);
+      if (w < 8 || h < 8) return;
+
+      const pctRect = this._overlayPxToSlidePercent(x1, y1, w, h);
+      if (pctRect && typeof this.onSpotlightChange === "function") {
+        this.onSpotlightChange(pctRect);
+      }
+    });
+  }
+
+  _updateDraftBox(a, b) {
+    const left = Math.min(a.x, b.x);
+    const top = Math.min(a.y, b.y);
+    const width = Math.abs(b.x - a.x);
+    const height = Math.abs(b.y - a.y);
+    this.draftBoxEl.style.left = `${left}px`;
+    this.draftBoxEl.style.top = `${top}px`;
+    this.draftBoxEl.style.width = `${width}px`;
+    this.draftBoxEl.style.height = `${height}px`;
+  }
+
+  _overlayPxToSlidePercent(leftPx, topPx, widthPx, heightPx) {
+    const win = this.iframeEl.contentWindow;
+    const dims = this._stageDims;
+    if (!win || !dims) return null;
+    const img = win.document.querySelector(".deck-img-box img");
+    if (!img) return null;
+
+    const box = img.getBoundingClientRect();
+    const natW = img.naturalWidth || box.width;
+    const natH = img.naturalHeight || box.height;
+    const fitScale = Math.min(box.width / natW, box.height / natH);
+    const renderedW = natW * fitScale;
+    const renderedH = natH * fitScale;
+    const imgX = box.left + (box.width - renderedW) / 2;
+    const imgY = box.top + (box.height - renderedH) / 2;
+
+    // Convert overlay CSS px to unscaled stage coordinates
+    const sx = leftPx / dims.scale;
+    const sy = topPx / dims.scale;
+    const sw = widthPx / dims.scale;
+    const sh = heightPx / dims.scale;
+
+    const rx = Math.max(0, Math.min(100, ((sx - imgX) / renderedW) * 100));
+    const ry = Math.max(0, Math.min(100, ((sy - imgY) / renderedH) * 100));
+    const rx2 = Math.max(rx + 1, Math.min(100, ((sx + sw - imgX) / renderedW) * 100));
+    const ry2 = Math.max(ry + 1, Math.min(100, ((sy + sh - imgY) / renderedH) * 100));
+
+    return {
+      x: Number(rx.toFixed(1)),
+      y: Number(ry.toFixed(1)),
+      w: Number(Math.max(1, rx2 - rx).toFixed(1)),
+      h: Number(Math.max(1, ry2 - ry).toFixed(1)),
+    };
+  }
+}
