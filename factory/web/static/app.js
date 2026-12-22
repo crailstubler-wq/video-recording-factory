@@ -1,3 +1,4 @@
+import { $, api, confirmDialog, esc, projectFileUrl, showToast } from "/static/api.js";
 import {
   createDropdownMenuButton,
   createRadioGroup,
@@ -60,46 +61,6 @@ const state = {
 };
 
 const ctrls = {};
-const $ = (id) => document.getElementById(id);
-
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function showToast(message, tone = "ok") {
-  const el = $("global-toast");
-  el.textContent = message;
-  el.className = `toast-banner is-${tone}`;
-  el.hidden = false;
-  clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => {
-    el.hidden = true;
-  }, 5500);
-}
-
-async function api(url, options = {}) {
-  const res = await fetch(url, options);
-  const text = await res.text();
-  let data = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text || `HTTP ${res.status}` };
-  }
-  if (!res.ok) {
-    throw new Error(data.error || `请求失败 (HTTP ${res.status})`);
-  }
-  return data;
-}
-
-function projectFileUrl(slug, relPath, download = false) {
-  const encoded = relPath.split("/").map(encodeURIComponent).join("/");
-  return `/api/projects/${encodeURIComponent(slug)}/files/${encoded}${download ? "?download=1" : ""}`;
-}
 
 const preview = new StagePreviewController({
   outerEl: $("preview-viewport-outer"),
@@ -125,7 +86,21 @@ function markDirty(flag = true) {
   $("btn-save-script").textContent = flag ? "保存脚本 *" : "保存脚本";
 }
 
+function stopSceneAudioPreview() {
+  preview.stopAudio(true);
+  const btn = $("btn-preview-scene-audio");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "▶ 试听本页";
+  }
+  const fill = $("audio-progress-fill");
+  if (fill) fill.style.width = "0%";
+  const label = $("audio-time-label");
+  if (label) label.textContent = "0.0s / 0.0s";
+}
+
 function switchTab(tabName) {
+  stopSceneAudioPreview();
   state.activeTab = tabName;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === tabName;
@@ -431,26 +406,79 @@ function renderProjectList() {
     ul.innerHTML = `<li class="muted" style="padding:8px 4px;">暂无任务，上方输入名称即可新建。</li>`;
     return;
   }
-  ul.innerHTML = state.projects
-    .map((p) => {
-      const dotCls = p.qa_passed === true ? "dot-ok" : p.qa_passed === false ? "dot-err" : p.has_script ? "dot-ready" : "";
-      const activeCls = p.slug === state.activeSlug ? "is-active" : "";
-      return `
-        <li>
-          <button type="button" class="project-item ${activeCls}" data-slug="${esc(p.slug)}">
-            <div class="project-item-row">
-              <span class="project-item-title">${esc(p.title || p.slug)}</span>
-              <span class="status-dot ${dotCls}" title="${p.has_video ? "已有成片" : p.has_script ? "已备分镜" : "空项目"}"></span>
-            </div>
-            <div class="project-item-meta">${esc(p.slug)} · ${p.scene_count}页 · ${esc(p.aspect_ratio)}</div>
-          </button>
-        </li>`;
-    })
-    .join("");
+  ul.innerHTML = "";
+  for (const p of state.projects) {
+    const li = document.createElement("li");
+    const row = document.createElement("div");
+    row.className = `project-row-wrap ${p.slug === state.activeSlug ? "is-active" : ""}`;
 
-  ul.querySelectorAll(".project-item").forEach((btn) => {
-    btn.addEventListener("click", () => selectProject(btn.dataset.slug));
+    const dotCls = p.qa_passed === true ? "dot-ok" : p.qa_passed === false ? "dot-err" : p.has_script ? "dot-ready" : "";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "project-item";
+    btn.dataset.slug = p.slug;
+    btn.innerHTML = `
+      <div class="project-item-row">
+        <span class="project-item-title">${esc(p.title || p.slug)}</span>
+        <span class="status-dot ${dotCls}" title="${p.has_video ? "已有成片" : p.has_script ? "已备分镜" : "空项目"}"></span>
+      </div>
+      <div class="project-item-meta">${esc(p.slug)} · ${p.scene_count}页 · ${esc(p.aspect_ratio)}</div>
+    `;
+    btn.addEventListener("click", () => selectProject(p.slug));
+
+    const menuHost = document.createElement("div");
+    createDropdownMenuButton(menuHost, {
+      label: "…",
+      ariaLabel: `任务 ${p.slug} 更多操作`,
+      align: "right",
+      className: "btn btn-ghost btn-sm",
+      items: () => [
+        {
+          label: "删除此任务",
+          hint: "删除该任务的素材、脚本和已生成文件",
+          danger: true,
+          onSelect: () => deleteProjectWithConfirm(p.slug),
+        },
+      ],
+    });
+
+    row.appendChild(btn);
+    row.appendChild(menuHost);
+    li.appendChild(row);
+    ul.appendChild(li);
+  }
+}
+
+async function deleteProjectWithConfirm(slug) {
+  const ok = await confirmDialog({
+    title: `删除任务「${slug}」？`,
+    message: `将永久删除 projects/${slug} 下的素材、脚本和成片文件，且不可恢复。`,
+    confirmLabel: "确认删除",
+    danger: true,
   });
+  if (!ok) return;
+  try {
+    await api(`/api/projects/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    const listData = await api("/api/projects");
+    state.projects = listData.projects || [];
+    if (state.activeSlug === slug) {
+      stopSceneAudioPreview();
+      state.activeSlug = null;
+      state.project = null;
+      state.script = null;
+      if (state.projects.length) {
+        await selectProject(state.projects[0].slug);
+      } else {
+        renderProjectList();
+        renderProjectWorkspace();
+      }
+    } else {
+      renderProjectList();
+    }
+    showToast(`已删除任务：${slug}`, "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
 }
 
 async function loadBootstrap() {
@@ -481,6 +509,7 @@ async function loadBootstrap() {
 }
 
 async function selectProject(slug) {
+  stopSceneAudioPreview();
   state.activeSlug = slug;
   state.project = await api(`/api/projects/${encodeURIComponent(slug)}`);
   state.script = state.project.script ? structuredClone(state.project.script) : null;
@@ -559,9 +588,12 @@ function renderProjectWorkspace() {
   if (p.latest_job) {
     renderJobState(p.latest_job);
   } else {
+    state.currentJobId = null;
     $("job-status-badge").textContent = "就绪";
     $("job-status-badge").className = "badge";
     $("build-log-box").textContent = "点击「开始录制视频」启动四阶段流水线...";
+    $("btn-start-build").disabled = false;
+    $("btn-cancel-build").hidden = true;
     resetStepper();
   }
 }
@@ -629,6 +661,7 @@ function renderSceneOutline() {
 
   listEl.querySelectorAll(".outline-item").forEach((btn) => {
     btn.addEventListener("click", () => {
+      stopSceneAudioPreview();
       state.activeSceneIdx = Number(btn.dataset.sceneIdx);
       state.activeBeatIdx = 0;
       state.activeLineIdx = 0;
@@ -1211,12 +1244,14 @@ function resetStepper() {
 }
 
 function renderJobState(job) {
+  state.currentJobId = job.id || state.currentJobId;
   const badge = $("job-status-badge");
   const statusMap = {
     queued: ["排队中", "badge-accent"],
-    running: [`执行中 · ${job.step_label}`, "badge-accent"],
+    running: [job.cancel_requested ? "正在取消..." : `执行中 · ${job.step_label}`, job.cancel_requested ? "badge-warn" : "badge-accent"],
     succeeded: ["录制完成并通过质检", "badge-ok"],
     failed: ["执行失败", "badge-err"],
+    cancelled: ["已取消", "badge-warn"],
   };
   const [label, cls] = statusMap[job.status] || [job.status, ""];
   badge.textContent = label;
@@ -1226,13 +1261,18 @@ function renderJobState(job) {
   document.querySelectorAll("#job-stepper .step-item").forEach((el) => {
     const stepNum = Number(el.dataset.step);
     if (job.status === "succeeded" || stepNum < job.step) el.classList.add("is-done");
-    else if (stepNum === job.step) el.classList.add(job.status === "failed" ? "is-fail" : "is-active");
+    else if (stepNum === job.step) el.classList.add(job.status === "failed" || job.status === "cancelled" ? "is-fail" : "is-active");
   });
 
   const logBox = $("build-log-box");
   logBox.textContent = (job.logs || []).join("\n") || "等待日志输出...";
   logBox.scrollTop = logBox.scrollHeight;
-  $("btn-start-build").disabled = job.status === "running" || job.status === "queued";
+  const isBusy = job.status === "running" || job.status === "queued";
+  $("btn-start-build").disabled = isBusy;
+  const cancelBtn = $("btn-cancel-build");
+  cancelBtn.hidden = !isBusy;
+  cancelBtn.disabled = Boolean(job.cancel_requested);
+  cancelBtn.textContent = job.cancel_requested ? "正在取消..." : "取消录制";
 }
 
 function attachJobStream(jobId) {
@@ -1243,7 +1283,7 @@ function attachJobStream(jobId) {
   es.onmessage = async (event) => {
     const job = JSON.parse(event.data);
     renderJobState(job);
-    if (job.status === "succeeded" || job.status === "failed") {
+    if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") {
       es.close();
       state.eventSource = null;
       if (state.activeSlug) {
@@ -1253,7 +1293,9 @@ function attachJobStream(jobId) {
         state.projects = projList.projects || [];
         renderProjectList();
       }
-      showToast(job.status === "succeeded" ? "视频录制完成并通过全部质检！" : `录制失败：${job.error}`, job.status === "succeeded" ? "ok" : "err");
+      if (job.status === "succeeded") showToast("视频录制完成并通过全部质检！", "ok");
+      else if (job.status === "cancelled") showToast("已取消当前录制任务。", "warn");
+      else showToast(`录制失败：${job.error}`, "err");
     }
   };
   es.onerror = () => {
@@ -1726,7 +1768,58 @@ function bindEvents() {
     refreshPreview();
   });
 
+  $("btn-preview-scene-audio").addEventListener("click", async () => {
+    if (!state.activeSlug || !state.script) return;
+    if (preview.isPlaying()) {
+      stopSceneAudioPreview();
+      return;
+    }
+    const sc = state.script.scenes[state.activeSceneIdx];
+    if (!sc) return;
+    const btn = $("btn-preview-scene-audio");
+    btn.disabled = true;
+    btn.textContent = "合成试听中...";
+    try {
+      const data = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/preview-scene-audio`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scene: sc, meta: state.script.meta }),
+      });
+      const audioUrl = `${projectFileUrl(state.activeSlug, data.audio_rel_path)}?v=${Date.now()}`;
+      btn.disabled = false;
+      btn.textContent = "■ 停止试听";
+      preview.playSyncedAudio({
+        audioUrl,
+        realTimeline: data.timeline,
+        onProgress(curMs, totalMs) {
+          const pct = Math.min(100, (curMs / Math.max(1, totalMs)) * 100);
+          $("audio-progress-fill").style.width = `${pct.toFixed(1)}%`;
+          $("audio-time-label").textContent = `${(curMs / 1000).toFixed(1)}s / ${(totalMs / 1000).toFixed(1)}s`;
+        },
+        onEnded() {
+          btn.disabled = false;
+          btn.textContent = "▶ 试听本页";
+        },
+      });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "▶ 试听本页";
+      showToast(`单页试听失败：${err.message}`, "err");
+    }
+  });
+
   // Build Tab
+  $("btn-cancel-build").addEventListener("click", async () => {
+    if (!state.currentJobId) return;
+    try {
+      const job = await api(`/api/jobs/${encodeURIComponent(state.currentJobId)}/cancel`, { method: "POST" });
+      renderJobState(job);
+      showToast("已发送取消请求，等待当前步骤安全退出。", "warn");
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
+
   $("btn-start-build").addEventListener("click", async () => {
     if (!state.activeSlug) return;
     try {

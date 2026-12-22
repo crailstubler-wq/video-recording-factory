@@ -251,7 +251,12 @@ class TestWebWorkbench(unittest.TestCase):
             self.assertEqual(conf_res.status_code, 200)
             self.assertTrue(conf_res.get_json()["entry"]["confirmed_for_production"])
 
-    def test_single_concurrency_build_queue_returns_409_when_busy(self):
+            # Delete project cleanly
+            del_res = client.delete("/api/projects/演示项目-01")
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(client.get("/api/projects/演示项目-01").status_code, 404)
+
+    def test_single_concurrency_build_queue_returns_409_cancel_and_delete_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _link_stage(root)
@@ -262,6 +267,9 @@ class TestWebWorkbench(unittest.TestCase):
                 emit(1, "合成语音", "working")
                 started.set()
                 release.wait(timeout=5)
+                if job._cancel_event.is_set():
+                    from factory.web.jobs import BuildCancelledError
+                    raise BuildCancelledError("用户已取消本次录制任务。")
                 emit(4, "完成", "done")
 
             mgr = BuildJobManager(runner=slow_runner)
@@ -284,17 +292,29 @@ class TestWebWorkbench(unittest.TestCase):
             self.assertEqual(r1.status_code, 202)
             self.assertTrue(started.wait(timeout=3))
 
+            # Concurrent build and deleting active project both return 409
             r2 = client.post("/api/projects/job-demo/build", json={})
             self.assertEqual(r2.status_code, 409)
-            release.set()
+            del_busy = client.delete("/api/projects/job-demo")
+            self.assertEqual(del_busy.status_code, 409)
 
             job_id = r1.get_json()["id"]
+            cancel_res = client.post(f"/api/jobs/{job_id}/cancel")
+            self.assertEqual(cancel_res.status_code, 200)
+            self.assertTrue(cancel_res.get_json()["cancel_requested"])
+            release.set()
+
             for _ in range(40):
                 st = client.get(f"/api/jobs/{job_id}").get_json()
-                if st["status"] in ("succeeded", "failed"):
+                if st["status"] in ("succeeded", "failed", "cancelled"):
                     break
                 time.sleep(0.05)
-            self.assertEqual(st["status"], "succeeded")
+            self.assertEqual(st["status"], "cancelled")
+            self.assertTrue((root / "projects/job-demo/work/last_job.json").is_file())
+
+            # After cancellation, deletion succeeds
+            del_ok = client.delete("/api/projects/job-demo")
+            self.assertEqual(del_ok.status_code, 200)
 
     @unittest.skipUnless(
         sys.platform == "darwin" and all(shutil.which(p) for p in ("say", "ffmpeg", "ffprobe")),
@@ -324,6 +344,10 @@ class TestWebWorkbench(unittest.TestCase):
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
                     page.goto(base_url, wait_until="networkidle")
+                    # Verify light theme canvas is active
+                    body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
+                    self.assertEqual(body_bg, "rgb(247, 248, 250)")
+
                     page.fill("#new-project-slug", "ui-live-demo")
                     page.click("#create-project-form button[type='submit']")
                     page.wait_for_selector("#ingest-content:not([hidden])")
@@ -367,6 +391,10 @@ class TestWebWorkbench(unittest.TestCase):
 
                     page.click("#btn-save-script")
 
+                    # Single-scene 3-second real audio preview endpoint
+                    with page.expect_response(lambda r: r.url.endswith("/preview-scene-audio") and r.status == 200):
+                        page.click("#btn-preview-scene-audio")
+
                     # Verify simplified 2-card settings & stacked radio groups in Tab 4
                     page.click("[data-tab='voices']")
                     self.assertGreaterEqual(page.locator("#ctrl-llm-mode [role='radiogroup'], #ctrl-llm-mode.radio-stack").count(), 1)
@@ -381,22 +409,30 @@ class TestWebWorkbench(unittest.TestCase):
                     clean_opt = page.locator("#ctrl-playback-variant [data-value='clean']")
                     self.assertTrue(clean_opt.is_disabled())
                     self.assertIn("跳过纯净版", clean_opt.get_attribute("title") or "")
+
+                    # Verify Range MP4 and SRT before deleting the project via UI menu
+                    client = app.test_client()
+                    range_res = client.get(
+                        "/api/projects/ui-live-demo/files/output/ui-live-demo.mp4",
+                        headers={"Range": "bytes=0-1023"},
+                    )
+                    self.assertEqual(range_res.status_code, 206)
+                    range_res.close()
+
+                    srt_res = client.get("/api/projects/ui-live-demo/files/output/ui-live-demo.srt?download=1")
+                    self.assertEqual(srt_res.status_code, 200)
+                    self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
+                    srt_res.close()
+
+                    # Delete the task via the left rail "…" dropdown menu and confirm modal
+                    page.locator("#project-list .menu-trigger-btn").first.click()
+                    page.locator("#project-list [role='menuitem']").first.click()
+                    page.locator("#confirm-dialog-ok").click()
+                    page.wait_for_selector("#build-empty:not([hidden])")
+                    self.assertFalse((root / "projects/ui-live-demo").exists())
+
                     self.assertEqual(errors, [])
                     browser.close()
-
-                # Verify HTTP Range video streaming and SRT download on produced outputs
-                client = app.test_client()
-                range_res = client.get(
-                    "/api/projects/ui-live-demo/files/output/ui-live-demo.mp4",
-                    headers={"Range": "bytes=0-1023"},
-                )
-                self.assertEqual(range_res.status_code, 206)
-                range_res.close()
-
-                srt_res = client.get("/api/projects/ui-live-demo/files/output/ui-live-demo.srt?download=1")
-                self.assertEqual(srt_res.status_code, 200)
-                self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
-                srt_res.close()
             finally:
                 server.shutdown()
                 server.server_close()

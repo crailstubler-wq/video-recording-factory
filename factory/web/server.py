@@ -33,7 +33,7 @@ SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{
 PPT_EXTS = {".pptx", ".pdf"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a"}
 UPLOAD_DOC_IMG_EXTS = DOC_EXTS | IMG_EXTS | {".pptx"}
-ALLOWED_FILE_PREFIXES = ("inputs/", "work/ppt_slides/", "work/ppt_assets/", "output/")
+ALLOWED_FILE_PREFIXES = ("inputs/", "work/ppt_slides/", "work/ppt_assets/", "work/preview_audio/", "output/")
 
 ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY"}
 ENV_MANAGED_KEYS = [
@@ -257,7 +257,7 @@ def create_app(
             "has_polish_backup": backup_path.is_file(),
             "outputs": outputs,
             "qa_report": qa_report,
-            "latest_job": jobs.latest_for_slug(slug),
+            "latest_job": jobs.latest_for_slug(slug, pdir),
         }
 
     @app.errorhandler(ValueError)
@@ -335,6 +335,14 @@ def create_app(
     def api_get_project(slug: str):
         pdir = _project_dir(slug, must_exist=True)
         return jsonify(_project_detail(pdir))
+
+    @app.delete("/api/projects/<slug>")
+    def api_delete_project(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        if jobs.is_slug_active(slug):
+            return jsonify({"error": f"任务 '{slug}' 正在录制中，请先取消录制后再删除。"}), 409
+        shutil.rmtree(pdir)
+        return jsonify({"deleted": slug})
 
     @app.post("/api/projects/<slug>/upload")
     def api_upload_inputs(slug: str):
@@ -471,6 +479,58 @@ def create_app(
         restore_polish_backup(pdir)
         return jsonify(_project_detail(pdir))
 
+    @app.post("/api/projects/<slug>/preview-scene-audio")
+    def api_preview_scene_audio(slug: str):
+        from factory.timeline import build_timeline_and_srt
+        from factory.tts import create_tts_provider
+
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        raw_scene = body.get("scene")
+        raw_meta = body.get("meta")
+        if not isinstance(raw_scene, dict) or not isinstance(raw_meta, dict):
+            raise ValueError("请提供待试听的 scene 与 meta 数据")
+
+        try:
+            mini_script = VideoScript.model_validate({"meta": raw_meta, "scenes": [raw_scene]})
+        except ValidationError as exc:
+            return jsonify({"error": f"当前分镜数据校验未通过: {exc}"}), 400
+
+        cfg = _cfg()
+        tts = create_tts_provider(
+            config=cfg,
+            cache_dir=pdir / "work" / "tts_cache",
+            profile=mini_script.meta.tts.profile,
+            explicit_provider=mini_script.meta.tts.provider,
+            explicit_voice=mini_script.meta.tts.voice,
+            explicit_resource_id=mini_script.meta.tts.resource_id,
+            speed=mini_script.meta.tts.speed,
+        )
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_proj = Path(tmp) / "preview_ep"
+                tmp_proj.mkdir()
+                manifest, _ = build_timeline_and_srt(mini_script, tmp_proj, tts)
+                sc_tl = manifest.scenes[0]
+                src_wav = tmp_proj / sc_tl.audio_path
+                dst_dir = pdir / "work" / "preview_audio"
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                dst_wav = dst_dir / f"{sc_tl.scene_id}.wav"
+                shutil.copy2(src_wav, dst_wav)
+        finally:
+            tts.close()
+
+        rel_audio = dst_wav.relative_to(pdir).as_posix()
+        return jsonify(
+            {
+                "scene_id": sc_tl.scene_id,
+                "audio_rel_path": rel_audio,
+                "duration_ms": sc_tl.duration_ms,
+                "timeline": sc_tl.model_dump(),
+                "voice_summary": manifest.voice_summary,
+            }
+        )
+
     @app.post("/api/projects/<slug>/build")
     def api_start_build(slug: str):
         pdir = _project_dir(slug, must_exist=True)
@@ -498,6 +558,11 @@ def create_app(
         job = jobs.get_job(job_id)
         if not job:
             return jsonify({"error": "未找到构建任务"}), 404
+        return jsonify(job)
+
+    @app.post("/api/jobs/<job_id>/cancel")
+    def api_cancel_job(job_id: str):
+        job = jobs.cancel(job_id)
         return jsonify(job)
 
     @app.get("/api/jobs/<job_id>/events")

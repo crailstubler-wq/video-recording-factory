@@ -1,6 +1,6 @@
 /**
  * Drives the real /stage/index.html iframe deterministically for instant WYSIWYG
- * preview and interactive PPT spotlight rectangle drawing.
+ * preview, interactive PPT spotlight drawing, and real-audio synced playback.
  */
 export class StagePreviewController {
   constructor({ outerEl, boxEl, iframeEl, overlayEl, draftBoxEl, dimBadgeEl, onSpotlightChange }) {
@@ -12,10 +12,15 @@ export class StagePreviewController {
     this.dimBadgeEl = dimBadgeEl;
     this.onSpotlightChange = onSpotlightChange;
 
-    this.ready = false;
+    this.ready = Boolean(
+      this.iframeEl.contentDocument?.readyState === "complete" &&
+      typeof this.iframeEl.contentWindow?.__setupStage === "function"
+    );
     this.spotlightMode = false;
     this.dragStart = null;
     this.lastRenderArgs = null;
+    this._audio = null;
+    this._rafId = null;
 
     this.iframeEl.addEventListener("load", () => {
       this.ready = true;
@@ -46,8 +51,8 @@ export class StagePreviewController {
   _fitViewport(aspectRatio) {
     const stageW = aspectRatio === "9:16" ? 1080 : 1920;
     const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-    const availW = Math.max(240, this.outerEl.clientWidth - 28);
-    const availH = Math.max(200, this.outerEl.clientHeight - 28);
+    const availW = Math.max(240, this.outerEl.clientWidth - 32);
+    const availH = Math.max(200, this.outerEl.clientHeight - 32);
     const scale = Math.min(availW / stageW, availH / stageH);
     const displayW = Math.max(160, Math.round(stageW * scale));
     const displayH = Math.max(90, Math.round(stageH * scale));
@@ -68,18 +73,7 @@ export class StagePreviewController {
     return `/api/projects/${encodeURIComponent(slug)}/files/${clean.split("/").map(encodeURIComponent).join("/")}`;
   }
 
-  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles }) {
-    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles };
-    const aspectRatio = meta?.aspect_ratio || "16:9";
-    this._fitViewport(aspectRatio);
-
-    if (!this.ready || !scene) return;
-    const win = this.iframeEl.contentWindow;
-    if (!win || typeof win.__setupStage !== "function") return;
-
-    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
-    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-
+  _preparePreviewScene(slug, scene) {
     const previewScene = structuredClone(scene);
     if (previewScene.slide_image) {
       previewScene.slide_image = this._resolveAssetUrl(slug, previewScene.slide_image);
@@ -87,8 +81,23 @@ export class StagePreviewController {
     if (previewScene.media_path) {
       previewScene.media_path = this._resolveAssetUrl(slug, previewScene.media_path);
     }
+    return previewScene;
+  }
 
-    // Build deterministic synthetic timeline matching stage.js contract
+  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles }) {
+    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles };
+    const aspectRatio = meta?.aspect_ratio || "16:9";
+    this._fitViewport(aspectRatio);
+
+    if (!scene) return;
+    const win = this.iframeEl.contentWindow;
+    if (!win || typeof win.__setupStage !== "function") return;
+    this.ready = true;
+
+    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
+    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
+    const previewScene = this._preparePreviewScene(slug, scene);
+
     const beats = previewScene.beats || [];
     const tlBeats = [];
     const tlSubs = [];
@@ -162,6 +171,86 @@ export class StagePreviewController {
     seekNow();
   }
 
+  /**
+   * Plays a real synthesized scene WAV while driving window.__seek(currentMs) in lockstep.
+   */
+  playSyncedAudio({ audioUrl, realTimeline, onProgress, onEnded }) {
+    this.stopAudio();
+    const args = this.lastRenderArgs;
+    const win = this.iframeEl.contentWindow;
+    if (!args || !win || typeof win.__loadScene !== "function") return;
+
+    const aspectRatio = args.meta?.aspect_ratio || "16:9";
+    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
+    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
+    const previewScene = this._preparePreviewScene(args.slug, args.scene);
+
+    win.__setupStage({
+      width: stageW,
+      height: stageH,
+      aspect_ratio: aspectRatio,
+      theme: args.meta?.theme || "tech-dark",
+      burn_subtitles: Boolean(args.burnSubtitles),
+      total_scenes: Math.max(1, args.totalScenes || 1),
+    });
+    win.__loadScene(previewScene, realTimeline, args.sceneIndex || 0);
+
+    const durationMs = Math.max(1, realTimeline.duration_ms || 1);
+    const audio = new Audio(audioUrl);
+    this._audio = audio;
+
+    const tick = () => {
+      if (this._audio !== audio) return;
+      const ms = Math.min(durationMs, audio.currentTime * 1000);
+      try {
+        win.__seek(ms);
+      } catch (_err) {
+        // Skip frame if subtitle temporarily overflows
+      }
+      onProgress?.(ms, durationMs);
+      if (!audio.paused && !audio.ended) {
+        this._rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    audio.addEventListener("play", () => {
+      this._rafId = requestAnimationFrame(tick);
+    });
+    audio.addEventListener("ended", () => {
+      onProgress?.(durationMs, durationMs);
+      this.stopAudio(false);
+      onEnded?.();
+    });
+    audio.addEventListener("error", () => {
+      this.stopAudio(false);
+      onEnded?.();
+    });
+
+    audio.play().catch(() => {
+      this.stopAudio(false);
+      onEnded?.();
+    });
+  }
+
+  stopAudio(restoreStatic = true) {
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    if (this._audio) {
+      this._audio.pause();
+      this._audio.src = "";
+      this._audio = null;
+    }
+    if (restoreStatic && this.lastRenderArgs) {
+      this.render(this.lastRenderArgs);
+    }
+  }
+
+  isPlaying() {
+    return Boolean(this._audio && !this._audio.paused);
+  }
+
   _bindSpotlightDraw() {
     const getLocalPoint = (e) => {
       const rect = this.overlayEl.getBoundingClientRect();
@@ -232,7 +321,6 @@ export class StagePreviewController {
     const imgX = box.left + (box.width - renderedW) / 2;
     const imgY = box.top + (box.height - renderedH) / 2;
 
-    // Convert overlay CSS px to unscaled stage coordinates
     const sx = leftPx / dims.scale;
     const sy = topPx / dims.scale;
     const sw = widthPx / dims.scale;
