@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import warnings
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
@@ -516,6 +518,80 @@ def _extract_pptx_slide_elements(
     return out
 
 
+_PML_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_DML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
+    """Create a temp PPTX copy that prevents LibreOffice from forcibly wrapping `wrap=\"none\"` text shapes."""
+    patched = out_dir / pptx_path.name
+    try:
+        with zipfile.ZipFile(pptx_path, "r") as zin, zipfile.ZipFile(patched, "w", zipfile.ZIP_DEFLATED) as zout:
+            slide_w = 12192000
+            if "ppt/presentation.xml" in zin.namelist():
+                pres = ET.fromstring(zin.read("ppt/presentation.xml"))
+                sld_sz = pres.find(f".//{{{_PML_NS}}}sldSz")
+                if sld_sz is not None and sld_sz.attrib.get("cx"):
+                    slide_w = max(1, int(sld_sz.attrib["cx"]))
+
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename.startswith("ppt/slides/slide") and item.filename.endswith(".xml"):
+                    root = ET.fromstring(data)
+                    changed = False
+                    for sp in root.iter(f"{{{_PML_NS}}}sp"):
+                        body_pr = sp.find(f".//{{{_DML_NS}}}bodyPr")
+                        if body_pr is None or body_pr.attrib.get("wrap") != "none":
+                            continue
+                        sp_pr = sp.find(f"{{{_PML_NS}}}spPr")
+                        if sp_pr is None:
+                            continue
+                        # Only widen transparent text boxes (no fill and no visible outline) so styled cards stay exact
+                        has_vis_fill = any(
+                            sp_pr.find(f"{{{_DML_NS}}}{tag}") is not None
+                            for tag in ("solidFill", "gradFill", "blipFill", "pattFill")
+                        )
+                        ln = sp_pr.find(f"{{{_DML_NS}}}ln")
+                        has_vis_ln = ln is not None and ln.find(f"{{{_DML_NS}}}noFill") is None and len(list(ln)) > 0
+                        if has_vis_fill or has_vis_ln:
+                            continue
+                        xfrm = sp_pr.find(f"{{{_DML_NS}}}xfrm")
+                        if xfrm is None:
+                            continue
+                        off = xfrm.find(f"{{{_DML_NS}}}off")
+                        ext = xfrm.find(f"{{{_DML_NS}}}ext")
+                        if off is None or ext is None:
+                            continue
+                        x = int(off.attrib.get("x", "0"))
+                        cx = int(ext.attrib.get("cx", "0"))
+                        if cx <= 0:
+                            continue
+                        ppr = sp.find(f".//{{{_DML_NS}}}pPr")
+                        algn = (ppr.attrib.get("algn") if ppr is not None else None) or "l"
+                        extra = max(int(cx * 0.35), 1_500_000)
+                        if algn == "r":
+                            right = x + cx
+                            new_x = max(0, x - extra)
+                            off.attrib["x"] = str(new_x)
+                            ext.attrib["cx"] = str(max(cx, right - new_x))
+                        elif algn == "ctr":
+                            center = x + cx // 2
+                            half = min(center, slide_w - center, (cx + extra) // 2)
+                            if half * 2 > cx:
+                                off.attrib["x"] = str(center - half)
+                                ext.attrib["cx"] = str(half * 2)
+                        else:
+                            new_cx = min(slide_w - x, cx + extra)
+                            ext.attrib["cx"] = str(max(cx, new_cx))
+                        changed = True
+                    if changed:
+                        data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                zout.writestr(item, data)
+        return patched
+    except Exception:
+        return pptx_path
+
+
 def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
     """Convert PPTX to PDF via headless LibreOffice with macOS fonts + CJK Fontconfig fallback."""
     lo_profile = out_dir / "lo_profile"
@@ -619,6 +695,7 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
         )
         run_env["FONTCONFIG_FILE"] = str(fc_conf)
 
+    source_pptx = _prepare_pptx_for_libreoffice(pptx_path, out_dir)
     subprocess.run(
         [
             soffice,
@@ -628,14 +705,14 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
             "pdf",
             "--outdir",
             str(out_dir),
-            str(pptx_path),
+            str(source_pptx),
         ],
         check=True,
         capture_output=True,
         timeout=90,
         env=run_env,
     )
-    converted = out_dir / f"{pptx_path.stem}.pdf"
+    converted = out_dir / f"{source_pptx.stem}.pdf"
     return converted if converted.is_file() else None
 
 
