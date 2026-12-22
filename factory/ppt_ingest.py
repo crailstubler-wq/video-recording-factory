@@ -678,6 +678,17 @@ def _extract_pptx_click_step_hidden_sets(slide_xml: bytes, max_steps: int = 8) -
     return states if len(states) > 1 else [set()]
 
 
+def _serialize_ooxml(root: ET.Element, default_ns: str = "") -> bytes:
+    """Serialize OOXML XML preserving standard Office namespace prefixes so LibreOffice/PowerPoint load cleanly."""
+    if default_ns:
+        ET.register_namespace("", default_ns)
+    ET.register_namespace("p", _PML_NS)
+    ET.register_namespace("a", _DML_NS)
+    ET.register_namespace("r", _REL_NS)
+    ET.register_namespace("p14", _P14_NS)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
 def _hide_spids_in_slide_xml(slide_xml: bytes, hidden_spids: set[str]) -> bytes:
     if not hidden_spids:
         return slide_xml
@@ -692,7 +703,7 @@ def _hide_spids_in_slide_xml(slide_xml: bytes, hidden_spids: set[str]) -> bytes:
         c_nv_pr = child.find(f".//{{{_PML_NS}}}cNvPr")
         if c_nv_pr is not None and c_nv_pr.attrib.get("id") in hidden_spids:
             sp_tree.remove(child)
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return _serialize_ooxml(root)
 
 
 def _strip_notes_rel(rels_xml: bytes) -> bytes:
@@ -700,7 +711,7 @@ def _strip_notes_rel(rels_xml: bytes) -> bytes:
     for rel in list(root):
         if "notesSlide" in (rel.attrib.get("Type") or ""):
             root.remove(rel)
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return _serialize_ooxml(root, default_ns=_PKG_REL_NS)
 
 
 def _unroll_pptx_animation_steps(
@@ -788,11 +799,9 @@ def _unroll_pptx_animation_steps(
         for new_el in new_sld_elems:
             sld_id_lst.append(new_el)
 
-        overridden_files["ppt/presentation.xml"] = ET.tostring(pres_xml, encoding="utf-8", xml_declaration=True)
-        overridden_files["ppt/_rels/presentation.xml.rels"] = ET.tostring(
-            pres_rels, encoding="utf-8", xml_declaration=True
-        )
-        overridden_files["[Content_Types].xml"] = ET.tostring(ct_xml, encoding="utf-8", xml_declaration=True)
+        overridden_files["ppt/presentation.xml"] = _serialize_ooxml(pres_xml)
+        overridden_files["ppt/_rels/presentation.xml.rels"] = _serialize_ooxml(pres_rels, default_ns=_PKG_REL_NS)
+        overridden_files["[Content_Types].xml"] = _serialize_ooxml(ct_xml, default_ns=_CT_NS)
 
         with zipfile.ZipFile(out_pptx, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
@@ -838,37 +847,112 @@ def _render_unrolled_pdf_pages_to_png(
     return canonical_pngs, step_groups
 
 
+def _has_any_pptx_animation(slide_xml: bytes) -> bool:
+    """Return True if slide XML contains any entrance/emphasis/exit/motion animation in <p:timing>."""
+    try:
+        root = ET.fromstring(slide_xml)
+    except ET.ParseError:
+        return False
+    timing = root.find(f"{{{_PML_NS}}}timing")
+    if timing is None:
+        return False
+    for ctn in timing.iter(f"{{{_PML_NS}}}cTn"):
+        if ctn.attrib.get("presetClass") in {"entr", "emph", "exit", "path"}:
+            return True
+    return False
+
+
+def _count_pptx_click_effects(slide_xml: bytes, max_steps: int = 12) -> int:
+    """Count top-level interactive click effect steps in <p:timing> mainSeq."""
+    try:
+        root = ET.fromstring(slide_xml)
+    except ET.ParseError:
+        return 0
+    timing = root.find(f"{{{_PML_NS}}}timing")
+    if timing is None:
+        return 0
+    main_seq_ctn = None
+    for ctn in timing.iter(f"{{{_PML_NS}}}cTn"):
+        if ctn.attrib.get("nodeType") == "mainSeq":
+            main_seq_ctn = ctn
+            break
+    if main_seq_ctn is None:
+        return 0
+    child_lst = main_seq_ctn.find(f"{{{_PML_NS}}}childTnLst")
+    if child_lst is None:
+        return 0
+    count = 0
+    for click_par in child_lst.findall(f"{{{_PML_NS}}}par"):
+        has_click = any(
+            ctn.attrib.get("nodeType") == "clickEffect"
+            for ctn in click_par.iter(f"{{{_PML_NS}}}cTn")
+        )
+        if has_click:
+            count += 1
+            if count >= max_steps:
+                break
+    return count
+
+
 def _distribute_lines_across_steps(
     spoken_lines: List[SpokenLine],
     step_rel_paths: List[str],
+    svg_effect_count: int = 0,
 ) -> List[Beat]:
-    """Map slide spoken lines across click-animation steps without creating empty beats."""
-    if len(step_rel_paths) <= 1:
-        return [Beat(id="b01", lines=spoken_lines)]
+    """Map slide spoken lines across click-animation steps / SVG SMIL effects without empty beats."""
+    n_steps = max(len(step_rel_paths), (svg_effect_count + 1) if svg_effect_count > 0 else 1)
+    if n_steps <= 1:
+        return [Beat(id="b01", svg_effect_index=0 if svg_effect_count == 0 else None, lines=spoken_lines)]
+
+    def _img_for(step_idx: int) -> str:
+        if len(step_rel_paths) > 1 and step_idx < len(step_rel_paths):
+            return step_rel_paths[step_idx]
+        return ""
+
     n_lines = len(spoken_lines)
-    n_steps = len(step_rel_paths)
     if n_lines >= n_steps:
         beats: List[Beat] = []
         base, rem = divmod(n_lines, n_steps)
         cursor = 0
-        for i, img in enumerate(step_rel_paths):
+        for i in range(n_steps):
             take = base + (1 if i < rem else 0)
-            beats.append(Beat(id=f"b{i + 1:02d}", slide_image=img, lines=spoken_lines[cursor : cursor + take]))
+            beats.append(
+                Beat(
+                    id=f"b{i + 1:02d}",
+                    slide_image=_img_for(i),
+                    svg_effect_index=min(i, svg_effect_count) if svg_effect_count > 0 else None,
+                    lines=spoken_lines[cursor : cursor + take],
+                )
+            )
             cursor += take
         return beats
 
     if n_lines == 1:
-        return [Beat(id="b01", slide_image=step_rel_paths[-1], lines=spoken_lines)]
+        return [
+            Beat(
+                id="b01",
+                slide_image=_img_for(n_steps - 1),
+                svg_effect_index=svg_effect_count if svg_effect_count > 0 else None,
+                lines=spoken_lines,
+            )
+        ]
     chosen_indices = [round(i * (n_steps - 1) / (n_lines - 1)) for i in range(n_lines)]
     return [
-        Beat(id=f"b{i + 1:02d}", slide_image=step_rel_paths[idx], lines=[spoken_lines[i]])
+        Beat(
+            id=f"b{i + 1:02d}",
+            slide_image=_img_for(idx),
+            svg_effect_index=min(idx, svg_effect_count) if svg_effect_count > 0 else None,
+            lines=[spoken_lines[i]],
+        )
         for i, idx in enumerate(chosen_indices)
     ]
 
 
 def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
     """Create a temp PPTX copy that prevents LibreOffice from forcibly wrapping top-level `wrap=\"none\"` text shapes."""
-    patched = out_dir / pptx_path.name
+    patched = out_dir / f"{pptx_path.stem}__lo_prepared.pptx"
+    if patched.resolve() == pptx_path.resolve():
+        patched = out_dir / f"{pptx_path.stem}__lo_prepared_2.pptx"
     try:
         with zipfile.ZipFile(pptx_path, "r") as zin, zipfile.ZipFile(patched, "w", zipfile.ZIP_DEFLATED) as zout:
             slide_w = 12192000
@@ -974,53 +1058,53 @@ def _check_pdf_cjk_font_health(pdf_path: Path, slide_texts: List[Tuple[str, List
     return suspect_pages
 
 
-def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
-    """Convert PPTX to PDF via headless LibreOffice with macOS fonts + CJK Fontconfig fallback."""
-    lo_profile = out_dir / "lo_profile"
+def _build_libreoffice_env(out_dir: Path, profile_name: str = "lo_profile") -> Tuple[Path, Dict[str, str]]:
+    """Build an isolated LibreOffice profile with macOS font symlinks + CJK Fontconfig fallback."""
+    shared_fonts_dir = out_dir / "shared_fonts"
+    shared_fonts_dir.mkdir(parents=True, exist_ok=True)
+    lo_profile = out_dir / profile_name
     fonts_dir = lo_profile / "user" / "fonts"
-    fonts_dir.mkdir(parents=True, exist_ok=True)
+    fonts_dir.parent.mkdir(parents=True, exist_ok=True)
     run_env = os.environ.copy()
 
     if sys.platform == "darwin":
-        font_roots: List[Path] = [
-            Path.home() / "Library" / "Fonts",
-            Path("/Library/Fonts"),
-            Path("/System/Library/Fonts"),
-            Path("/System/Library/Fonts/Supplemental"),
-        ]
-        # macOS 15+ stores PingFang SC, Kaiti, etc. under MobileAsset Font bundles
-        assets_root = Path("/System/Library/AssetsV2")
-        if assets_root.is_dir():
-            for asset_data in assets_root.glob("com_apple_MobileAsset_Font*/*/AssetData"):
-                if asset_data.is_dir():
-                    font_roots.append(asset_data)
-
-        seen_names: set[str] = set()
-        for src_dir in font_roots:
-            if not src_dir.is_dir():
-                continue
-            try:
-                for font_file in src_dir.iterdir():
-                    if (
-                        font_file.is_file()
-                        and font_file.suffix.lower() in (".ttf", ".otf", ".ttc")
-                        and font_file.name not in seen_names
-                    ):
-                        (fonts_dir / font_file.name).symlink_to(font_file)
-                        seen_names.add(font_file.name)
-            except OSError:
-                continue
-
-        # Provide a dedicated Fontconfig fallback so even uninstalled/rare Chinese fonts
-        # gracefully fall back to installed CJK sans-serif instead of Latin tofu boxes.
-        fc_cache_dir = Path(tempfile.gettempdir()) / "video_recording_factory_fc_cache"
-        fc_cache_dir.mkdir(parents=True, exist_ok=True)
         fc_conf = out_dir / "fonts.conf"
-        fc_conf.write_text(
-            f"""<?xml version="1.0"?>
+        if not fc_conf.is_file():
+            font_roots: List[Path] = [
+                Path.home() / "Library" / "Fonts",
+                Path("/Library/Fonts"),
+                Path("/System/Library/Fonts"),
+                Path("/System/Library/Fonts/Supplemental"),
+            ]
+            assets_root = Path("/System/Library/AssetsV2")
+            if assets_root.is_dir():
+                for asset_data in assets_root.glob("com_apple_MobileAsset_Font*/*/AssetData"):
+                    if asset_data.is_dir():
+                        font_roots.append(asset_data)
+
+            seen_names: set[str] = {p.name for p in shared_fonts_dir.iterdir()}
+            for src_dir in font_roots:
+                if not src_dir.is_dir():
+                    continue
+                try:
+                    for font_file in src_dir.iterdir():
+                        if (
+                            font_file.is_file()
+                            and font_file.suffix.lower() in (".ttf", ".otf", ".ttc")
+                            and font_file.name not in seen_names
+                        ):
+                            (shared_fonts_dir / font_file.name).symlink_to(font_file)
+                            seen_names.add(font_file.name)
+                except OSError:
+                    continue
+
+            fc_cache_dir = Path(tempfile.gettempdir()) / "video_recording_factory_fc_cache"
+            fc_cache_dir.mkdir(parents=True, exist_ok=True)
+            fc_conf.write_text(
+                f"""<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
-  <dir>{html.escape(str(fonts_dir))}</dir>
+  <dir>{html.escape(str(shared_fonts_dir))}</dir>
   <cachedir>{html.escape(str(fc_cache_dir))}</cachedir>
   <alias>
     <family>sans-serif</family>
@@ -1101,10 +1185,17 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
   </match>
 </fontconfig>
 """,
-            encoding="utf-8",
-        )
+                encoding="utf-8",
+            )
+        if not fonts_dir.exists():
+            fonts_dir.symlink_to(shared_fonts_dir)
         run_env["FONTCONFIG_FILE"] = str(fc_conf)
+    return lo_profile, run_env
 
+
+def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
+    """Convert PPTX to PDF via headless LibreOffice with macOS fonts + CJK Fontconfig fallback."""
+    lo_profile, run_env = _build_libreoffice_env(out_dir, profile_name=f"lo_pdf_{pptx_path.stem}")
     source_pptx = _prepare_pptx_for_libreoffice(pptx_path, out_dir)
     subprocess.run(
         [
@@ -1124,6 +1215,45 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
     )
     converted = out_dir / f"{source_pptx.stem}.pdf"
     return converted if converted.is_file() else None
+
+
+def _export_pptx_svg_smil(
+    soffice: str,
+    pptx_path: Path,
+    dst_svg: Path,
+    tmp_dir: Path,
+    expected_slides: int,
+) -> Optional[Path]:
+    """Export PPTX to LibreOffice interactive SVG+SMIL presentation preserving native animations & transitions."""
+    lo_profile, run_env = _build_libreoffice_env(tmp_dir, profile_name=f"lo_svg_{pptx_path.stem}")
+    source_pptx = _prepare_pptx_for_libreoffice(pptx_path, tmp_dir)
+    svg_out_dir = tmp_dir / "svg_out"
+    svg_out_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            soffice,
+            f"-env:UserInstallation={lo_profile.as_uri()}",
+            "--headless",
+            "--convert-to",
+            "svg:impress_svg_Export",
+            "--outdir",
+            str(svg_out_dir),
+            str(source_pptx),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=90,
+        env=run_env,
+    )
+    exported = svg_out_dir / f"{source_pptx.stem}.svg"
+    if not exported.is_file() or exported.stat().st_size < 4096:
+        return None
+    head_check = exported.read_text(encoding="utf-8", errors="replace")
+    if "function SlideShow(" not in head_check or head_check.count('class="Slide"') < expected_slides:
+        return None
+    dst_svg.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(exported, dst_svg)
+    return dst_svg
 
 
 def _convert_pptx_via_keynote(pptx_path: Path, out_pdf: Path) -> bool:
@@ -1174,8 +1304,10 @@ def ingest_ppt_preserve(
     slide_elements_list: List[List[dict]] = []
     slide_used_ocr: List[bool] = []
     slide_transitions: List[Tuple[str, Optional[int]]] = []
+    slide_click_counts: List[int] = []
     slide_step_pngs: Dict[int, List[Path]] = {}
     slide_pngs: List[Path] = []
+    svg_deck_rel = ""
     approximate_render = False
     render_method = "pdf"
 
@@ -1234,6 +1366,7 @@ def ingest_ppt_preserve(
                 slide_elements_list.append(elements)
                 slide_used_ocr.append(used_ocr)
                 slide_transitions.append(("auto", None))
+                slide_click_counts.append(0)
         finally:
             doc.close()
     elif ext == ".pptx":
@@ -1244,6 +1377,7 @@ def ingest_ppt_preserve(
         sw = float(prs.slide_width or 12192000)
         sh = float(prs.slide_height or 6858000)
         slide_step_hidden_sets: List[List[set[str]]] = []
+        has_any_xml_anim = False
         for slide in prs.slides:
             raw_title = ""
             if slide.shapes.title and slide.shapes.title.text.strip():
@@ -1279,8 +1413,13 @@ def ingest_ppt_preserve(
             slide_xml_bytes = slide.part.blob
             slide_transitions.append(_parse_pptx_transition(slide_xml_bytes))
             slide_step_hidden_sets.append(_extract_pptx_click_step_hidden_sets(slide_xml_bytes))
+            slide_click_counts.append(_count_pptx_click_effects(slide_xml_bytes))
+            if _has_any_pptx_animation(slide_xml_bytes):
+                has_any_xml_anim = True
 
         has_click_animations = any(len(states) > 1 for states in slide_step_hidden_sets)
+        has_native_transitions = any(t != "auto" for t, _ in slide_transitions)
+        has_any_svg_motion = has_any_xml_anim or has_click_animations or has_native_transitions
         companion_pdf = deck_path.with_suffix(".pdf")
         soffice = shutil.which("soffice") or shutil.which("libreoffice")
         if companion_pdf.exists():
@@ -1294,6 +1433,18 @@ def ingest_ppt_preserve(
             try:
                 with tempfile.TemporaryDirectory() as tmp_pdf_dir:
                     tmp_dir = Path(tmp_pdf_dir)
+                    # Try LibreOffice SVG+SMIL interactive export whenever native animations or transitions exist
+                    if has_any_svg_motion:
+                        try:
+                            dst_svg = slides_out_dir / "deck_animated.svg"
+                            exported_svg = _export_pptx_svg_smil(
+                                soffice, deck_path, dst_svg, tmp_dir, expected_slides
+                            )
+                            if exported_svg:
+                                svg_deck_rel = exported_svg.relative_to(project_dir).as_posix()
+                        except Exception:
+                            svg_deck_rel = ""
+
                     if has_click_animations:
                         unrolled_pptx, page_map = _unroll_pptx_animation_steps(
                             deck_path, slide_step_hidden_sets, tmp_dir
@@ -1303,7 +1454,7 @@ def ingest_ppt_preserve(
                             slide_pngs, slide_step_pngs = _render_unrolled_pdf_pages_to_png(
                                 converted, page_map, slides_out_dir
                             )
-                            render_method = "libreoffice_animated_steps"
+                            render_method = "libreoffice_svg_smil" if svg_deck_rel else "libreoffice_animated_steps"
                     if not slide_pngs:
                         converted = _convert_pptx_via_libreoffice(soffice, deck_path, tmp_dir)
                         if converted and _pdf_page_count(converted) == expected_slides:
@@ -1317,7 +1468,7 @@ def ingest_ppt_preserve(
                                     stacklevel=2,
                                 )
                             slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
-                            render_method = "libreoffice"
+                            render_method = "libreoffice_svg_smil" if svg_deck_rel else "libreoffice"
             except Exception:
                 slide_pngs = []
         if not slide_pngs:
@@ -1385,12 +1536,20 @@ def ingest_ppt_preserve(
 
         scene_id = f"s{idx:02d}"
         spoken_lines = [SpokenLine(text=s) for s in sentences]
-        scene_beats = _distribute_lines_across_steps(spoken_lines, step_rels)
+        click_cnt = slide_click_counts[idx - 1] if idx - 1 < len(slide_click_counts) else 0
+        scene_beats = _distribute_lines_across_steps(
+            spoken_lines,
+            step_rels,
+            svg_effect_count=click_cnt if svg_deck_rel else 0,
+        )
         scene = Scene(
             id=scene_id,
             template="slide_deck",
             title=display_title,
             slide_image=rel_png,
+            svg_deck=svg_deck_rel,
+            svg_slide_index=(idx - 1) if svg_deck_rel else None,
+            svg_effect_count=click_cnt if svg_deck_rel else 0,
             framing="full",
             transition=tr_style,
             transition_ms=tr_ms,
@@ -1402,6 +1561,8 @@ def ingest_ppt_preserve(
                 "scene_id": scene_id,
                 "slide_index": idx,
                 "slide_image": rel_png,
+                "svg_deck": svg_deck_rel,
+                "svg_effect_count": click_cnt if svg_deck_rel else 0,
                 "step_images": step_rels if len(step_rels) > 1 else [],
                 "transition": tr_style,
                 "transition_ms": tr_ms,

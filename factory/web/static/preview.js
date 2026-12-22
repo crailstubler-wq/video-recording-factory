@@ -85,6 +85,9 @@ export class StagePreviewController {
     if (previewScene.slide_video) {
       previewScene._live_video_url = this._resolveAssetUrl(slug, previewScene.slide_video, assetVersion);
     }
+    if (previewScene.svg_deck && previewScene.svg_slide_index !== null && previewScene.svg_slide_index !== undefined) {
+      previewScene._svg_deck_url = this._resolveAssetUrl(slug, previewScene.svg_deck, assetVersion);
+    }
     for (const b of previewScene.beats || []) {
       if (b.slide_image) {
         b.slide_image = this._resolveAssetUrl(slug, b.slide_image, assetVersion);
@@ -187,17 +190,30 @@ export class StagePreviewController {
       }
     };
 
-    const imgs = Array.from(win.document.images || []);
-    if (imgs.length > 0) {
-      Promise.all(imgs.map((img) => img.decode().catch(() => {}))).then(seekNow);
+    if (previewScene._svg_deck_url && win.__svgDeck) {
+      const targetEff = Number(beats[beatIndex]?.svg_effect_index ?? 0);
+      win.__svgDeck.ensureReady(8000).then((r) => {
+        if (!r?.ok) return;
+        win.__svgDeck.prepareSlide({
+          slideIndex: Number(previewScene.svg_slide_index),
+          useNativeTransition: false,
+        });
+        win.__svgDeck.jumpToEffects(targetEff);
+        seekNow();
+      });
+    } else {
+      const imgs = Array.from(win.document.images || []);
+      if (imgs.length > 0) {
+        Promise.all(imgs.map((img) => img.decode().catch(() => {}))).then(seekNow);
+      }
+      seekNow();
     }
-    seekNow();
   }
 
   /**
    * Plays a real synthesized scene WAV while driving window.__seek(currentMs) in lockstep.
    */
-  playSyncedAudio({ audioUrl, realTimeline, onProgress, onEnded }) {
+  async playSyncedAudio({ audioUrl, realTimeline, onProgress, onEnded }) {
     this.stopAudio();
     const args = this.lastRenderArgs;
     const win = this.iframeEl.contentWindow;
@@ -218,13 +234,54 @@ export class StagePreviewController {
     });
     win.__loadScene(previewScene, realTimeline, args.sceneIndex || 0);
 
+    let svgLive = false;
+    const beatEffSchedule = [];
+    if (previewScene._svg_deck_url && win.__svgDeck) {
+      const r = await win.__svgDeck.ensureReady(8000);
+      if (r?.ok) {
+        const prevSvgIdx =
+          args.prevScene && args.prevScene.svg_deck === args.scene.svg_deck && args.prevScene.svg_slide_index != null
+            ? Number(args.prevScene.svg_slide_index)
+            : null;
+        const prep = win.__svgDeck.prepareSlide({
+          slideIndex: Number(previewScene.svg_slide_index),
+          prevSlideIndex: prevSvgIdx,
+          useNativeTransition: prevSvgIdx !== null && previewScene._transition !== "none",
+        });
+        if (prep?.ok) {
+          svgLive = true;
+          if (prep.nativeTransitionActive) {
+            previewScene._use_css_transition = false;
+            win.__loadScene(previewScene, realTimeline, args.sceneIndex || 0);
+          }
+          const scBeats = previewScene.beats || [];
+          (realTimeline.beats || []).forEach((btl, bi) => {
+            const effIdx = scBeats[bi]?.svg_effect_index;
+            if (effIdx != null && Number(effIdx) > 0) {
+              beatEffSchedule.push([Number(btl.local_start_ms), Number(effIdx)]);
+            }
+          });
+        }
+      }
+    }
+
     const durationMs = Math.max(1, realTimeline.duration_ms || 1);
     const audio = new Audio(audioUrl);
     this._audio = audio;
+    let lastAudioMs = 0;
 
     const tick = () => {
       if (this._audio !== audio) return;
       const ms = Math.min(durationMs, audio.currentTime * 1000);
+      if (svgLive && win.__svgDeck) {
+        const deltaMs = Math.max(0, ms - lastAudioMs);
+        lastAudioMs = ms;
+        let targetEff = 0;
+        for (const [startMs, effIdx] of beatEffSchedule) {
+          if (ms >= startMs) targetEff = Math.max(targetEff, effIdx);
+        }
+        win.__svgDeck.stepTo({ deltaMs, targetEffects: targetEff });
+      }
       try {
         win.__seek(ms);
       } catch (_err) {
@@ -255,7 +312,7 @@ export class StagePreviewController {
     });
   }
 
-  playTransitionPreview() {
+  async playTransitionPreview() {
     const args = this.lastRenderArgs;
     const win = this.iframeEl.contentWindow;
     if (!args || !args.prevScene || !win || typeof win.__seek !== "function") return;
@@ -266,6 +323,35 @@ export class StagePreviewController {
     const sc = args.scene;
     const trStyle = sc.transition && sc.transition !== "auto" ? sc.transition : (args.meta?.transition || "fade");
     const trMs = trStyle === "none" ? 0 : Math.max(0, Number(sc.transition_ms ?? args.meta?.transition_ms ?? 420));
+
+    // If native SVG+SMIL transition exists, play it directly via virtual clock
+    if (sc.svg_deck && sc.svg_slide_index != null && args.prevScene.svg_deck === sc.svg_deck && win.__svgDeck) {
+      const r = await win.__svgDeck.ensureReady(6000);
+      if (r?.ok) {
+        const prep = win.__svgDeck.prepareSlide({
+          slideIndex: Number(sc.svg_slide_index),
+          prevSlideIndex: Number(args.prevScene.svg_slide_index),
+          useNativeTransition: trStyle !== "none",
+        });
+        if (prep?.ok && prep.nativeTransitionActive) {
+          let prevNow = performance.now();
+          const stepNative = (now) => {
+            const delta = Math.min(60, Math.max(0, now - prevNow));
+            prevNow = now;
+            const st = win.__svgDeck.stepTo({ deltaMs: delta, targetEffects: 0 });
+            if (st.trPlaying) {
+              this._trRafId = requestAnimationFrame(stepNative);
+            } else {
+              this._trRafId = null;
+              this.render(args);
+            }
+          };
+          this._trRafId = requestAnimationFrame(stepNative);
+          return;
+        }
+      }
+    }
+
     const totalAnim = Math.max(300, trMs + 160);
     const start = performance.now();
     const step = (now) => {

@@ -55,9 +55,11 @@
         const primaryUrl = beatStepUrls[0] || sc.slide_image || "";
         const prevLayerHTML = sc._prev_slide_image
           ? `<div id="deck-prev-layer" class="deck-layer deck-prev-layer"><img src="${esc(sc._prev_slide_image)}" alt="上一页" /></div>`
-          : "";
+          : `<div id="deck-prev-layer" class="deck-layer deck-prev-layer" style="display:none;"></div>`;
         let currMediaHTML = "";
-        if (sc._live_video_url) {
+        if (sc._svg_deck_url) {
+          currMediaHTML = `<iframe id="deck-svg-frame" class="deck-svg-frame" data-svg-src="${esc(sc._svg_deck_url)}" src="${esc(sc._svg_deck_url)}" title="PPT 交互动画舞台"></iframe>`;
+        } else if (sc._live_video_url) {
           currMediaHTML = `<video id="deck-live-video" src="${esc(sc._live_video_url)}" muted playsinline preload="auto" poster="${esc(primaryUrl)}"></video>`;
         } else if (sc._video_frame_mode) {
           currMediaHTML = `<img id="deck-video-frame" src="${esc(primaryUrl)}" alt="${esc(sc.title)}" />`;
@@ -348,10 +350,196 @@
     const isFullDeck = sceneData.template === "slide_deck" && sceneData.framing === "full";
     canvas.className = sceneData.template === "slide_deck" ? (isFullDeck ? "deck-full" : "deck-safe") : "";
     document.body.classList.toggle("safe-deck", sceneData.template === "slide_deck" && !isFullDeck);
+
+    // Keep persistent SVG+SMIL iframe mounted across consecutive slides in the same deck
+    const existingSvg = document.getElementById("deck-svg-frame");
+    if (
+      sceneData.template === "slide_deck" &&
+      sceneData._svg_deck_url &&
+      existingSvg &&
+      existingSvg.getAttribute("data-svg-src") === sceneData._svg_deck_url
+    ) {
+      const prevLayer = document.getElementById("deck-prev-layer");
+      if (prevLayer) {
+        if (sceneData._prev_slide_image) {
+          let prevImg = prevLayer.querySelector("img");
+          if (!prevImg) {
+            prevImg = document.createElement("img");
+            prevImg.alt = "上一页";
+            prevLayer.appendChild(prevImg);
+          }
+          prevImg.src = sceneData._prev_slide_image;
+        } else {
+          prevLayer.innerHTML = "";
+          prevLayer.style.display = "none";
+        }
+      }
+      const spotEl = document.getElementById("deck-spotlight");
+      if (spotEl) spotEl.style.display = "none";
+      window.__seek(0);
+      return;
+    }
+
     const html = buildSceneHTML(sceneData);
     canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
     autoFitSceneCanvas(canvas, sceneData);
     window.__seek(0);
+  };
+
+  window.__svgDeck = {
+    _getWin() {
+      const frame = document.getElementById("deck-svg-frame");
+      return frame ? frame.contentWindow : null;
+    },
+
+    async ensureReady(timeoutMs = 15000) {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const w = this._getWin();
+        try {
+          if (w && w.aSlideShow && w.theMetaDoc && w.theMetaDoc.nNumberOfSlides > 0) {
+            if (!w.__factoryClockPatched) {
+              w.__vNow = typeof w.__vNow === "number" ? w.__vNow : 1000.0;
+              const origSetTimeout = w.setTimeout.bind(w);
+              w.setTimeout = function (fn, delay) {
+                const s = typeof fn === "string" ? fn : String(fn);
+                if (s.includes("aSlideShow.update") || s.includes("switchSlide")) return 0;
+                return origSetTimeout(fn, delay);
+              };
+              w.getCurrentSystemTime = () => w.__vNow;
+              if (w.FrameSynchronization && w.FrameSynchronization.prototype) {
+                w.FrameSynchronization.prototype.synchronize = function () {};
+              }
+              w.aSlideShow.aTimer.reset();
+              const rootSvg = w.document && w.document.documentElement;
+              if (rootSvg) {
+                rootSvg.style.width = "100%";
+                rootSvg.style.height = "100%";
+                rootSvg.style.display = "block";
+              }
+              w.__factoryClockPatched = true;
+            }
+            return {
+              ok: true,
+              slides: w.theMetaDoc.nNumberOfSlides,
+              animated: Boolean(w.theMetaDoc.bIsAnimated),
+            };
+          }
+        } catch (_) {
+          // Wait until same-origin iframe finishes loading
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return { ok: false, slides: 0, animated: false };
+    },
+
+    prepareSlide({ slideIndex, prevSlideIndex = null, useNativeTransition = false }) {
+      const w = this._getWin();
+      if (!w || !w.aSlideShow || !w.theMetaDoc) {
+        return { ok: false, nativeTransitionActive: false, effectCount: 0 };
+      }
+      const ss = w.aSlideShow;
+      const total = w.theMetaDoc.nNumberOfSlides || 0;
+      if (slideIndex < 0 || slideIndex >= total) {
+        return { ok: false, nativeTransitionActive: false, effectCount: 0 };
+      }
+
+      if (useNativeTransition && prevSlideIndex !== null && prevSlideIndex !== undefined && prevSlideIndex >= 0 && prevSlideIndex < total && prevSlideIndex !== slideIndex) {
+        ss.displaySlide(prevSlideIndex, true);
+        ss.update();
+        let guard = 0;
+        while (ss.aNextEffectEventArray && ss.nCurrentEffect < ss.aNextEffectEventArray.size() && guard++ < 25) {
+          ss.nextEffect();
+          ss.update();
+          if (ss.isAnyEffectPlaying()) {
+            ss.skipAllPlayingEffects();
+            ss.update();
+          }
+        }
+        w.__vNow = (w.__vNow || 1000.0) + 60.0;
+        ss.displaySlide(slideIndex, false);
+        ss.update();
+      } else {
+        ss.displaySlide(slideIndex, true);
+        ss.update();
+      }
+
+      const trPlaying = Boolean(ss.isTransitionPlaying());
+      const active = Boolean(
+        trPlaying ||
+        ss.isAnyEffectPlaying() ||
+        (ss.aActivityQueue && !ss.aActivityQueue.isEmpty()) ||
+        (ss.aTimerEventQueue && !ss.aTimerEventQueue.isEmpty())
+      );
+      return {
+        ok: true,
+        nativeTransitionActive: trPlaying,
+        active,
+        effectCount: ss.aNextEffectEventArray ? ss.aNextEffectEventArray.size() : 0,
+      };
+    },
+
+    stepTo({ deltaMs = 0, targetEffects = 0 }) {
+      const w = this._getWin();
+      if (!w || !w.aSlideShow) {
+        return { active: false, curEffect: 0, trPlaying: false };
+      }
+      const ss = w.aSlideShow;
+      w.__vNow = (w.__vNow || 1000.0) + Math.max(0, Number(deltaMs) || 0);
+
+      // Fire due click effects once slide transition finishes
+      if (!ss.isTransitionPlaying() && ss.aNextEffectEventArray) {
+        const maxEff = Math.min(Number(targetEffects) || 0, ss.aNextEffectEventArray.size());
+        let guard = 0;
+        while (ss.nCurrentEffect < maxEff && guard++ < 12) {
+          if (ss.isAnyEffectPlaying()) {
+            ss.skipAllPlayingEffects();
+            ss.update();
+          }
+          ss.nextEffect();
+        }
+      }
+
+      ss.update();
+      const trPlaying = Boolean(ss.isTransitionPlaying());
+      const active = Boolean(
+        trPlaying ||
+        ss.isAnyEffectPlaying() ||
+        (ss.aActivityQueue && !ss.aActivityQueue.isEmpty()) ||
+        (ss.aTimerEventQueue && !ss.aTimerEventQueue.isEmpty())
+      );
+      return { active, curEffect: ss.nCurrentEffect || 0, trPlaying };
+    },
+
+    jumpToEffects(targetEffects = 0) {
+      const w = this._getWin();
+      if (!w || !w.aSlideShow) return;
+      const ss = w.aSlideShow;
+      if (ss.isTransitionPlaying()) {
+        ss.skipTransition();
+        ss.update();
+      }
+      // Fast-forward automatic entrance animations on slide start
+      for (let i = 0; i < 60; i++) {
+        const busy = ss.isAnyEffectPlaying() || (ss.aActivityQueue && !ss.aActivityQueue.isEmpty()) || (ss.aTimerEventQueue && !ss.aTimerEventQueue.isEmpty());
+        if (!busy) break;
+        w.__vNow = (w.__vNow || 1000.0) + 50.0;
+        ss.update();
+      }
+      const totalEff = ss.aNextEffectEventArray ? ss.aNextEffectEventArray.size() : 0;
+      const goal = Math.min(Math.max(0, Number(targetEffects) || 0), totalEff);
+      let guard = 0;
+      while (ss.nCurrentEffect < goal && guard++ < 25) {
+        ss.nextEffect();
+        ss.update();
+        if (ss.isAnyEffectPlaying()) {
+          ss.skipAllPlayingEffects();
+          ss.update();
+        }
+        w.__vNow = (w.__vNow || 1000.0) + 50.0;
+        ss.update();
+      }
+    },
   };
 
   window.__setVideoFrame = async function (frameSrc) {
@@ -381,7 +569,8 @@
       const prevLayer = document.getElementById("deck-prev-layer");
       const currLayer = document.getElementById("deck-curr-layer");
       const trStyle = sc._transition || "fade";
-      const trMs = prevLayer && trStyle !== "none" ? Math.max(0, Number(sc._transition_ms ?? 420)) : 0;
+      const allowCssTr = sc._prev_slide_image && sc._use_css_transition !== false;
+      const trMs = prevLayer && allowCssTr && trStyle !== "none" ? Math.max(0, Number(sc._transition_ms ?? 420)) : 0;
 
       if (currLayer) {
         if (prevLayer && trMs > 0 && localMs < trMs) {

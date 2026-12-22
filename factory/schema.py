@@ -95,6 +95,7 @@ class Beat(BaseModel):
     reveal_index: Optional[int] = None
     target: str = ""
     slide_image: str = ""
+    svg_effect_index: Optional[int] = None
     spotlight: Optional[SpotlightRect] = None
     highlight_lines: List[int] = Field(default_factory=list)
     lines: List[SpokenLine] = Field(min_length=1)
@@ -125,6 +126,9 @@ class Scene(BaseModel):
     # slide_deck fields
     slide_image: str = ""
     slide_video: str = ""
+    svg_deck: str = ""
+    svg_slide_index: Optional[int] = None
+    svg_effect_count: int = 0
     framing: Literal["safe", "full"] = "full"
     transition: SceneTransitionType = "auto"
     transition_ms: Optional[int] = Field(default=None, ge=0, le=1500)

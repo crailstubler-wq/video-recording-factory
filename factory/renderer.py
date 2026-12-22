@@ -91,7 +91,7 @@ def _to_asset_uri(val: str, project_dir: Path) -> str:
 
 def _resolve_scene_asset_uris(scene: Scene, project_dir: Path) -> dict:
     data = scene.model_dump()
-    for field in ("slide_image", "media_path", "slide_video"):
+    for field in ("slide_image", "media_path", "slide_video", "svg_deck"):
         val = data.get(field, "")
         if val:
             data[field] = _to_asset_uri(val, project_dir)
@@ -185,7 +185,7 @@ def _scene_cache_hash(
             "stage_digest": stage_digest,
             "asset_digest": asset_digest,
             "encoder": encoder,
-            "renderer_version": 5,
+            "renderer_version": 6,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -204,6 +204,7 @@ def _render_single_scene_slice(
     total_scenes: int = 1,
     encoder: str = "libx264",
     video_frames: Optional[List[Path]] = None,
+    prev_svg_slide_index: Optional[int] = None,
 ) -> Optional[dict]:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_suffix(".tmp.mp4")
@@ -240,10 +241,43 @@ def _render_single_scene_slice(
         "args => window.__loadScene(args.scene, args.tl, args.idx)",
         {"scene": scene_dict, "tl": scene_tl.model_dump(), "idx": scene_tl.scene_index},
     )
+
+    svg_active_mode = False
+    svg_was_active = False
+    svg_slide_idx = scene_dict.get("svg_slide_index")
+    if scene_dict.get("_svg_deck_url") and svg_slide_idx is not None:
+        ready = page.evaluate("() => window.__svgDeck.ensureReady(15000)")
+        if ready and ready.get("ok"):
+            use_native_tr = (
+                prev_svg_slide_index is not None
+                and scene_dict.get("_transition") != "none"
+            )
+            prep = page.evaluate(
+                "args => window.__svgDeck.prepareSlide(args)",
+                {
+                    "slideIndex": int(svg_slide_idx),
+                    "prevSlideIndex": prev_svg_slide_index,
+                    "useNativeTransition": use_native_tr,
+                },
+            )
+            if prep and prep.get("ok"):
+                svg_active_mode = True
+                svg_was_active = bool(prep.get("active"))
+                if prep.get("nativeTransitionActive"):
+                    # Let LibreOffice native SVG transition drive the slide change directly
+                    scene_dict["_use_css_transition"] = False
+                    page.evaluate("() => { if (window.__setCssTransition) window.__setCssTransition(false); }")
+                    page.evaluate(
+                        "args => { const s = args.scene; s._use_css_transition = false; window.__loadScene(s, args.tl, args.idx); }",
+                        {"scene": scene_dict, "tl": scene_tl.model_dump(), "idx": scene_tl.scene_index},
+                    )
     # `complete` is also true for broken images. Decode every image and
     # reject zero-sized resources before starting ffmpeg or taking frame 0.
     image_errors = page.evaluate("""async () => {
         const results = await Promise.all(Array.from(document.images, async img => {
+            if (!img.getAttribute('src') && img.parentElement && img.parentElement.style.display === 'none') {
+                return null;
+            }
             const src = img.currentSrc || img.src || img.getAttribute('src') || '(空图片地址)';
             try {
                 await img.decode();
@@ -266,14 +300,41 @@ def _render_single_scene_slice(
     last_jpeg: bytes = b""
     mid_frame = max(0, min(scene_tl.frame_count - 1, int(scene_tl.frame_count * 0.55)))
     layout_audit: Optional[dict] = None
-    tr_ms = int(scene_dict.get("_transition_ms") or 0) if scene_dict.get("_prev_slide_image") else 0
+    tr_ms = (
+        int(scene_dict.get("_transition_ms") or 0)
+        if scene_dict.get("_prev_slide_image") and scene_dict.get("_use_css_transition", True)
+        else 0
+    )
     vframes = video_frames or []
     vframe_count = len(vframes)
+    beat_effect_schedule: List[tuple[int, int]] = []
+    if svg_active_mode:
+        raw_beats = scene_dict.get("beats") or []
+        for bi, b_tl in enumerate(scene_tl.beats):
+            eff_idx = raw_beats[bi].get("svg_effect_index") if bi < len(raw_beats) else None
+            if eff_idx is not None and int(eff_idx) > 0:
+                beat_effect_schedule.append((int(b_tl.local_start_ms), int(eff_idx)))
+    last_target_eff = 0
+    svg_just_settled = False
 
     try:
         for f_idx in range(scene_tl.frame_count):
+            t_ms = (f_idx * 1000.0) / fps
+            target_eff = 0
+            if beat_effect_schedule:
+                for start_ms, eff_idx in beat_effect_schedule:
+                    if t_ms >= start_ms:
+                        target_eff = max(target_eff, eff_idx)
+
+            svg_needs_tick = svg_active_mode and (
+                f_idx == 0
+                or svg_was_active
+                or svg_just_settled
+                or target_eff > last_target_eff
+            )
             active = (
                 f_idx == 0
+                or svg_needs_tick
                 or is_frame_active(
                     f_idx,
                     fps,
@@ -285,10 +346,21 @@ def _render_single_scene_slice(
                 or not last_jpeg
             )
             if active:
+                if svg_active_mode:
+                    svg_res = page.evaluate(
+                        "args => window.__svgDeck.stepTo(args)",
+                        {
+                            "deltaMs": 0.0 if f_idx == 0 else (1000.0 / fps),
+                            "targetEffects": target_eff,
+                        },
+                    )
+                    now_active = bool(svg_res.get("active")) if isinstance(svg_res, dict) else False
+                    svg_just_settled = svg_was_active and not now_active
+                    svg_was_active = now_active
+                    last_target_eff = max(last_target_eff, target_eff)
                 if vframe_count > 0:
                     vf_idx = min(f_idx, vframe_count - 1)
                     page.evaluate("src => window.__setVideoFrame(src)", vframes[vf_idx].as_uri())
-                t_ms = (f_idx * 1000.0) / fps
                 page.evaluate("ms => window.__seek(ms)", t_ms)
                 last_jpeg = page.screenshot(type="jpeg", quality=94)
             if f_idx == mid_frame:
@@ -327,7 +399,7 @@ def _files_digest(paths: List[Path], root: Path) -> str:
 def _asset_digest(scene_dict: dict) -> str | None:
     h = hashlib.sha256()
     asset_entries: List[tuple[str, str]] = []
-    for field in ("slide_image", "media_path", "slide_video", "_prev_slide_image"):
+    for field in ("slide_image", "media_path", "slide_video", "svg_deck", "_prev_slide_image"):
         value = scene_dict.get(field, "")
         if value:
             asset_entries.append((field, value))
@@ -414,13 +486,30 @@ def render_all_scenes(
     if include_clean:
         variants.append(("clean", False, clean_paths))
 
-    launch_kwargs = {"headless": True}
+    launch_kwargs: dict = {
+        "headless": True,
+        "args": ["--allow-file-access-from-files"],
+    }
     if CHROME_MAC_PATH.exists():
         launch_kwargs["executable_path"] = str(CHROME_MAC_PATH)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(**launch_kwargs)
         page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+        # Pre-intercept LibreOffice SVG SlideShow timers inside child iframes before onload fires
+        if hasattr(page, "add_init_script"):
+            page.add_init_script("""
+              (() => {
+                if (window === window.top) return;
+                window.__vNow = 1000.0;
+                const origSetTimeout = window.setTimeout.bind(window);
+                window.setTimeout = function(fn, delay) {
+                  const s = typeof fn === "string" ? fn : String(fn);
+                  if (s.includes("aSlideShow.update") || s.includes("switchSlide")) return 0;
+                  return origSetTimeout(fn, delay);
+                };
+              })();
+            """)
         page.goto(stage_index.as_uri(), wait_until="load")
         # Keep progress constant within a scene, including with older stages whose
         # __seek updates it continuously. Other stage animations remain intact.
@@ -450,9 +539,24 @@ def render_all_scenes(
                 },
             )
             prev_slide_visual_uri: str = ""
+            prev_svg_deck_uri: str = ""
+            prev_svg_slide_idx: Optional[int] = None
             for scene, scene_tl in zip(script.scenes, manifest.scenes):
                 scene_dict = _resolve_scene_asset_uris(scene, project_dir)
                 video_frames: List[Path] = []
+                use_svg_deck = (
+                    scene.template == "slide_deck"
+                    and bool(scene.svg_deck.strip())
+                    and scene.svg_slide_index is not None
+                    and not scene.slide_video.strip()
+                )
+                if use_svg_deck:
+                    svg_file = (project_dir / scene.svg_deck).resolve()
+                    if svg_file.is_file():
+                        scene_dict["_svg_deck_url"] = svg_file.as_uri()
+                    else:
+                        use_svg_deck = False
+
                 if scene.template == "slide_deck" and scene.slide_video.strip():
                     vid_path = (project_dir / scene.slide_video).resolve()
                     video_frames = _extract_slide_video_frames(vid_path, project_dir, fps, scene_tl.frame_count)
@@ -470,6 +574,12 @@ def render_all_scenes(
                         scene_dict["_transition"] = "none"
                         scene_dict["_transition_ms"] = 0
 
+                same_svg_prev = (
+                    prev_svg_slide_idx
+                    if use_svg_deck and prev_svg_deck_uri == scene_dict.get("_svg_deck_url")
+                    else None
+                )
+
                 asset_digest = _asset_digest(scene_dict)
                 digest = _scene_cache_hash(scene_dict, scene_tl, meta_dict, burn_flag, total_scenes, stage_digest, asset_digest or "remote", encoder)
                 slice_mp4 = slices_dir / f"{scene.id}_{tag}_{digest}.mp4"
@@ -486,6 +596,7 @@ def render_all_scenes(
                             total_scenes=total_scenes,
                             encoder=encoder,
                             video_frames=video_frames,
+                            prev_svg_slide_index=same_svg_prev,
                         )
                         if burn_flag and isinstance(audit, dict):
                             layout_audits[scene.id] = audit
@@ -503,8 +614,16 @@ def render_all_scenes(
                     else:
                         beat_imgs = [b.get("slide_image") for b in (scene_dict.get("beats") or []) if b.get("slide_image")]
                         prev_slide_visual_uri = beat_imgs[-1] if beat_imgs else scene_dict.get("slide_image", "")
+                    if use_svg_deck:
+                        prev_svg_deck_uri = scene_dict.get("_svg_deck_url", "")
+                        prev_svg_slide_idx = int(scene.svg_slide_index)
+                    else:
+                        prev_svg_deck_uri = ""
+                        prev_svg_slide_idx = None
                 else:
                     prev_slide_visual_uri = ""
+                    prev_svg_deck_uri = ""
+                    prev_svg_slide_idx = None
 
         browser.close()
 

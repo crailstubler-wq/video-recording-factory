@@ -795,14 +795,19 @@ function renderSceneForm() {
     ]
       .map(([v, l]) => `<option value="${v}" ${(sc.transition || "auto") === v ? "selected" : ""}>${l}</option>`)
       .join("");
-    const stepCount = (sc.beats || []).filter((b) => b.slide_image).length;
+    const stepCount = (sc.beats || []).filter((b) => b.slide_image || (b.svg_effect_index !== null && b.svg_effect_index !== undefined)).length;
+    const svgEngineBadge = sc.svg_deck
+      ? `<span class="badge badge-ok" style="margin-left:6px;">原生 PPT 动画引擎已启用（SVG+SMIL${sc.svg_effect_count ? ` · ${sc.svg_effect_count} 步动效` : ""}）</span>`
+      : stepCount > 1
+      ? `<span class="badge badge-accent" style="margin-left:6px;">已自动展开 ${stepCount} 步点击动画</span>`
+      : "";
 
     headerExtraHtml = `
       ${approxNotice}
       <div class="callout callout-info" style="margin-bottom:0;">
         <div>
           <strong>原版 PPT 画布已锁定</strong> ${sourceBadge}
-          ${stepCount > 1 ? `<span class="badge badge-accent" style="margin-left:6px;">已自动展开 ${stepCount} 步点击动画</span>` : ""}
+          ${svgEngineBadge}
           <div class="muted" style="margin-top:2px;">${esc(summaryText)}</div>
         </div>
         <div class="btn-group">
@@ -941,8 +946,9 @@ function renderSceneForm() {
       const spotText = b.spotlight
         ? `聚光框 x=${b.spotlight.x}% y=${b.spotlight.y}% w=${b.spotlight.w}% h=${b.spotlight.h}%`
         : "未设置聚光框";
-      const stepTag = b.slide_image
-        ? `<span class="badge badge-accent" style="margin-left:6px;">动画步骤 ${bi + 1}/${sc.beats.length}</span>`
+      const hasStepTag = Boolean(b.slide_image) || (sc.svg_deck && sc.beats.length > 1 && b.svg_effect_index !== null && b.svg_effect_index !== undefined);
+      const stepTag = hasStepTag
+        ? `<span class="badge badge-accent" style="margin-left:6px;">${sc.svg_deck ? "原生动画" : "动画步骤"} ${bi + 1}/${sc.beats.length}</span>`
         : "";
       return `
         <div class="sub-card">

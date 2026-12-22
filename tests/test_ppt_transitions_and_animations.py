@@ -81,8 +81,13 @@ def _create_animated_pptx(dst: Path) -> Path:
                                   <p:cBhvr>
                                     <p:cTn id="5" dur="1" fill="hold"/>
                                     <p:tgtEl><p:spTgt spid="{spid_a}"/></p:tgtEl>
+                                    <p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst>
                                   </p:cBhvr>
+                                  <p:to><p:strVal val="visible"/></p:to>
                                 </p:set>
+                                <p:animEffect transition="in" filter="fade">
+                                  <p:cBhvr><p:cTn id="51" dur="400" fill="hold"/><p:tgtEl><p:spTgt spid="{spid_a}"/></p:tgtEl></p:cBhvr>
+                                </p:animEffect>
                               </p:childTnLst>
                             </p:cTn>
                           </p:par>
@@ -99,8 +104,13 @@ def _create_animated_pptx(dst: Path) -> Path:
                                   <p:cBhvr>
                                     <p:cTn id="8" dur="1" fill="hold"/>
                                     <p:tgtEl><p:spTgt spid="{spid_b}"/></p:tgtEl>
+                                    <p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst>
                                   </p:cBhvr>
+                                  <p:to><p:strVal val="visible"/></p:to>
                                 </p:set>
+                                <p:animEffect transition="in" filter="fade">
+                                  <p:cBhvr><p:cTn id="81" dur="400" fill="hold"/><p:tgtEl><p:spTgt spid="{spid_b}"/></p:tgtEl></p:cBhvr>
+                                </p:animEffect>
                               </p:childTnLst>
                             </p:cTn>
                           </p:par>
@@ -294,6 +304,94 @@ class TestPptTransitionsAndAnimations(unittest.TestCase):
 
             # Verify slide 3 video rendered valid MP4
             self.assertGreater(slices["burned"][2].stat().st_size, 5000)
+
+    def test_svg_smil_native_animation_ingest_and_real_mp4_render(self):
+        import shutil
+
+        if not (shutil.which("soffice") or shutil.which("libreoffice")):
+            self.skipTest("LibreOffice not installed")
+
+        stage_dir = Path(__file__).resolve().parent.parent / "stage"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deck = _create_animated_pptx(root / "native_anim.pptx")
+            proj = root / "proj_svg"
+
+            script = ingest_ppt_preserve(deck, proj, tts_profile="draft")
+            self.assertEqual(len(script.scenes), 2)
+            self.assertEqual(script.scenes[0].svg_deck, "work/ppt_slides/deck_animated.svg")
+            self.assertEqual(script.scenes[1].svg_deck, "work/ppt_slides/deck_animated.svg")
+            self.assertEqual(script.scenes[1].svg_slide_index, 1)
+            self.assertEqual(script.scenes[1].svg_effect_count, 2)
+            self.assertEqual([b.svg_effect_index for b in script.scenes[1].beats], [0, 1, 2])
+            self.assertTrue((proj / "work" / "ppt_slides" / "deck_animated.svg").is_file())
+
+            from factory.config import ResolvedVoice
+
+            voice = ResolvedVoice(profile="draft", provider="stub", voice="stub", resource_id="")
+            tts = _SilentStubTTS(proj / "work" / "tts_cache", voice)
+            manifest, _ = build_timeline_and_srt(script, proj, tts)
+            slices = render_all_scenes(script, manifest, proj, stage_dir, include_clean=False)
+            self.assertEqual(len(slices["burned"]), 2)
+
+            def _extract_frame(mp4: Path, frame_idx: int) -> Image.Image:
+                out = subprocess.check_output(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(mp4),
+                        "-vf",
+                        f"select=eq(n\\,{frame_idx})",
+                        "-vframes",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "png",
+                        "-",
+                    ]
+                )
+                return Image.open(io.BytesIO(out)).convert("RGB")
+
+            s2_tl = manifest.scenes[1]
+            s2_mp4 = slices["burned"][1]
+            # Check beat 0 (before click 1), beat 1 (blue box), beat 2 (blue + green box)
+            f_b0 = min(s2_tl.frame_count - 1, int((s2_tl.beats[0].local_end_ms - 100) * 30 / 1000))
+            f_b1 = min(s2_tl.frame_count - 1, int((s2_tl.beats[1].local_end_ms - 100) * 30 / 1000))
+            f_b2 = min(s2_tl.frame_count - 1, int((s2_tl.beats[2].local_end_ms - 100) * 30 / 1000))
+
+            im0 = _extract_frame(s2_mp4, f_b0)
+            im1 = _extract_frame(s2_mp4, f_b1)
+            im2 = _extract_frame(s2_mp4, f_b2)
+
+            # Blue box is around left-center (x ~ 22%, y ~ 50%), green box is around right-center (x ~ 60%, y ~ 50%)
+            px_left_0 = im0.getpixel((int(im0.width * 0.22), int(im0.height * 0.50)))
+            px_right_0 = im0.getpixel((int(im0.width * 0.60), int(im0.height * 0.50)))
+            px_left_1 = im1.getpixel((int(im1.width * 0.22), int(im1.height * 0.50)))
+            px_right_1 = im1.getpixel((int(im1.width * 0.60), int(im1.height * 0.50)))
+            px_left_2 = im2.getpixel((int(im2.width * 0.22), int(im2.height * 0.50)))
+            px_right_2 = im2.getpixel((int(im2.width * 0.60), int(im2.height * 0.50)))
+
+            # Step 0: both white background
+            self.assertGreater(px_left_0[0], 220, f"Step 0 left should be white, got {px_left_0}")
+            self.assertGreater(px_right_0[0], 220, f"Step 0 right should be white, got {px_right_0}")
+            # Step 1: left is blue (#2563EB -> B >> R), right still white
+            self.assertGreater(px_left_1[2] - px_left_1[0], 100, f"Step 1 left should be blue, got {px_left_1}")
+            self.assertGreater(px_right_1[0], 220, f"Step 1 right should still be white, got {px_right_1}")
+            # Step 2: left is blue, right is green (#10B981 -> G >> R)
+            self.assertGreater(px_left_2[2] - px_left_2[0], 100, f"Step 2 left should stay blue, got {px_left_2}")
+            self.assertGreater(px_right_2[1] - px_right_2[0], 80, f"Step 2 right should be green, got {px_right_2}")
+
+            # Zero black flash at transition seam between slide 1 and slide 2
+            s1_last = _extract_frame(slices["burned"][0], manifest.scenes[0].frame_count - 1).convert("L")
+            s2_first = _extract_frame(s2_mp4, 0).convert("L")
+            s2_mid = _extract_frame(s2_mp4, 6).convert("L")
+            for label, im in [("s1_last", s1_last), ("s2_first", s2_first), ("s2_mid", s2_mid)]:
+                crop = im.crop((0, 0, im.width, int(im.height * 0.75)))
+                luma = sum(crop.getdata()) / (crop.width * crop.height)
+                self.assertGreater(luma, 190.0, f"{label} dipped black! luma={luma}")
 
     def test_upload_slide_video_endpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
