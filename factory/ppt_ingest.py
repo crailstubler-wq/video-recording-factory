@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Iterable, List, Tuple
 
@@ -420,6 +421,7 @@ def ingest_ppt_preserve(
 
     slide_texts: List[Tuple[str, List[str], str]] = []
     slide_pngs: List[Path] = []
+    approximate_render = False
 
     if ext == ".pdf":
         slide_pngs = _render_pdf_pages_to_png(deck_path, slides_out_dir)
@@ -487,6 +489,13 @@ def ingest_ppt_preserve(
             except Exception:
                 slide_pngs = []
         if not slide_pngs:
+            approximate_render = True
+            warnings.warn(
+                "未能通过同名 PDF 或 LibreOffice 渲染 PPTX，正在使用简化重绘；"
+                "复杂图表、字体和版式可能与原稿不同。建议从 PowerPoint/WPS 导出同名 PDF 后重新导入。",
+                UserWarning,
+                stacklevel=2,
+            )
             slide_pngs = _render_pptx_via_chrome(prs, slides_out_dir)
     else:
         raise ValueError(f"不支持的课件格式: {deck_path.suffix}（请提供 .pptx 或 .pdf）")
@@ -502,6 +511,8 @@ def ingest_ppt_preserve(
         "- 画面模式：**模式 A（原版 PPT 画面直录 `slide_deck` + 底部 12% 独立防遮挡字幕带）**",
         "",
     ]
+    if approximate_render:
+        context_md_lines.insert(4, "- 注意：本次采用简化重绘，画面可能与原 PPT 不同；建议提供同名 PDF。")
 
     for idx, (png_path, (raw_title, body_items, notes)) in enumerate(zip(slide_pngs, slide_texts), start=1):
         display_title = raw_title or f"第 {idx} 页"

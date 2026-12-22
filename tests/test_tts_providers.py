@@ -1,5 +1,6 @@
 import base64
 import json
+import io
 import os
 import struct
 import subprocess
@@ -128,7 +129,7 @@ class TestTTSProviders(unittest.TestCase):
                 self.assertGreater(wf.getnframes(), 18000)
 
             # Verify 3 consecutive failures raise RuntimeError and leave no .tmp.wav behind
-            with patch("factory.tts.edge.time.sleep"), patch(
+            with patch("factory.tts.edge.sys.platform", "linux"), patch("factory.tts.edge.time.sleep"), patch(
                 "factory.tts.edge.subprocess.run",
                 side_effect=subprocess.CalledProcessError(1, ["edge-tts"], stderr=b"offline"),
             ):
@@ -136,6 +137,74 @@ class TestTTSProviders(unittest.TestCase):
                     provider.synthesize("必定失败的测试句子")
             leftover_tmps = list(cache_dir.glob("*.tmp.wav"))
             self.assertEqual(leftover_tmps, [])
+
+    def test_edge_failure_reports_safe_diagnostic_and_uses_separate_macos_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = EdgeTTSProvider(Path(tmp), ResolvedVoice("free", "edge", "zh-CN-YunxiNeural"))
+            stderr = (b"aiohttp.client_exceptions.WSServerHandshakeError: 403, "
+                      b"message='Invalid response status', url='https://example.test/?token=secret-value'\n")
+            error = subprocess.CalledProcessError(1, ["edge-tts"], stderr=stderr)
+            fallback_path = Path(tmp) / "fallback.wav"
+            with patch("factory.tts.edge.sys.platform", "darwin"), patch("factory.tts.edge.time.sleep"), \
+                 patch("factory.tts.edge.subprocess.run", side_effect=error), \
+                 patch("factory.tts.edge.MacOSSayProvider.synthesize", return_value=fallback_path) as fallback, \
+                 patch("sys.stderr") as output:
+                self.assertEqual(provider.synthesize("测试"), fallback_path)
+                fallback.assert_called_once_with("测试")
+                notice = "".join(call.args[0] for call in output.write.call_args_list)
+                self.assertIn("HTTP 403", notice)
+                self.assertIn("WSServerHandshakeError", notice)
+                self.assertIn("Tingting", notice)
+                self.assertNotIn("secret-value", notice)
+                self.assertFalse(provider.cache_path_for("测试").exists())
+
+            with patch("factory.tts.edge.sys.platform", "linux"), patch("factory.tts.edge.time.sleep"), \
+                 patch("factory.tts.edge.subprocess.run", side_effect=error):
+                provider = EdgeTTSProvider(Path(tmp), ResolvedVoice("free", "edge", "zh-CN-YunxiNeural"))
+                with self.assertRaises(RuntimeError) as caught:
+                    provider.synthesize("测试")
+                self.assertIn("HTTP 403", str(caught.exception))
+                self.assertNotIn("secret-value", str(caught.exception))
+
+    def test_edge_failed_instance_uses_local_voice_and_cache_for_later_segments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            voice = ResolvedVoice("free", "edge", "zh-CN-YunxiNeural")
+            provider = EdgeTTSProvider(Path(tmp), voice)
+            error = subprocess.CalledProcessError(1, ["edge-tts"], stderr=b"WSServerHandshakeError: 403, message='failed'")
+
+            def make_local_wav(_provider, _text, dst):
+                with wave.open(str(dst), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(24000)
+                    wav.writeframes(_make_sine_pcm())
+
+            with patch("factory.tts.edge.sys.platform", "darwin"), patch("factory.tts.edge.time.sleep"), \
+                 patch("factory.tts.edge.subprocess.run", side_effect=error) as run, \
+                 patch.object(MacOSSayProvider, "_synthesize_to_wav", autospec=True, side_effect=make_local_wav) as local, \
+                 patch("sys.stderr") as output:
+                first = provider.synthesize("第一句")
+                second = provider.synthesize("第二句")
+                self.assertEqual(provider.synthesize("第二句"), second)
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual(local.call_count, 2)
+                self.assertNotEqual(first, provider.cache_path_for("第一句"))
+                self.assertNotEqual(second, provider.cache_path_for("第二句"))
+                self.assertIn("不再重试 Edge", "".join(call.args[0] for call in output.write.call_args_list))
+                EdgeTTSProvider(Path(tmp), voice).synthesize("第三句")
+                self.assertEqual(run.call_count, 6)
+
+    def test_edge_fallback_failure_does_not_leak_subprocess_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = EdgeTTSProvider(Path(tmp), ResolvedVoice("free", "edge", "voice"))
+            with patch("factory.tts.edge.sys.platform", "darwin"), patch("factory.tts.edge.time.sleep"), \
+                 patch("factory.tts.edge.subprocess.run", side_effect=FileNotFoundError()), \
+                 patch("factory.tts.edge.MacOSSayProvider.synthesize", side_effect=RuntimeError("secret-value")), \
+                 patch("sys.stderr"):
+                with self.assertRaises(RuntimeError) as caught:
+                    provider.synthesize("测试")
+                self.assertIn("降级也失败", str(caught.exception))
+                self.assertNotIn("secret-value", str(caught.exception))
 
     def test_volcengine_v3_chunked_ndjson_decoding_to_24khz_wav(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -346,7 +415,13 @@ class TestTTSProviders(unittest.TestCase):
                 ],
             }
 
-            demo_wav_bytes = b"RIFFdemo-preview-bytes"
+            demo_buf = io.BytesIO()
+            with wave.open(demo_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(_make_sine_pcm(2400))
+            demo_wav_bytes = demo_buf.getvalue()
             fake_get_resp = MagicMock()
             fake_get_resp.status_code = 200
             fake_get_resp.content = demo_wav_bytes
@@ -374,7 +449,10 @@ class TestTTSProviders(unittest.TestCase):
             self.assertTrue(entry["confirmed_for_production"])
             demo_path = Path(entry["demo_audio_path"])
             self.assertTrue(demo_path.exists())
-            self.assertEqual(demo_path.read_bytes(), demo_wav_bytes)
+            with wave.open(str(demo_path), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getframerate(), 24000)
+                self.assertGreater(wf.getnframes(), 0)
 
             # Prepaid voice is immediately usable without confirm()
             with create_tts_provider(cfg, root / "cache", profile="vip-voice") as provider:

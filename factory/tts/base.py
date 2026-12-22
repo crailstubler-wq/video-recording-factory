@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import fcntl
+import json
 import math
 import os
 import struct
@@ -13,6 +15,26 @@ from pathlib import Path
 from factory.config import ResolvedVoice
 
 SAMPLE_RATE = 24000
+
+
+def is_valid_wav(path: Path) -> bool:
+    """Check format and ensure the declared audio frames are actually present."""
+    try:
+        with wave.open(str(path), "rb") as wf:
+            if (wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
+                return False
+            frames = wf.getnframes()
+            if frames <= 0:
+                return False
+            remaining = frames
+            while remaining:
+                chunk = wf.readframes(min(remaining, 65536))
+                if not chunk or len(chunk) % 2:
+                    return False
+                remaining -= len(chunk) // 2
+            return True
+    except (OSError, EOFError, wave.Error, ValueError):
+        return False
 
 
 def convert_media_to_24k_mono_wav(src_path: Path, dst_wav: Path) -> Path:
@@ -102,7 +124,7 @@ class TTSProvider(ABC):
         self.close()
 
     def cache_path_for(self, text: str) -> Path:
-        key = f"{self.voice.provider}|{self.voice.resource_id}|{self.voice.voice}|{self.speed:.2f}|{text.strip()}"
+        key = json.dumps([self.voice.provider, self.voice.resource_id, self.voice.voice, self.speed.hex(), text.strip()], ensure_ascii=False)
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
         return self.cache_dir / f"{digest}.wav"
 
@@ -111,16 +133,18 @@ class TTSProvider(ABC):
         if not cleaned:
             raise ValueError("TTS text cannot be empty")
         target = self.cache_path_for(cleaned)
-        if target.exists() and target.stat().st_size > 100:
-            return target
-        tmp_out = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.wav")
-        try:
-            self._synthesize_to_wav(cleaned, tmp_out)
-            if not tmp_out.exists() or tmp_out.stat().st_size <= 44:
-                raise RuntimeError(f"TTS provider produced empty or invalid WAV output for: {cleaned[:32]}")
-            tmp_out.replace(target)
-        finally:
-            if tmp_out.exists():
+        # Keep lock files: deleting one while another process waits can split the lock.
+        with target.with_suffix(".lock").open("a+b") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            if is_valid_wav(target):
+                return target
+            tmp_out = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.wav")
+            try:
+                self._synthesize_to_wav(cleaned, tmp_out)
+                if not is_valid_wav(tmp_out):
+                    raise RuntimeError(f"TTS provider produced empty or invalid WAV output for: {cleaned[:32]}")
+                tmp_out.replace(target)
+            finally:
                 tmp_out.unlink(missing_ok=True)
         return target
 

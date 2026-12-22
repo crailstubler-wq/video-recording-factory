@@ -75,6 +75,7 @@ class VolcengineTTSProvider(TTSProvider):
             try:
                 headers = initial_headers if attempt == 0 else self._build_headers()
                 pcm_chunks = bytearray()
+                completed = False
                 with self.client.stream("POST", VOLC_V3_UNIDIRECTIONAL_URL, headers=headers, json=payload) as resp:
                     log_id = resp.headers.get("X-Tt-Logid", "")
                     if resp.status_code >= 500 or resp.status_code == 429:
@@ -101,6 +102,7 @@ class VolcengineTTSProvider(TTSProvider):
                         pkt = json.loads(line)
                         code = pkt.get("code", 0)
                         if code == 20000000:
+                            completed = True
                             break
                         if code != 0:
                             raise ValueError(
@@ -111,6 +113,8 @@ class VolcengineTTSProvider(TTSProvider):
                         if b64_audio:
                             pcm_chunks.extend(base64.b64decode(b64_audio))
 
+                if not completed:
+                    raise ValueError(f"火山豆包 TTS 音频流未收到完成标记 (logid={log_id})")
                 if not pcm_chunks:
                     raise RuntimeError("火山豆包 TTS 返回了空的 PCM 音频流")
                 write_pcm16_to_wav(bytes(pcm_chunks), dst_wav, trim=True)
