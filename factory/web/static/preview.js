@@ -74,7 +74,7 @@ export class StagePreviewController {
     return assetVersion ? `${base}?v=${assetVersion}` : base;
   }
 
-  _preparePreviewScene(slug, scene, assetVersion = 0) {
+  _preparePreviewScene(slug, scene, assetVersion = 0, prevScene = null, meta = null) {
     const previewScene = structuredClone(scene);
     if (previewScene.slide_image) {
       previewScene.slide_image = this._resolveAssetUrl(slug, previewScene.slide_image, assetVersion);
@@ -82,11 +82,32 @@ export class StagePreviewController {
     if (previewScene.media_path) {
       previewScene.media_path = this._resolveAssetUrl(slug, previewScene.media_path, assetVersion);
     }
+    if (previewScene.slide_video) {
+      previewScene._live_video_url = this._resolveAssetUrl(slug, previewScene.slide_video, assetVersion);
+    }
+    for (const b of previewScene.beats || []) {
+      if (b.slide_image) {
+        b.slide_image = this._resolveAssetUrl(slug, b.slide_image, assetVersion);
+      }
+    }
+    if (previewScene.template === "slide_deck" && prevScene && prevScene.template === "slide_deck") {
+      const prevBeatImgs = (prevScene.beats || []).map((b) => b.slide_image).filter(Boolean);
+      const prevRaw = prevBeatImgs.length ? prevBeatImgs[prevBeatImgs.length - 1] : prevScene.slide_image;
+      if (prevRaw) {
+        const trStyle = previewScene.transition && previewScene.transition !== "auto"
+          ? previewScene.transition
+          : (meta?.transition || "fade");
+        const trMs = previewScene.transition_ms ?? meta?.transition_ms ?? 420;
+        previewScene._prev_slide_image = this._resolveAssetUrl(slug, prevRaw, assetVersion);
+        previewScene._transition = trStyle;
+        previewScene._transition_ms = trStyle === "none" ? 0 : Math.max(0, Number(trMs));
+      }
+    }
     return previewScene;
   }
 
-  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion = 0 }) {
-    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion };
+  render({ slug, meta, scene, prevScene = null, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion = 0 }) {
+    this.lastRenderArgs = { slug, meta, scene, prevScene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion };
     const aspectRatio = meta?.aspect_ratio || "16:9";
     this._fitViewport(aspectRatio);
 
@@ -97,13 +118,14 @@ export class StagePreviewController {
 
     const stageW = aspectRatio === "9:16" ? 1080 : 1920;
     const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-    const previewScene = this._preparePreviewScene(slug, scene, assetVersion);
+    const previewScene = this._preparePreviewScene(slug, scene, assetVersion, prevScene, meta);
 
     const beats = previewScene.beats || [];
     const tlBeats = [];
     const tlSubs = [];
-    let cursor = 300;
-    let targetSeekMs = 600;
+    const trLead = Math.max(300, Number(previewScene._transition_ms || 0) + 120);
+    let cursor = trLead;
+    let targetSeekMs = trLead + 300;
     let cueIndex = 1;
 
     beats.forEach((b, bi) => {
@@ -184,7 +206,7 @@ export class StagePreviewController {
     const aspectRatio = args.meta?.aspect_ratio || "16:9";
     const stageW = aspectRatio === "9:16" ? 1080 : 1920;
     const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-    const previewScene = this._preparePreviewScene(args.slug, args.scene, args.assetVersion || 0);
+    const previewScene = this._preparePreviewScene(args.slug, args.scene, args.assetVersion || 0, args.prevScene || null, args.meta || null);
 
     win.__setupStage({
       width: stageW,
@@ -231,6 +253,34 @@ export class StagePreviewController {
       this.stopAudio(false);
       onEnded?.();
     });
+  }
+
+  playTransitionPreview() {
+    const args = this.lastRenderArgs;
+    const win = this.iframeEl.contentWindow;
+    if (!args || !args.prevScene || !win || typeof win.__seek !== "function") return;
+    if (this._trRafId) {
+      cancelAnimationFrame(this._trRafId);
+      this._trRafId = null;
+    }
+    const sc = args.scene;
+    const trStyle = sc.transition && sc.transition !== "auto" ? sc.transition : (args.meta?.transition || "fade");
+    const trMs = trStyle === "none" ? 0 : Math.max(0, Number(sc.transition_ms ?? args.meta?.transition_ms ?? 420));
+    const totalAnim = Math.max(300, trMs + 160);
+    const start = performance.now();
+    const step = (now) => {
+      const elapsed = now - start;
+      try {
+        win.__seek(Math.min(elapsed, totalAnim));
+      } catch (_) {}
+      if (elapsed < totalAnim) {
+        this._trRafId = requestAnimationFrame(step);
+      } else {
+        this._trRafId = null;
+        this.render(args);
+      }
+    };
+    this._trRafId = requestAnimationFrame(step);
   }
 
   stopAudio(restoreStatic = true) {

@@ -665,6 +665,8 @@ function syncMetaControls() {
   ctrls.metaAspect.setValue(meta.aspect_ratio || "16:9");
   ctrls.metaTheme.setValue(meta.theme || "tech-dark");
   $("meta-tts-speed").value = meta.tts?.speed ?? 1.0;
+  $("meta-transition").value = meta.transition || "fade";
+  $("meta-transition-ms").value = meta.transition_ms ?? 420;
   const sel = $("meta-tts-profile");
   const profile = meta.tts?.profile || "draft";
   if (![...sel.options].some((o) => o.value === profile)) {
@@ -782,11 +784,27 @@ function renderSceneForm() {
       ? `<div class="callout callout-warn" style="margin-bottom:0;">当前页采用简化重绘，复杂排版建议从 WPS 导出同名 PDF 重新导入以 100% 保持原样。</div>`
       : "";
 
+    const transitionOptsHtml = [
+      ["auto", "跟随全局切换样式"],
+      ["fade", "平滑淡化（零黑屏）"],
+      ["push", "向左推进（PPT 经典）"],
+      ["cover", "滑入覆盖"],
+      ["wipe", "横向擦除"],
+      ["zoom", "缩放叠化"],
+      ["none", "无动画直切"],
+    ]
+      .map(([v, l]) => `<option value="${v}" ${(sc.transition || "auto") === v ? "selected" : ""}>${l}</option>`)
+      .join("");
+    const hasSlideVideo = Boolean(sc.slide_video);
+    const slideVideoName = hasSlideVideo ? sc.slide_video.split("/").pop() : "";
+    const stepCount = (sc.beats || []).filter((b) => b.slide_image).length;
+
     headerExtraHtml = `
       ${approxNotice}
       <div class="callout callout-info" style="margin-bottom:0;">
         <div>
           <strong>原版 PPT 画布已锁定</strong> ${sourceBadge}
+          ${stepCount > 1 ? `<span class="badge badge-accent" style="margin-left:6px;">已自动展开 ${stepCount} 步点击动画</span>` : ""}
           <div class="muted" style="margin-top:2px;">${esc(summaryText)}</div>
         </div>
         <div class="btn-group">
@@ -805,6 +823,28 @@ function renderSceneForm() {
           <button type="button" class="btn-link" id="btn-apply-framing-all">应用当前构图到全部 PPT 页</button>
         </div>
         <div id="ctrl-ppt-framing"></div>
+      </div>
+      <div class="form-grid-2" style="align-items:end;">
+        <label class="field-stack">
+          <span>本页入场切换样式</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select data-sc-field="transition" style="flex:1;">${transitionOptsHtml}</select>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-preview-transition" ${state.activeSceneIdx === 0 ? "disabled title='第 1 页无上一页可预览切换'" : ""}>▶ 预览切换</button>
+          </div>
+        </label>
+        <div class="field-stack">
+          <span>原版复杂动画视频底画（选填，Morph / 复杂动效兜底）</span>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="file" id="input-slide-video" accept=".mp4,.mov,.webm,.m4v" hidden />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-upload-slide-video">${hasSlideVideo ? "更换动画视频" : "上传本页 .mp4/.mov"}</button>
+            ${
+              hasSlideVideo
+                ? `<span class="badge badge-ok" title="${esc(sc.slide_video)}">已绑定：${esc(slideVideoName)}</span>
+                   <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-slide-video">恢复静态原图</button>`
+                : `<span class="muted" style="font-size:12px;">播完自动定格到本页讲完</span>`
+            }
+          </div>
+        </div>
       </div>`;
   } else {
     let templateFieldsHtml = "";
@@ -918,10 +958,13 @@ function renderSceneForm() {
       const spotText = b.spotlight
         ? `聚光框 x=${b.spotlight.x}% y=${b.spotlight.y}% w=${b.spotlight.w}% h=${b.spotlight.h}%`
         : "未设置聚光框";
+      const stepTag = b.slide_image
+        ? `<span class="badge badge-accent" style="margin-left:6px;">动画步骤 ${bi + 1}/${sc.beats.length}</span>`
+        : "";
       return `
         <div class="sub-card">
           <div class="sub-card-head">
-            <span class="mono">节拍 ${esc(b.id)} ${isSlideDeck ? `· ${spotText}` : ""}</span>
+            <span class="mono">节拍 ${esc(b.id)} ${isSlideDeck ? `· ${spotText}` : ""}${stepTag}</span>
             <div class="btn-group">
               <button type="button" class="btn btn-ghost btn-sm" data-focus-beat="${bi}">预览此节拍</button>
               <button type="button" class="btn btn-ghost btn-sm" data-add-line="${bi}">+ 加一句</button>
@@ -1081,6 +1124,50 @@ function renderSceneForm() {
   container.querySelector("#btn-ppt-narrate-missing")?.addEventListener("click", () => {
     runPptNarration({ notesPolicy: "preserve_notes" });
   });
+  container.querySelector("#btn-preview-transition")?.addEventListener("click", () => {
+    preview.playTransitionPreview();
+  });
+  const slideVidInput = container.querySelector("#input-slide-video");
+  container.querySelector("#btn-upload-slide-video")?.addEventListener("click", () => {
+    slideVidInput?.click();
+  });
+  slideVidInput?.addEventListener("change", async () => {
+    const file = slideVidInput.files?.[0];
+    if (!file || !state.activeSlug) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("scene_id", sc.id);
+    try {
+      showToast("正在上传并解析本页动画视频...", "info");
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/upload-slide-video`, {
+        method: "POST",
+        body: fd,
+      });
+      sc.slide_video = res.slide_video;
+      if (!sc.slide_image && res.poster_image) {
+        sc.slide_image = res.poster_image;
+      }
+      if (state.project && res.asset_version) {
+        state.project.asset_version = res.asset_version;
+      }
+      markDirty();
+      renderSceneForm();
+      refreshPreview();
+      const durHint = res.duration_sec ? `（${res.duration_sec}s，播完自动定格）` : "";
+      showToast(`已为 ${sc.id} 绑定动画视频${durHint}，记得点「保存脚本」。`, "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    } finally {
+      slideVidInput.value = "";
+    }
+  });
+  container.querySelector("#btn-clear-slide-video")?.addEventListener("click", () => {
+    sc.slide_video = "";
+    markDirty();
+    renderSceneForm();
+    refreshPreview();
+    showToast(`已移除 ${sc.id} 的动画视频底画，恢复原版静态 PPT 画面。`, "ok");
+  });
 
   container.querySelectorAll("[data-sc-field]").forEach((el) => {
     const evt = el.tagName === "SELECT" ? "change" : "input";
@@ -1097,6 +1184,9 @@ function renderSceneForm() {
       }
       markDirty();
       refreshPreview();
+      if (field === "transition" && state.activeSceneIdx > 0) {
+        preview.playTransitionPreview();
+      }
     });
   });
 
@@ -1286,10 +1376,12 @@ function refreshPreview() {
     });
   });
 
+  const prevScene = state.activeSceneIdx > 0 ? state.script.scenes[state.activeSceneIdx - 1] : null;
   preview.render({
     slug: state.activeSlug,
     meta: state.script.meta,
     scene: sc,
+    prevScene,
     sceneIndex: state.activeSceneIdx,
     totalScenes: state.script.scenes.length,
     beatIndex: state.activeBeatIdx,
@@ -1900,6 +1992,20 @@ function bindEvents() {
     const v = Number(e.target.value);
     if (!Number.isNaN(v)) state.script.meta.tts.speed = v;
     markDirty();
+  });
+  $("meta-transition").addEventListener("change", (e) => {
+    state.script.meta.transition = e.target.value;
+    markDirty();
+    refreshPreview();
+    if (state.activeSceneIdx > 0) preview.playTransitionPreview();
+  });
+  $("meta-transition-ms").addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    if (!Number.isNaN(v)) {
+      state.script.meta.transition_ms = Math.max(0, Math.min(1500, Math.round(v)));
+      markDirty();
+      refreshPreview();
+    }
   });
 
   $("scene-search-input").addEventListener("input", (e) => {

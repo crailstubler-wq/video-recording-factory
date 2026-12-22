@@ -528,6 +528,342 @@ def _extract_pptx_slide_elements(
 
 _PML_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 _DML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_P14_NS = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+_SLIDE_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+_SLIDE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+
+_PPTX_TRANSITION_MAP = {
+    "fade": "fade",
+    "dissolve": "fade",
+    "push": "push",
+    "cover": "cover",
+    "pull": "cover",
+    "strips": "cover",
+    "comb": "cover",
+    "split": "cover",
+    "wipe": "wipe",
+    "blinds": "wipe",
+    "checker": "wipe",
+    "wedge": "wipe",
+    "wheel": "wipe",
+    "plus": "wipe",
+    "diamond": "wipe",
+    "circle": "wipe",
+    "zoom": "zoom",
+    "morph": "zoom",
+    "cut": "none",
+}
+_PPTX_SPD_MS = {"fast": 280, "med": 450, "slow": 700}
+
+
+def _parse_pptx_transition(slide_xml: bytes) -> Tuple[str, Optional[int]]:
+    """Extract native slide transition style and duration (ms) from a slide XML."""
+    try:
+        root = ET.fromstring(slide_xml)
+    except ET.ParseError:
+        return "auto", None
+    tr = root.find(f".//{{{_PML_NS}}}transition")
+    if tr is None:
+        return "auto", None
+
+    style = "fade"
+    for child in tr:
+        tag = child.tag.split("}")[-1].lower()
+        if tag == "sndac":
+            continue
+        if tag == "prsttrans":
+            prst = (child.attrib.get("prst") or "").lower()
+            if "morph" in prst or "zoom" in prst:
+                style = "zoom"
+            elif "push" in prst:
+                style = "push"
+            elif "wipe" in prst:
+                style = "wipe"
+            else:
+                style = "fade"
+            break
+        if tag in _PPTX_TRANSITION_MAP:
+            style = _PPTX_TRANSITION_MAP[tag]
+            break
+
+    dur_ms: Optional[int] = None
+    raw_dur = tr.attrib.get(f"{{{_P14_NS}}}dur") or tr.attrib.get("dur")
+    if raw_dur and str(raw_dur).isdigit():
+        dur_ms = max(180, min(1200, int(raw_dur)))
+    elif tr.attrib.get("spd") in _PPTX_SPD_MS:
+        dur_ms = _PPTX_SPD_MS[tr.attrib["spd"]]
+    return style, dur_ms
+
+
+def _top_level_spid_map(root: ET.Element) -> Dict[str, ET.Element]:
+    """Map shape IDs (spid) to direct child elements of <p:spTree>."""
+    sp_tree = root.find(f".//{{{_PML_NS}}}cSld/{{{_PML_NS}}}spTree")
+    if sp_tree is None:
+        return {}
+    mapping: Dict[str, ET.Element] = {}
+    for child in sp_tree:
+        tag = child.tag.split("}")[-1]
+        if tag in {"nvGrpSpPr", "grpSpPr"}:
+            continue
+        c_nv_pr = child.find(f".//{{{_PML_NS}}}cNvPr")
+        if c_nv_pr is not None and c_nv_pr.attrib.get("id"):
+            mapping[c_nv_pr.attrib["id"]] = child
+    return mapping
+
+
+def _extract_pptx_click_step_hidden_sets(slide_xml: bytes, max_steps: int = 8) -> List[set[str]]:
+    """Return a list of hidden-spid sets for each click build step (len == 1 means no click animations)."""
+    try:
+        root = ET.fromstring(slide_xml)
+    except ET.ParseError:
+        return [set()]
+
+    valid_spids = set(_top_level_spid_map(root).keys())
+    if not valid_spids:
+        return [set()]
+
+    timing = root.find(f"{{{_PML_NS}}}timing")
+    if timing is None:
+        return [set()]
+
+    main_seq_ctn = None
+    for ctn in timing.iter(f"{{{_PML_NS}}}cTn"):
+        if ctn.attrib.get("nodeType") == "mainSeq":
+            main_seq_ctn = ctn
+            break
+    if main_seq_ctn is None:
+        return [set()]
+
+    child_lst = main_seq_ctn.find(f"{{{_PML_NS}}}childTnLst")
+    if child_lst is None:
+        return [set()]
+
+    click_ops: List[Tuple[set[str], set[str]]] = []
+    for click_par in child_lst.findall(f"{{{_PML_NS}}}par"):
+        entr_ids: set[str] = set()
+        exit_ids: set[str] = set()
+        for ctn in click_par.iter(f"{{{_PML_NS}}}cTn"):
+            pcls = ctn.attrib.get("presetClass")
+            if pcls not in {"entr", "exit"}:
+                continue
+            for sp_tgt in ctn.iter(f"{{{_PML_NS}}}spTgt"):
+                spid = sp_tgt.attrib.get("spid")
+                if spid and spid in valid_spids:
+                    if pcls == "entr":
+                        entr_ids.add(spid)
+                    else:
+                        exit_ids.add(spid)
+        if entr_ids or exit_ids:
+            click_ops.append((entr_ids, exit_ids))
+        if len(click_ops) >= max_steps:
+            break
+
+    if not click_ops:
+        return [set()]
+
+    all_entr: set[str] = set()
+    for entr_ids, _ in click_ops:
+        all_entr.update(entr_ids)
+
+    states: List[set[str]] = [set(all_entr)]
+    current_hidden = set(all_entr)
+    for entr_ids, exit_ids in click_ops:
+        current_hidden = (current_hidden - entr_ids) | exit_ids
+        if current_hidden != states[-1]:
+            states.append(set(current_hidden))
+
+    return states if len(states) > 1 else [set()]
+
+
+def _hide_spids_in_slide_xml(slide_xml: bytes, hidden_spids: set[str]) -> bytes:
+    if not hidden_spids:
+        return slide_xml
+    root = ET.fromstring(slide_xml)
+    sp_tree = root.find(f".//{{{_PML_NS}}}cSld/{{{_PML_NS}}}spTree")
+    if sp_tree is None:
+        return slide_xml
+    for child in list(sp_tree):
+        tag = child.tag.split("}")[-1]
+        if tag in {"nvGrpSpPr", "grpSpPr"}:
+            continue
+        c_nv_pr = child.find(f".//{{{_PML_NS}}}cNvPr")
+        if c_nv_pr is not None and c_nv_pr.attrib.get("id") in hidden_spids:
+            sp_tree.remove(child)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _strip_notes_rel(rels_xml: bytes) -> bytes:
+    root = ET.fromstring(rels_xml)
+    for rel in list(root):
+        if "notesSlide" in (rel.attrib.get("Type") or ""):
+            root.remove(rel)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _unroll_pptx_animation_steps(
+    pptx_path: Path,
+    slide_step_hidden_sets: List[List[set[str]]],
+    out_dir: Path,
+) -> Tuple[Path, List[Tuple[int, int]]]:
+    """Expand animated slides into sequential step slides inside a temp PPTX for one-shot LibreOffice render."""
+    out_pptx = out_dir / f"{pptx_path.stem}_unrolled.pptx"
+    page_map: List[Tuple[int, int]] = []
+
+    with zipfile.ZipFile(pptx_path, "r") as zin:
+        pres_xml = ET.fromstring(zin.read("ppt/presentation.xml"))
+        pres_rels = ET.fromstring(zin.read("ppt/_rels/presentation.xml.rels"))
+        ct_xml = ET.fromstring(zin.read("[Content_Types].xml"))
+
+        rid_to_target: Dict[str, str] = {}
+        max_rid_num = 0
+        for rel in pres_rels.findall(f"{{{_PKG_REL_NS}}}Relationship"):
+            rid = rel.attrib.get("Id", "")
+            rid_to_target[rid] = rel.attrib.get("Target", "")
+            m = re.match(r"rId(\d+)$", rid)
+            if m:
+                max_rid_num = max(max_rid_num, int(m.group(1)))
+
+        sld_id_lst = pres_xml.find(f"{{{_PML_NS}}}sldIdLst")
+        if sld_id_lst is None:
+            return pptx_path, [(i + 1, 0) for i in range(len(slide_step_hidden_sets))]
+
+        orig_sld_elems = list(sld_id_lst.findall(f"{{{_PML_NS}}}sldId"))
+        max_sld_id = max((int(el.attrib.get("id", "256")) for el in orig_sld_elems), default=256)
+
+        extra_files: Dict[str, bytes] = {}
+        overridden_files: Dict[str, bytes] = {}
+        new_sld_elems: List[ET.Element] = []
+        next_slide_file_num = 1000
+
+        for idx, (sld_el, hidden_states) in enumerate(zip(orig_sld_elems, slide_step_hidden_sets), start=1):
+            rid = sld_el.attrib.get(f"{{{_REL_NS}}}id", "")
+            target = rid_to_target.get(rid, "").lstrip("/")
+            slide_zip_path = target if target.startswith("ppt/") else f"ppt/{target}"
+            slide_xml = zin.read(slide_zip_path)
+            rels_zip_path = f"ppt/slides/_rels/{Path(slide_zip_path).name}.rels"
+            rels_bytes = zin.read(rels_zip_path) if rels_zip_path in zin.namelist() else None
+
+            if len(hidden_states) <= 1:
+                new_sld_elems.append(sld_el)
+                page_map.append((idx, 0))
+                continue
+
+            overridden_files[slide_zip_path] = _hide_spids_in_slide_xml(slide_xml, hidden_states[0])
+            new_sld_elems.append(sld_el)
+            page_map.append((idx, 0))
+
+            for step_i, hidden_set in enumerate(hidden_states[1:], start=1):
+                next_slide_file_num += 1
+                max_rid_num += 1
+                max_sld_id += 1
+                new_rid = f"rId{max_rid_num}"
+                new_name = f"slide{next_slide_file_num}.xml"
+                new_zip_path = f"ppt/slides/{new_name}"
+                extra_files[new_zip_path] = _hide_spids_in_slide_xml(slide_xml, hidden_set)
+                if rels_bytes is not None:
+                    extra_files[f"ppt/slides/_rels/{new_name}.rels"] = _strip_notes_rel(rels_bytes)
+
+                rel_el = ET.Element(f"{{{_PKG_REL_NS}}}Relationship")
+                rel_el.attrib["Id"] = new_rid
+                rel_el.attrib["Type"] = _SLIDE_REL_TYPE
+                rel_el.attrib["Target"] = f"slides/{new_name}"
+                pres_rels.append(rel_el)
+
+                ov_el = ET.Element(f"{{{_CT_NS}}}Override")
+                ov_el.attrib["PartName"] = f"/{new_zip_path}"
+                ov_el.attrib["ContentType"] = _SLIDE_CONTENT_TYPE
+                ct_xml.append(ov_el)
+
+                clone_sld_el = ET.Element(f"{{{_PML_NS}}}sldId")
+                clone_sld_el.attrib["id"] = str(max_sld_id)
+                clone_sld_el.attrib[f"{{{_REL_NS}}}id"] = new_rid
+                new_sld_elems.append(clone_sld_el)
+                page_map.append((idx, step_i))
+
+        for old_el in list(sld_id_lst):
+            sld_id_lst.remove(old_el)
+        for new_el in new_sld_elems:
+            sld_id_lst.append(new_el)
+
+        overridden_files["ppt/presentation.xml"] = ET.tostring(pres_xml, encoding="utf-8", xml_declaration=True)
+        overridden_files["ppt/_rels/presentation.xml.rels"] = ET.tostring(
+            pres_rels, encoding="utf-8", xml_declaration=True
+        )
+        overridden_files["[Content_Types].xml"] = ET.tostring(ct_xml, encoding="utf-8", xml_declaration=True)
+
+        with zipfile.ZipFile(out_pptx, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                zout.writestr(item, overridden_files.get(item.filename, zin.read(item.filename)))
+            for fname, payload in extra_files.items():
+                zout.writestr(fname, payload)
+
+    return out_pptx, page_map
+
+
+def _render_unrolled_pdf_pages_to_png(
+    pdf_path: Path,
+    page_map: List[Tuple[int, int]],
+    out_dir: Path,
+    target_size: Tuple[int, int] = (1920, 1080),
+) -> Tuple[List[Path], Dict[int, List[Path]]]:
+    """Render unrolled PDF pages into slide_XXX.png and per-slide step PNG lists."""
+    doc = fitz.open(pdf_path)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    step_groups: Dict[int, List[Path]] = {}
+    try:
+        for page, (slide_idx, step_idx) in zip(doc, page_map):
+            rect = page.rect
+            scale_x = target_size[0] / max(rect.width, 1.0)
+            scale_y = target_size[1] / max(rect.height, 1.0)
+            scale = min(scale_x, scale_y, 4.0)
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            out_png = out_dir / f"slide_{slide_idx:03d}_step{step_idx:02d}.png"
+            pix.save(str(out_png))
+            step_groups.setdefault(slide_idx, []).append(out_png)
+    finally:
+        doc.close()
+
+    canonical_pngs: List[Path] = []
+    for slide_idx in sorted(step_groups.keys()):
+        steps = step_groups[slide_idx]
+        canonical = out_dir / f"slide_{slide_idx:03d}.png"
+        shutil.copyfile(steps[-1], canonical)
+        canonical_pngs.append(canonical)
+        if len(steps) == 1:
+            steps[0].unlink(missing_ok=True)
+            step_groups[slide_idx] = [canonical]
+    return canonical_pngs, step_groups
+
+
+def _distribute_lines_across_steps(
+    spoken_lines: List[SpokenLine],
+    step_rel_paths: List[str],
+) -> List[Beat]:
+    """Map slide spoken lines across click-animation steps without creating empty beats."""
+    if len(step_rel_paths) <= 1:
+        return [Beat(id="b01", lines=spoken_lines)]
+    n_lines = len(spoken_lines)
+    n_steps = len(step_rel_paths)
+    if n_lines >= n_steps:
+        beats: List[Beat] = []
+        base, rem = divmod(n_lines, n_steps)
+        cursor = 0
+        for i, img in enumerate(step_rel_paths):
+            take = base + (1 if i < rem else 0)
+            beats.append(Beat(id=f"b{i + 1:02d}", slide_image=img, lines=spoken_lines[cursor : cursor + take]))
+            cursor += take
+        return beats
+
+    if n_lines == 1:
+        return [Beat(id="b01", slide_image=step_rel_paths[-1], lines=spoken_lines)]
+    chosen_indices = [round(i * (n_steps - 1) / (n_lines - 1)) for i in range(n_lines)]
+    return [
+        Beat(id=f"b{i + 1:02d}", slide_image=step_rel_paths[idx], lines=[spoken_lines[i]])
+        for i, idx in enumerate(chosen_indices)
+    ]
 
 
 def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
@@ -837,6 +1173,8 @@ def ingest_ppt_preserve(
     slide_texts: List[Tuple[str, List[str], str]] = []
     slide_elements_list: List[List[dict]] = []
     slide_used_ocr: List[bool] = []
+    slide_transitions: List[Tuple[str, Optional[int]]] = []
+    slide_step_pngs: Dict[int, List[Path]] = {}
     slide_pngs: List[Path] = []
     approximate_render = False
     render_method = "pdf"
@@ -895,6 +1233,7 @@ def ingest_ppt_preserve(
                 slide_texts.append((raw_title, body, ""))
                 slide_elements_list.append(elements)
                 slide_used_ocr.append(used_ocr)
+                slide_transitions.append(("auto", None))
         finally:
             doc.close()
     elif ext == ".pptx":
@@ -904,6 +1243,7 @@ def ingest_ppt_preserve(
             raise ValueError(f"PPTX 课件没有任何幻灯片页: {deck_path}")
         sw = float(prs.slide_width or 12192000)
         sh = float(prs.slide_height or 6858000)
+        slide_step_hidden_sets: List[List[set[str]]] = []
         for slide in prs.slides:
             raw_title = ""
             if slide.shapes.title and slide.shapes.title.text.strip():
@@ -936,7 +1276,11 @@ def ingest_ppt_preserve(
             slide_texts.append((raw_title, body, notes))
             slide_elements_list.append(_extract_pptx_slide_elements(slide.shapes, sw, sh, slide.shapes.title))
             slide_used_ocr.append(False)
+            slide_xml_bytes = slide.part.blob
+            slide_transitions.append(_parse_pptx_transition(slide_xml_bytes))
+            slide_step_hidden_sets.append(_extract_pptx_click_step_hidden_sets(slide_xml_bytes))
 
+        has_click_animations = any(len(states) > 1 for states in slide_step_hidden_sets)
         companion_pdf = deck_path.with_suffix(".pdf")
         soffice = shutil.which("soffice") or shutil.which("libreoffice")
         if companion_pdf.exists():
@@ -949,19 +1293,31 @@ def ingest_ppt_preserve(
         if not slide_pngs and soffice:
             try:
                 with tempfile.TemporaryDirectory() as tmp_pdf_dir:
-                    converted = _convert_pptx_via_libreoffice(soffice, deck_path, Path(tmp_pdf_dir))
-                    if converted and _pdf_page_count(converted) == expected_slides:
-                        missing_cjk_pages = _check_pdf_cjk_font_health(converted, slide_texts)
-                        if missing_cjk_pages:
-                            page_str = ", ".join(str(p) for p in missing_cjk_pages[:8])
-                            warnings.warn(
-                                f"检测到第 {page_str} 页导出的 PDF 未嵌入中文字体，可能存在字体缺失或方框风险；"
-                                "建议在 macOS「字体册」安装对应字体，或从 WPS 导出同名 PDF 导入。",
-                                UserWarning,
-                                stacklevel=2,
+                    tmp_dir = Path(tmp_pdf_dir)
+                    if has_click_animations:
+                        unrolled_pptx, page_map = _unroll_pptx_animation_steps(
+                            deck_path, slide_step_hidden_sets, tmp_dir
+                        )
+                        converted = _convert_pptx_via_libreoffice(soffice, unrolled_pptx, tmp_dir)
+                        if converted and _pdf_page_count(converted) == len(page_map):
+                            slide_pngs, slide_step_pngs = _render_unrolled_pdf_pages_to_png(
+                                converted, page_map, slides_out_dir
                             )
-                        slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
-                        render_method = "libreoffice"
+                            render_method = "libreoffice_animated_steps"
+                    if not slide_pngs:
+                        converted = _convert_pptx_via_libreoffice(soffice, deck_path, tmp_dir)
+                        if converted and _pdf_page_count(converted) == expected_slides:
+                            missing_cjk_pages = _check_pdf_cjk_font_health(converted, slide_texts)
+                            if missing_cjk_pages:
+                                page_str = ", ".join(str(p) for p in missing_cjk_pages[:8])
+                                warnings.warn(
+                                    f"检测到第 {page_str} 页导出的 PDF 未嵌入中文字体，可能存在字体缺失或方框风险；"
+                                    "建议在 macOS「字体册」安装对应字体，或从 WPS 导出同名 PDF 导入。",
+                                    UserWarning,
+                                    stacklevel=2,
+                                )
+                            slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
+                            render_method = "libreoffice"
             except Exception:
                 slide_pngs = []
         if not slide_pngs:
@@ -1007,6 +1363,9 @@ def ingest_ppt_preserve(
     ):
         display_title = raw_title or f"第 {idx} 页"
         rel_png = png_path.relative_to(project_dir).as_posix()
+        step_paths = slide_step_pngs.get(idx, [png_path])
+        step_rels = [p.relative_to(project_dir).as_posix() for p in step_paths]
+        tr_style, tr_ms = slide_transitions[idx - 1] if idx - 1 < len(slide_transitions) else ("auto", None)
         note_sentences = split_into_spoken_sentences(notes) if notes else []
         has_notes = bool(note_sentences)
         if has_notes:
@@ -1026,13 +1385,16 @@ def ingest_ppt_preserve(
 
         scene_id = f"s{idx:02d}"
         spoken_lines = [SpokenLine(text=s) for s in sentences]
+        scene_beats = _distribute_lines_across_steps(spoken_lines, step_rels)
         scene = Scene(
             id=scene_id,
             template="slide_deck",
             title=display_title,
             slide_image=rel_png,
             framing="full",
-            beats=[Beat(id="b01", lines=spoken_lines)],
+            transition=tr_style,
+            transition_ms=tr_ms,
+            beats=scene_beats,
         )
         scenes.append(scene)
         structure_slides.append(
@@ -1040,6 +1402,9 @@ def ingest_ppt_preserve(
                 "scene_id": scene_id,
                 "slide_index": idx,
                 "slide_image": rel_png,
+                "step_images": step_rels if len(step_rels) > 1 else [],
+                "transition": tr_style,
+                "transition_ms": tr_ms,
                 "title": display_title,
                 "has_notes": has_notes,
                 "notes": notes,

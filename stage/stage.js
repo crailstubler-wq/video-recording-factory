@@ -15,6 +15,11 @@
     return 1 - Math.pow(1 - t, 3);
   }
 
+  function easeInOutCubic(x) {
+    const t = clamp(x, 0, 1);
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
   function esc(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
@@ -36,15 +41,48 @@
 
   function buildSceneHTML(sc) {
     switch (sc.template) {
-      case "slide_deck":
+      case "slide_deck": {
+        const beatStepUrls = [];
+        const seenUrls = new Set();
+        const addUrl = (u) => {
+          if (u && !seenUrls.has(u)) {
+            seenUrls.add(u);
+            beatStepUrls.push(u);
+          }
+        };
+        (sc.beats || []).forEach((b) => addUrl(b.slide_image));
+        addUrl(sc.slide_image);
+        const primaryUrl = beatStepUrls[0] || sc.slide_image || "";
+        const prevLayerHTML = sc._prev_slide_image
+          ? `<div id="deck-prev-layer" class="deck-layer deck-prev-layer"><img src="${esc(sc._prev_slide_image)}" alt="上一页" /></div>`
+          : "";
+        let currMediaHTML = "";
+        if (sc._live_video_url) {
+          currMediaHTML = `<video id="deck-live-video" src="${esc(sc._live_video_url)}" muted playsinline preload="auto" poster="${esc(primaryUrl)}"></video>`;
+        } else if (sc._video_frame_mode) {
+          currMediaHTML = `<img id="deck-video-frame" src="${esc(primaryUrl)}" alt="${esc(sc.title)}" />`;
+        } else if (beatStepUrls.length > 1) {
+          currMediaHTML = beatStepUrls
+            .map(
+              (u, i) =>
+                `<img class="deck-step-img" data-step-src="${esc(u)}" src="${esc(u)}" alt="${esc(sc.title)}" style="opacity:${i === 0 ? 1 : 0};z-index:${i === 0 ? 2 : 0};" />`
+            )
+            .join("");
+        } else {
+          currMediaHTML = `<img src="${esc(primaryUrl)}" alt="${esc(sc.title)}" />`;
+        }
         return `
           <div class="deck-frame-wrap">
             <div class="deck-img-box">
-              <img src="${esc(sc.slide_image)}" alt="${esc(sc.title)}" />
-              <div id="deck-spotlight" class="deck-spotlight" style="display:none;"></div>
+              ${prevLayerHTML}
+              <div id="deck-curr-layer" class="deck-layer deck-curr-layer">
+                ${currMediaHTML}
+                <div id="deck-spotlight" class="deck-spotlight" style="display:none;"></div>
+              </div>
             </div>
           </div>
         `;
+      }
 
       case "hero":
         return `
@@ -316,6 +354,19 @@
     window.__seek(0);
   };
 
+  window.__setVideoFrame = async function (frameSrc) {
+    const img = document.getElementById("deck-video-frame");
+    if (!img || !frameSrc) return;
+    if (img.getAttribute("data-frame-src") === frameSrc) return;
+    img.setAttribute("data-frame-src", frameSrc);
+    img.src = frameSrc;
+    try {
+      await img.decode();
+    } catch (_) {
+      // Fallback: let browser finish synchronous paint
+    }
+  };
+
   window.__seek = function (localMs) {
     const sc = state.scene;
     const tl = state.timeline;
@@ -324,10 +375,70 @@
     const dur = Math.max(1, tl.duration_ms || 1);
     const canvas = document.getElementById("scene-canvas");
 
-    // Scene entrance & exit smooth fade (220ms fade-in, 180ms fade-out)
-    const enterP = easeOutCubic(localMs / 220);
-    const exitP = localMs > dur - 180 ? clamp((dur - localMs) / 180, 0, 1) : 1;
-    canvas.style.opacity = String(clamp(Math.min(enterP, exitP), 0, 1));
+    if (sc.template === "slide_deck") {
+      // Zero-black native PPT dual-layer slide transition
+      canvas.style.opacity = "1";
+      const prevLayer = document.getElementById("deck-prev-layer");
+      const currLayer = document.getElementById("deck-curr-layer");
+      const trStyle = sc._transition || "fade";
+      const trMs = prevLayer && trStyle !== "none" ? Math.max(0, Number(sc._transition_ms ?? 420)) : 0;
+
+      if (currLayer) {
+        if (prevLayer && trMs > 0 && localMs < trMs) {
+          const p = easeInOutCubic(localMs / trMs);
+          prevLayer.style.display = "block";
+          prevLayer.style.opacity = "1";
+          prevLayer.style.transform = "none";
+          prevLayer.style.filter = "none";
+          currLayer.style.opacity = "1";
+          currLayer.style.transform = "none";
+          currLayer.style.clipPath = "none";
+          currLayer.style.boxShadow = "none";
+
+          if (trStyle === "push") {
+            prevLayer.style.transform = `translateX(${(-p * 100).toFixed(3)}%)`;
+            currLayer.style.transform = `translateX(${((1 - p) * 100).toFixed(3)}%)`;
+          } else if (trStyle === "cover") {
+            prevLayer.style.transform = `scale(${(1 - p * 0.025).toFixed(4)})`;
+            prevLayer.style.filter = `brightness(${(1 - p * 0.14).toFixed(3)})`;
+            currLayer.style.transform = `translateX(${((1 - p) * 100).toFixed(3)}%)`;
+            currLayer.style.boxShadow = "-24px 0 48px rgba(0, 0, 0, 0.28)";
+          } else if (trStyle === "wipe") {
+            currLayer.style.clipPath = `inset(0 ${((1 - p) * 100).toFixed(3)}% 0 0)`;
+          } else if (trStyle === "zoom") {
+            prevLayer.style.transform = `scale(${(1 + p * 0.045).toFixed(4)})`;
+            currLayer.style.opacity = String(clamp(p, 0, 1));
+            currLayer.style.transform = `scale(${(0.95 + p * 0.05).toFixed(4)})`;
+          } else {
+            // Default "fade" (pure crossfade over outgoing slide: zero black dip)
+            currLayer.style.opacity = String(clamp(p, 0, 1));
+          }
+        } else {
+          if (prevLayer) {
+            prevLayer.style.display = "none";
+            prevLayer.style.transform = "none";
+            prevLayer.style.filter = "none";
+          }
+          currLayer.style.opacity = "1";
+          currLayer.style.transform = "none";
+          currLayer.style.clipPath = "none";
+          currLayer.style.boxShadow = "none";
+        }
+      }
+
+      // Sync optional live HTML5 video element in Web Workbench preview
+      const liveVid = document.getElementById("deck-live-video");
+      if (liveVid && liveVid.readyState >= 1 && isFinite(liveVid.duration) && liveVid.duration > 0) {
+        const targetSec = Math.min(liveVid.duration - 0.02, Math.max(0, localMs / 1000));
+        if (Math.abs(liveVid.currentTime - targetSec) > 0.08) {
+          try { liveVid.currentTime = targetSec; } catch (_) {}
+        }
+      }
+    } else {
+      // Non-PPT dynamic templates: crisp entrance, zero fade-to-black exit dip
+      const enterP = easeOutCubic(localMs / 220);
+      canvas.style.opacity = String(clamp(enterP, 0, 1));
+    }
 
     // Top overall video progress bar
     const totalScenes = Math.max(1, state.cfg.total_scenes || 1);
@@ -375,25 +486,69 @@
       }
     });
 
+    // Within-slide PPT click-step crossfade (zero black flash)
+    const stepImgs = canvas.querySelectorAll(".deck-step-img");
+    if (sc.template === "slide_deck" && stepImgs.length > 1) {
+      const scBeats = sc.beats || [];
+      let activeIdx = 0;
+      for (let i = 0; i < beats.length; i++) {
+        if (localMs >= beats[i].local_start_ms) activeIdx = i;
+      }
+      const stepSrcFor = (idx) => (scBeats[idx] && scBeats[idx].slide_image) || sc.slide_image || "";
+      const currSrc = stepSrcFor(activeIdx);
+      const prevSrc = activeIdx > 0 ? stepSrcFor(activeIdx - 1) : "";
+      const activeBeatTl = beats[activeIdx];
+      const stepFadeMs = 260;
+      const inStepFade =
+        prevSrc &&
+        prevSrc !== currSrc &&
+        activeBeatTl &&
+        localMs >= activeBeatTl.local_start_ms &&
+        localMs < activeBeatTl.local_start_ms + stepFadeMs;
+      const stepP = inStepFade ? easeOutCubic((localMs - activeBeatTl.local_start_ms) / stepFadeMs) : 1;
+
+      stepImgs.forEach((imgEl) => {
+        const src = imgEl.getAttribute("data-step-src") || "";
+        if (src === currSrc) {
+          imgEl.style.opacity = String(clamp(stepP, 0, 1));
+          imgEl.style.zIndex = "2";
+        } else if (inStepFade && src === prevSrc) {
+          imgEl.style.opacity = "1";
+          imgEl.style.zIndex = "1";
+        } else {
+          imgEl.style.opacity = "0";
+          imgEl.style.zIndex = "0";
+        }
+      });
+    }
+
     // Update slide_deck spotlight if present
     const spotEl = document.getElementById("deck-spotlight");
     if (spotEl) {
       const sp = activeBeat?.spotlight;
       if (sp) {
         const p = easeOutCubic((localMs - activeBeat.local_start_ms) / Math.max(1, activeBeat.anim_end_ms - activeBeat.local_start_ms));
-        const image = canvas.querySelector('.deck-img-box img');
-        const box = image.parentElement;
-        const scale = Math.min(box.clientWidth / (image.naturalWidth || box.clientWidth), box.clientHeight / (image.naturalHeight || box.clientHeight));
-        const width = (image.naturalWidth || box.clientWidth) * scale;
-        const height = (image.naturalHeight || box.clientHeight) * scale;
-        const previous = beats.slice(0, beats.indexOf(activeBeat)).reverse().find(b => b.spotlight)?.spotlight;
-        const rect = previous ? Object.fromEntries(['x', 'y', 'w', 'h'].map(key => [key, previous[key] + (sp[key] - previous[key]) * p])) : sp;
-        spotEl.style.display = "block";
-        spotEl.style.left = `${(box.clientWidth - width) / 2 + rect.x * width / 100}px`;
-        spotEl.style.top = `${(box.clientHeight - height) / 2 + rect.y * height / 100}px`;
-        spotEl.style.width = `${rect.w * width / 100}px`;
-        spotEl.style.height = `${rect.h * height / 100}px`;
-        spotEl.style.opacity = String(previous ? 1 : clamp(p, 0, 1));
+        const image =
+          canvas.querySelector("#deck-curr-layer .deck-step-img[style*='z-index: 2']") ||
+          canvas.querySelector("#deck-curr-layer img") ||
+          canvas.querySelector("#deck-curr-layer video") ||
+          canvas.querySelector(".deck-img-box img");
+        const box = image ? image.parentElement : null;
+        if (image && box) {
+          const natW = image.naturalWidth || image.videoWidth || box.clientWidth;
+          const natH = image.naturalHeight || image.videoHeight || box.clientHeight;
+          const scale = Math.min(box.clientWidth / natW, box.clientHeight / natH);
+          const width = natW * scale;
+          const height = natH * scale;
+          const previous = beats.slice(0, beats.indexOf(activeBeat)).reverse().find(b => b.spotlight)?.spotlight;
+          const rect = previous ? Object.fromEntries(['x', 'y', 'w', 'h'].map(key => [key, previous[key] + (sp[key] - previous[key]) * p])) : sp;
+          spotEl.style.display = "block";
+          spotEl.style.left = `${(box.clientWidth - width) / 2 + rect.x * width / 100}px`;
+          spotEl.style.top = `${(box.clientHeight - height) / 2 + rect.y * height / 100}px`;
+          spotEl.style.width = `${rect.w * width / 100}px`;
+          spotEl.style.height = `${rect.h * height / 100}px`;
+          spotEl.style.opacity = String(previous ? 1 : clamp(p, 0, 1));
+        }
       } else {
         spotEl.style.display = "none";
       }

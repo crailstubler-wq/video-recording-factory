@@ -206,6 +206,21 @@
                   <span>语速</span>
                   <input id="meta-tts-speed" type="number" min="0.7" max="1.4" step="0.05" value="1.0" />
                 </label>
+                <label class="field-compact" for="meta-transition">
+                  <span>翻页切换</span>
+                  <select id="meta-transition">
+                    <option value="fade">平滑淡化</option>
+                    <option value="push">向左推进</option>
+                    <option value="cover">滑入覆盖</option>
+                    <option value="wipe">横向擦除</option>
+                    <option value="zoom">缩放叠化</option>
+                    <option value="none">无动画直切</option>
+                  </select>
+                </label>
+                <label class="field-compact" for="meta-transition-ms">
+                  <span>时长(ms)</span>
+                  <input id="meta-transition-ms" type="number" min="0" max="1500" step="50" value="420" style="width:74px;" />
+                </label>
               </div>
 
               <div class="toolbar-row toolbar-row-actions">

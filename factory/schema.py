@@ -23,6 +23,8 @@ TemplateType = Literal[
 ]
 AspectRatioType = Literal["16:9", "9:16"]
 ThemeType = Literal["tech-dark", "biz-light", "warm-paper"]
+TransitionType = Literal["fade", "push", "cover", "wipe", "zoom", "none"]
+SceneTransitionType = Literal["auto", "fade", "push", "cover", "wipe", "zoom", "none"]
 
 
 class TTSOptions(BaseModel):
@@ -45,6 +47,8 @@ class ScriptMeta(BaseModel):
     aspect_ratio: AspectRatioType = "16:9"
     fps: int = Field(default=30, ge=24, le=60)
     theme: ThemeType = "tech-dark"
+    transition: TransitionType = "fade"
+    transition_ms: int = Field(default=420, ge=0, le=1500)
     tts: TTSOptions = Field(default_factory=TTSOptions)
     pacing: PacingOptions = Field(default_factory=PacingOptions)
 
@@ -90,6 +94,7 @@ class Beat(BaseModel):
     id: str
     reveal_index: Optional[int] = None
     target: str = ""
+    slide_image: str = ""
     spotlight: Optional[SpotlightRect] = None
     highlight_lines: List[int] = Field(default_factory=list)
     lines: List[SpokenLine] = Field(min_length=1)
@@ -119,7 +124,10 @@ class Scene(BaseModel):
     subtitle: str = ""
     # slide_deck fields
     slide_image: str = ""
+    slide_video: str = ""
     framing: Literal["safe", "full"] = "full"
+    transition: SceneTransitionType = "auto"
+    transition_ms: Optional[int] = Field(default=None, ge=0, le=1500)
     # split_media fields
     media_path: str = ""
     media_caption: str = ""
@@ -149,8 +157,8 @@ class Scene(BaseModel):
 
     @model_validator(mode="after")
     def check_template_requirements(self) -> "Scene":
-        if self.template == "slide_deck" and not self.slide_image.strip():
-            raise ValueError(f"Scene '{self.id}' 使用 slide_deck 模板时必须指定 slide_image")
+        if self.template == "slide_deck" and not self.slide_image.strip() and not self.slide_video.strip():
+            raise ValueError(f"Scene '{self.id}' 使用 slide_deck 模板时必须指定 slide_image 或 slide_video")
         if self.template == "split_media" and not self.media_path.strip():
             raise ValueError(f"Scene '{self.id}' 使用 split_media 模板时必须指定 media_path")
         return self

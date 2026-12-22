@@ -34,8 +34,16 @@ from factory.web.jobs import BuildJobManager
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
 PPT_EXTS = {".pptx", ".pdf"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a"}
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v"}
 UPLOAD_DOC_IMG_EXTS = DOC_EXTS | IMG_EXTS | {".pptx"}
-ALLOWED_FILE_PREFIXES = ("inputs/", "work/ppt_slides/", "work/ppt_assets/", "work/preview_audio/", "output/")
+ALLOWED_FILE_PREFIXES = (
+    "inputs/",
+    "work/ppt_slides/",
+    "work/ppt_assets/",
+    "work/slide_videos/",
+    "work/preview_audio/",
+    "output/",
+)
 
 ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY"}
 ENV_MANAGED_KEYS = [
@@ -398,6 +406,76 @@ def create_app(
         detail = _project_detail(pdir)
         detail["uploaded"] = saved
         return jsonify(detail)
+
+    @app.post("/api/projects/<slug>/upload-slide-video")
+    def api_upload_slide_video(slug: str):
+        import subprocess
+
+        pdir = _project_dir(slug, must_exist=True)
+        f = request.files.get("file")
+        if not f or not f.filename:
+            raise ValueError("请选择要上传的单页动画视频（支持 .mp4 / .mov / .webm）")
+        scene_id = re.sub(r"[^A-Za-z0-9_-]", "", str(request.form.get("scene_id") or "scene")) or "scene"
+        safe_name = _sanitize_filename(f.filename, VIDEO_EXTS)
+        vid_dir = pdir / "work" / "slide_videos"
+        vid_dir.mkdir(parents=True, exist_ok=True)
+        dst = (vid_dir / f"{scene_id}_{safe_name}").resolve()
+        if not dst.is_relative_to(vid_dir.resolve()):
+            raise ValueError("视频文件名非法")
+        f.save(dst)
+
+        # Probe duration and extract a poster frame for stage thumbnail/fallback
+        dur_sec = 0.0
+        try:
+            out = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(dst),
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            dur_sec = round(float(out), 2) if out else 0.0
+        except Exception:
+            dur_sec = 0.0
+
+        poster_rel = ""
+        poster_path = vid_dir / f"{dst.stem}_poster.png"
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(dst),
+                    "-frames:v",
+                    "1",
+                    str(poster_path),
+                ],
+                check=True,
+                timeout=30,
+            )
+            if poster_path.is_file():
+                poster_rel = poster_path.relative_to(pdir).as_posix()
+        except Exception:
+            poster_rel = ""
+
+        return jsonify(
+            {
+                "slide_video": dst.relative_to(pdir).as_posix(),
+                "poster_image": poster_rel,
+                "duration_sec": dur_sec,
+                "asset_version": int(dst.stat().st_mtime * 1000),
+            }
+        )
 
     @app.post("/api/projects/<slug>/ingest-ppt")
     def api_ingest_ppt(slug: str):

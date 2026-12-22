@@ -527,8 +527,35 @@ body.safe-deck #subtitle-band {
   border-radius: 0;
   box-shadow: none;
   background: transparent;
+  overflow: hidden;
+  position: relative;
 }
-.deck-img-box img { border-radius: 0; }
+.deck-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  will-change: transform, opacity, clip-path;
+}
+.deck-prev-layer {
+  z-index: 1;
+}
+.deck-curr-layer {
+  z-index: 2;
+}
+.deck-img-box img,
+.deck-img-box video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 0;
+}
+.deck-spotlight {
+  z-index: 5;
+}
 body:not(.aspect-9-16) .flow-node + .flow-node { position: relative; }
 body:not(.aspect-9-16) .flow-node + .flow-node::before {
   content: '→'; position: absolute; left: -23px; top: 45%; color: var(--accent); z-index: 1;
