@@ -4,6 +4,7 @@ import base64
 import html
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -516,17 +517,26 @@ def _extract_pptx_slide_elements(
 
 
 def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
-    """Convert PPTX to PDF via headless LibreOffice with macOS user/system fonts bridged into UserInstallation."""
+    """Convert PPTX to PDF via headless LibreOffice with macOS fonts + CJK Fontconfig fallback."""
     lo_profile = out_dir / "lo_profile"
     fonts_dir = lo_profile / "user" / "fonts"
     fonts_dir.mkdir(parents=True, exist_ok=True)
+    run_env = os.environ.copy()
+
     if sys.platform == "darwin":
-        font_roots = (
+        font_roots: List[Path] = [
             Path.home() / "Library" / "Fonts",
             Path("/Library/Fonts"),
             Path("/System/Library/Fonts"),
             Path("/System/Library/Fonts/Supplemental"),
-        )
+        ]
+        # macOS 15+ stores PingFang SC, Kaiti, etc. under MobileAsset Font bundles
+        assets_root = Path("/System/Library/AssetsV2")
+        if assets_root.is_dir():
+            for asset_data in assets_root.glob("com_apple_MobileAsset_Font*/*/AssetData"):
+                if asset_data.is_dir():
+                    font_roots.append(asset_data)
+
         seen_names: set[str] = set()
         for src_dir in font_roots:
             if not src_dir.is_dir():
@@ -543,6 +553,72 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
             except OSError:
                 continue
 
+        # Provide a dedicated Fontconfig fallback so even uninstalled/rare Chinese fonts
+        # gracefully fall back to installed CJK sans-serif instead of Latin tofu boxes.
+        fc_cache_dir = Path(tempfile.gettempdir()) / "video_recording_factory_fc_cache"
+        fc_cache_dir.mkdir(parents=True, exist_ok=True)
+        fc_conf = out_dir / "fonts.conf"
+        fc_conf.write_text(
+            f"""<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>{html.escape(str(fonts_dir))}</dir>
+  <cachedir>{html.escape(str(fc_cache_dir))}</cachedir>
+  <alias>
+    <family>sans-serif</family>
+    <prefer>
+      <family>Source Han Sans CN</family>
+      <family>PingFang SC</family>
+      <family>Microsoft YaHei</family>
+      <family>Hiragino Sans GB</family>
+      <family>Heiti SC</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <prefer>
+      <family>Songti SC</family>
+      <family>Source Han Sans CN</family>
+      <family>PingFang SC</family>
+    </prefer>
+  </alias>
+  <match target="pattern">
+    <test qual="any" name="family"><string>等线</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Source Han Sans CN</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>等线 Light</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Source Han Sans CN</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>黑体</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Source Han Sans CN</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>SimHei</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Source Han Sans CN</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>宋体</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Songti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>SimSun</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Songti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <edit name="family" mode="append_last" binding="weak">
+      <string>Source Han Sans CN</string>
+      <string>PingFang SC</string>
+      <string>Hiragino Sans GB</string>
+    </edit>
+  </match>
+</fontconfig>
+""",
+            encoding="utf-8",
+        )
+        run_env["FONTCONFIG_FILE"] = str(fc_conf)
+
     subprocess.run(
         [
             soffice,
@@ -557,6 +633,7 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
         check=True,
         capture_output=True,
         timeout=90,
+        env=run_env,
     )
     converted = out_dir / f"{pptx_path.stem}.pdf"
     return converted if converted.is_file() else None
