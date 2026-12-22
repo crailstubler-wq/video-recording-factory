@@ -375,13 +375,32 @@
 
               <div class="stacked-form">
                 <label class="field-stack" for="set-volc-api-key">
-                  <span>火山豆包 API Key（新版控制台单 Key） <span id="badge-volc-key" class="badge" hidden>已配置</span></span>
-                  <input id="set-volc-api-key" type="password" placeholder="填写后解锁 pro 精品音色与个人声音复刻" autocomplete="off" />
+                  <span>火山豆包语音 API Key（豆包语音控制台） <span id="badge-volc-key" class="badge" hidden>已配置</span></span>
+                  <input id="set-volc-api-key" type="password" placeholder="填写后解锁个人复刻声音与豆包官方音色" autocomplete="off" />
                 </label>
-                <label class="field-stack" for="set-volc-speaker">
-                  <span>火山默认精品音色 ID</span>
-                  <input id="set-volc-speaker" type="text" placeholder="zh_female_vv_uranus_bigtts" />
-                </label>
+
+                <div class="two-col">
+                  <label class="field-stack" for="set-volc-clone-speaker">
+                    <span>我的复刻音色 ID（控制台已训练的 S_xxx）</span>
+                    <input id="set-volc-clone-speaker" type="text" placeholder="如 S_Fea24rEo2（选填）" />
+                  </label>
+                  <label class="field-stack" for="set-volc-speaker">
+                    <span>豆包官方 2.0 音色（需控制台开通合成 2.0）</span>
+                    <input id="set-volc-speaker" list="doubao-speaker-presets" type="text" placeholder="zh_female_vv_uranus_bigtts" />
+                    <datalist id="doubao-speaker-presets">
+                      <option value="zh_female_vv_uranus_bigtts">Vivi 2.0 女声</option>
+                      <option value="zh_male_m191_uranus_bigtts">云舟 2.0 男声</option>
+                      <option value="zh_female_xiaohe_uranus_bigtts">小何 2.0 女声</option>
+                      <option value="zh_male_taocheng_uranus_bigtts">小天 2.0 男声</option>
+                      <option value="zh_female_cancan_uranus_bigtts">知性灿灿 2.0 女声</option>
+                    </datalist>
+                  </label>
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div id="volc-key-probe-result" class="muted" style="margin:0;">保存 Key 后可一键检测「声音复刻 2.0」与「官方合成 2.0」开通状态。</div>
+                  <button id="btn-test-volc-key" type="button" class="btn btn-secondary btn-sm">检测 Key 开通权限</button>
+                </div>
 
                 <details class="advanced-drawer">
                   <summary>高级 / 旧版控制台兼容选项（95% 情况无需修改）</summary>

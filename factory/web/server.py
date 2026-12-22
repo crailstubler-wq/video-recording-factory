@@ -603,7 +603,30 @@ def create_app(
                     "has_demo": has_demo,
                 }
             )
+        env_clone_id = cfg.get("VOLC_CLONE_SPEAKER_ID", "")
+        if env_clone_id and not any(c["speaker_id"] == env_clone_id for c in custom_list):
+            custom_list.insert(
+                0,
+                {
+                    "alias": "my-voice",
+                    "speaker_id": env_clone_id,
+                    "resource_id": cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"),
+                    "is_postpaid_custom": False,
+                    "confirmed_for_production": True,
+                    "has_demo": False,
+                },
+            )
+        volc_configured = bool(cfg.get("VOLC_API_KEY") or (cfg.get("VOLC_APP_ID") and cfg.get("VOLC_ACCESS_KEY")))
+        official_speaker = cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts")
         builtins = [
+            {
+                "profile": "pro",
+                "label": "豆包官方音色（Seed-TTS 2.0）",
+                "provider": "volcengine",
+                "voice": official_speaker,
+                "requires_key": True,
+                "configured": volc_configured,
+            },
             {
                 "profile": "draft",
                 "label": "免费离线语音（macOS 系统）",
@@ -613,21 +636,79 @@ def create_app(
             },
             {
                 "profile": "free",
-                "label": "免费云端语音（Edge TTS，受限时自动降级系统语音）",
+                "label": "免费云端语音（Edge，受限时自动降级）",
                 "provider": "edge",
                 "voice": cfg.get("EDGE_DEFAULT_VOICE", "zh-CN-YunxiNeural"),
                 "requires_key": False,
             },
-            {
-                "profile": "pro",
-                "label": "火山豆包高拟真语音（Seed-TTS 2.0）",
-                "provider": "volcengine",
-                "voice": cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts"),
-                "requires_key": True,
-                "configured": bool(cfg.get("VOLC_API_KEY") or (cfg.get("VOLC_APP_ID") and cfg.get("VOLC_ACCESS_KEY"))),
-            },
         ]
         return jsonify({"builtins": builtins, "cloned": custom_list})
+
+    @app.post("/api/voices/test-key")
+    def api_test_volc_key():
+        import uuid
+        import httpx
+
+        cfg = _cfg()
+        api_key = cfg.get("VOLC_API_KEY")
+        app_id = cfg.get("VOLC_APP_ID")
+        access_key = cfg.get("VOLC_ACCESS_KEY")
+        if not api_key and not (app_id and access_key):
+            return jsonify({"error": "请先在上方填写并保存火山豆包 API Key"}), 400
+
+        base_headers = {"Content-Type": "application/json"}
+        if api_key:
+            base_headers["X-Api-Key"] = api_key
+        else:
+            base_headers["X-Api-App-Id"] = app_id
+            base_headers["X-Api-Access-Key"] = access_key
+
+        clone_spk = cfg.get("VOLC_CLONE_SPEAKER_ID", "")
+        if not clone_spk:
+            reg_entry = cfg.registry.get("my-voice")
+            if reg_entry:
+                clone_spk = reg_entry.get("speaker_id", "")
+        official_spk = cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts")
+
+        def probe(resource_id: str, speaker: str) -> dict:
+            if not speaker:
+                return {"granted": False, "status": 0, "message": "未填写音色 ID"}
+            hdrs = {
+                **base_headers,
+                "X-Api-Resource-Id": resource_id,
+                "X-Api-Request-Id": str(uuid.uuid4()),
+            }
+            payload = {
+                "user": {"uid": "video-factory-check"},
+                "req_params": {
+                    "text": "测试",
+                    "speaker": speaker,
+                    "audio_params": {"format": "pcm", "sample_rate": 24000},
+                },
+            }
+            try:
+                with httpx.stream(
+                    "POST",
+                    "https://openspeech.bytedance.com/api/v3/tts/unidirectional",
+                    headers=hdrs,
+                    json=payload,
+                    timeout=15.0,
+                ) as resp:
+                    if resp.status_code == 200:
+                        return {"granted": True, "status": 200, "message": f"已开通且发声正常（{speaker}）"}
+                    raw = resp.read().decode("utf-8", "replace")
+                    if "not granted" in raw:
+                        return {"granted": False, "status": resp.status_code, "message": "当前 API Key 未开通此资源权限，请在豆包语音控制台勾选开通"}
+                    return {"granted": False, "status": resp.status_code, "message": raw[:180]}
+            except Exception as exc:
+                return {"granted": False, "status": 0, "message": f"连接失败: {type(exc).__name__}"}
+
+        return jsonify(
+            {
+                "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk),
+                "official_2_0": probe(cfg.get("VOLC_RESOURCE_ID", "seed-tts-2.0"), official_spk),
+            }
+        )
 
     @app.post("/api/voices/clone")
     def api_clone_voice():
@@ -715,6 +796,20 @@ def create_app(
             updates[key] = text
 
         _update_dotenv_file(root / ".env", updates, clear_secrets)
+        # Keep my-voice registry synced when user edits VOLC_CLONE_SPEAKER_ID directly in Settings
+        new_clone_spk = updates.get("VOLC_CLONE_SPEAKER_ID", "").strip()
+        if new_clone_spk:
+            cfg = _cfg()
+            existing = cfg.registry.get("my-voice")
+            if not existing or not (existing.get("is_postpaid_custom") and not existing.get("confirmed_for_production")):
+                cfg.registry.register(
+                    alias="my-voice",
+                    speaker_id=new_clone_spk,
+                    resource_id=updates.get("VOLC_CLONE_RESOURCE_ID") or cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"),
+                    is_postpaid_custom=False,
+                    confirmed_for_production=True,
+                    demo_audio_path=existing.get("demo_audio_path", "") if existing else "",
+                )
         return api_get_settings()
 
     return app

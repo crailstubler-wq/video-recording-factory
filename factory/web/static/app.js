@@ -339,12 +339,16 @@ function preferredDefaultVoice() {
 
 function populateVoiceSelects() {
   const options = [];
+  const seenSpeakers = new Set();
   for (const c of state.voices.cloned || []) {
-    const tag = c.is_postpaid_custom && !c.confirmed_for_production ? "（待确认）" : "（我的复刻声音）";
-    options.push({ value: c.alias, label: `${c.alias} ${tag}` });
+    seenSpeakers.add(c.speaker_id);
+    const name = c.alias === "my-voice" ? "我的复刻声音" : `复刻声音 · ${c.alias}`;
+    const suffix = c.is_postpaid_custom && !c.confirmed_for_production ? "（待确认激活）" : `（${c.speaker_id}）`;
+    options.push({ value: c.alias, label: `${name}${suffix}` });
   }
   for (const b of state.voices.builtins || []) {
-    options.push({ value: b.profile, label: `${b.profile} — ${b.label}` });
+    if (b.profile === "pro" && seenSpeakers.has(b.voice)) continue;
+    options.push({ value: b.profile, label: b.label });
   }
 
   const defaultChoice = preferredDefaultVoice();
@@ -1389,12 +1393,12 @@ function renderVoicesTab() {
       (b) => `
       <div class="voice-card">
         <div class="voice-card-top">
-          <strong>${esc(b.profile)}</strong>
+          <strong>${esc(b.label)}</strong>
           <span class="badge ${b.requires_key ? (b.configured ? "badge-ok" : "badge-warn") : "badge-ok"}">${
             b.requires_key ? (b.configured ? "已配置密钥" : "需配置密钥") : "免费即用"
           }</span>
         </div>
-        <div class="muted">${esc(b.label)} · <span class="mono">${esc(b.voice)}</span></div>
+        <div class="muted">默认音色：<span class="mono">${esc(b.voice)}</span></div>
       </div>`
     )
     .join("");
@@ -1406,7 +1410,7 @@ function renderVoicesTab() {
           (c) => `
         <div class="voice-card">
           <div class="voice-card-top">
-            <strong>${esc(c.alias)} <span class="mono muted">(${esc(c.speaker_id)})</span></strong>
+            <strong>${esc(c.alias === "my-voice" ? "我的复刻声音" : c.alias)} <span class="mono muted">(${esc(c.speaker_id)})</span></strong>
             <span class="badge ${c.confirmed_for_production ? "badge-ok" : "badge-warn"}">
               ${c.confirmed_for_production ? "已激活可用" : "待试听确认"}
             </span>
@@ -1420,7 +1424,7 @@ function renderVoicesTab() {
         </div>`
         )
         .join("")
-    : `<div class="muted">暂无个人克隆音色，右侧上传 10~20 秒录音即可复刻。</div>`;
+    : `<div class="muted">暂无个人复刻音色；可在上方直接填写控制台已有的 S_xxx 音色 ID，或在右侧上传 10~20 秒录音新建复刻。</div>`;
 
   $("cloned-voices-list").querySelectorAll("[data-confirm-voice]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1449,6 +1453,7 @@ function renderSettingsPanel() {
     ? `已配置 (${s.VOLC_API_KEY.masked})，留空保持不变`
     : "填写后解锁 pro 精品音色与个人声音复刻";
   $("set-volc-speaker").value = s.VOLC_DEFAULT_SPEAKER?.value || "";
+  $("set-volc-clone-speaker").value = s.VOLC_CLONE_SPEAKER_ID?.value || "";
   $("set-volc-app-id").value = s.VOLC_APP_ID?.value || "";
   $("badge-volc-access").hidden = !s.VOLC_ACCESS_KEY?.configured;
   $("set-volc-access-key").value = "";
@@ -1894,10 +1899,32 @@ function bindEvents() {
     }
   });
 
+  $("btn-test-volc-key").addEventListener("click", async () => {
+    const btn = $("btn-test-volc-key");
+    const out = $("volc-key-probe-result");
+    btn.disabled = true;
+    btn.textContent = "检测中...";
+    try {
+      const res = await api("/api/voices/test-key", { method: "POST" });
+      const cOk = res.clone_2_0?.granted;
+      const oOk = res.official_2_0?.granted;
+      out.innerHTML = `
+        <span class="badge ${cOk ? "badge-ok" : "badge-warn"}">声音复刻 2.0：${cOk ? "可用 ✓" : esc(res.clone_2_0?.message || "未开通")}</span>
+        <span class="badge ${oOk ? "badge-ok" : "badge-warn"}">官方合成 2.0：${oOk ? "可用 ✓" : esc(res.official_2_0?.message || "未开通")}</span>
+      `;
+    } catch (err) {
+      showToast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "检测 Key 开通权限";
+    }
+  });
+
   $("btn-save-settings").addEventListener("click", async () => {
     const values = {
       VOLC_API_KEY: $("set-volc-api-key").value,
       VOLC_DEFAULT_SPEAKER: $("set-volc-speaker").value,
+      VOLC_CLONE_SPEAKER_ID: $("set-volc-clone-speaker").value,
       VOLC_APP_ID: $("set-volc-app-id").value,
       VOLC_ACCESS_KEY: $("set-volc-access-key").value,
       VOLC_CLONE_RESOURCE_ID: $("set-volc-clone-res").value,
