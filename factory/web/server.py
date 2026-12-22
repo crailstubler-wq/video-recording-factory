@@ -706,7 +706,8 @@ def create_app(
         return jsonify(
             {
                 "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk),
-                "official_2_0": probe(cfg.get("VOLC_RESOURCE_ID", "seed-tts-2.0"), official_spk),
+                "official_2_0": probe("seed-tts-2.0", official_spk),
+                "official_3_0": probe("seed-tts-3.0", official_spk),
             }
         )
 

@@ -55,6 +55,7 @@ const state = {
   previewBurnSubs: true,
   playbackVariant: "burned",
   cloneMode: "custom",
+  volcResourceId: "seed-tts-2.0",
   llmMode: "bl_cli",
   currentJobId: null,
   eventSource: null,
@@ -288,6 +289,20 @@ function initStaticControls() {
     onChange(val) {
       state.playbackVariant = val;
       syncPlaybackSource();
+    },
+  });
+
+  // Tab 4: Volcengine official resource ID segmented control (2.0 / 3.0)
+  ctrls.volcResource = createSegmentedControl($("ctrl-volc-resource"), {
+    label: "豆包官方合成版本",
+    value: state.volcResourceId,
+    compact: true,
+    options: [
+      { value: "seed-tts-2.0", label: "Seed-TTS 2.0" },
+      { value: "seed-tts-3.0", label: "Seed-TTS 3.0" },
+    ],
+    onChange(val) {
+      state.volcResourceId = val;
     },
   });
 
@@ -1452,7 +1467,17 @@ function renderSettingsPanel() {
   $("set-volc-api-key").placeholder = volcConfigured
     ? `已配置 (${s.VOLC_API_KEY.masked})，留空保持不变`
     : "填写后解锁 pro 精品音色与个人声音复刻";
-  $("set-volc-speaker").value = s.VOLC_DEFAULT_SPEAKER?.value || "";
+  const currentSpeaker = s.VOLC_DEFAULT_SPEAKER?.value || "zh_male_m191_uranus_bigtts";
+  const presetSel = $("set-volc-speaker-preset");
+  const hasPreset = [...presetSel.options].some((o) => o.value === currentSpeaker && o.value !== "__custom__");
+  presetSel.value = hasPreset ? currentSpeaker : "__custom__";
+  $("volc-custom-speaker-wrap").hidden = hasPreset;
+  $("set-volc-speaker").value = currentSpeaker;
+
+  const savedRes = (s.VOLC_RESOURCE_ID?.value || "seed-tts-2.0").trim();
+  state.volcResourceId = savedRes === "seed-tts-3.0" ? "seed-tts-3.0" : "seed-tts-2.0";
+  ctrls.volcResource.setValue(state.volcResourceId);
+
   $("set-volc-clone-speaker").value = s.VOLC_CLONE_SPEAKER_ID?.value || "";
   $("set-volc-app-id").value = s.VOLC_APP_ID?.value || "";
   $("badge-volc-access").hidden = !s.VOLC_ACCESS_KEY?.configured;
@@ -1899,6 +1924,13 @@ function bindEvents() {
     }
   });
 
+  $("set-volc-speaker-preset").addEventListener("change", (e) => {
+    const val = e.target.value;
+    const isCustom = val === "__custom__";
+    $("volc-custom-speaker-wrap").hidden = !isCustom;
+    if (!isCustom) $("set-volc-speaker").value = val;
+  });
+
   $("btn-test-volc-key").addEventListener("click", async () => {
     const btn = $("btn-test-volc-key");
     const out = $("volc-key-probe-result");
@@ -1907,10 +1939,12 @@ function bindEvents() {
     try {
       const res = await api("/api/voices/test-key", { method: "POST" });
       const cOk = res.clone_2_0?.granted;
-      const oOk = res.official_2_0?.granted;
+      const o2Ok = res.official_2_0?.granted;
+      const o3Ok = res.official_3_0?.granted;
       out.innerHTML = `
-        <span class="badge ${cOk ? "badge-ok" : "badge-warn"}">声音复刻 2.0：${cOk ? "可用 ✓" : esc(res.clone_2_0?.message || "未开通")}</span>
-        <span class="badge ${oOk ? "badge-ok" : "badge-warn"}">官方合成 2.0：${oOk ? "可用 ✓" : esc(res.official_2_0?.message || "未开通")}</span>
+        <span class="badge ${cOk ? "badge-ok" : "badge-warn"}">声音复刻 2.0：${cOk ? "可用 ✓" : "未开通"}</span>
+        <span class="badge ${o2Ok ? "badge-ok" : "badge-warn"}">合成 2.0：${o2Ok ? "可用 ✓" : "未开通"}</span>
+        <span class="badge ${o3Ok ? "badge-ok" : "badge-warn"}">合成 3.0：${o3Ok ? "可用 ✓" : "未开通"}</span>
       `;
     } catch (err) {
       showToast(err.message, "err");
@@ -1921,9 +1955,12 @@ function bindEvents() {
   });
 
   $("btn-save-settings").addEventListener("click", async () => {
+    const presetVal = $("set-volc-speaker-preset").value;
+    const chosenSpeaker = presetVal === "__custom__" ? $("set-volc-speaker").value.trim() : presetVal;
     const values = {
       VOLC_API_KEY: $("set-volc-api-key").value,
-      VOLC_DEFAULT_SPEAKER: $("set-volc-speaker").value,
+      VOLC_RESOURCE_ID: state.volcResourceId,
+      VOLC_DEFAULT_SPEAKER: chosenSpeaker,
       VOLC_CLONE_SPEAKER_ID: $("set-volc-clone-speaker").value,
       VOLC_APP_ID: $("set-volc-app-id").value,
       VOLC_ACCESS_KEY: $("set-volc-access-key").value,
