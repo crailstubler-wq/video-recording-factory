@@ -217,8 +217,19 @@ class TestWebWorkbench(unittest.TestCase):
             self.assertEqual(ppt_res.status_code, 200, ppt_res.get_json())
             ppt_json = ppt_res.get_json()
             self.assertTrue(ppt_json["is_ppt_deck"])
+            self.assertIsNotNone(ppt_json["ppt_meta"])
+            self.assertEqual(ppt_json["ppt_meta"]["notes_slides"], 1)
             self.assertEqual(ppt_json["script"]["scenes"][0]["template"], "slide_deck")
             self.assertTrue(any("简化重绘" in w for w in ppt_json["warnings"]))
+
+            # PPT course narration endpoint preserves notes when notes_policy=preserve_notes
+            nar_res = client.post(
+                "/api/projects/演示项目-01/narrate-ppt",
+                json={"notes_policy": "preserve_notes", "style": "lecture"},
+            )
+            self.assertEqual(nar_res.status_code, 200, nar_res.get_json())
+            self.assertEqual(nar_res.get_json()["narration_summary"]["preserved_notes_scenes"], 1)
+            self.assertEqual(nar_res.get_json()["narration_summary"]["generated_scenes"], 0)
 
             # Voice clone + demo audio + confirm flow
             fake_clone = MagicMock(status_code=200, headers={"X-Tt-Logid": "web-clone-1"})

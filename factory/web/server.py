@@ -24,6 +24,7 @@ from factory.config import FactoryConfig, VoiceRegistry, parse_dotenv
 from factory.draft_gen import generate_draft_from_inputs
 from factory.ingest import DOC_EXTS, IMG_EXTS, ingest_project_inputs
 from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
+from factory.ppt_narrator import generate_ppt_course_narration, load_ppt_structure
 from factory.preview import render_script_preview
 from factory.schema import VideoScript, load_script, save_script
 from factory.tts.volc_clone import clone_personal_voice
@@ -244,9 +245,35 @@ def create_app(
             and all(sc.get("template") == "slide_deck" for sc in script_data["scenes"])
         )
 
+        ppt_struct = load_ppt_structure(pdir)
+        ppt_meta = None
+        if ppt_struct:
+            slides_list = ppt_struct.get("slides") or []
+            notes_count = sum(1 for s in slides_list if s.get("has_notes"))
+            ocr_count = sum(1 for s in slides_list if s.get("used_ocr"))
+            ppt_meta = {
+                "source_file": ppt_struct.get("source_file", ""),
+                "render_method": ppt_struct.get("render_method", ""),
+                "approximate_render": bool(ppt_struct.get("approximate_render")),
+                "total_slides": len(slides_list),
+                "notes_slides": notes_count,
+                "missing_notes_slides": max(0, len(slides_list) - notes_count),
+                "ocr_slides": ocr_count,
+                "slides_meta": {
+                    s["scene_id"]: {
+                        "has_notes": bool(s.get("has_notes")),
+                        "used_ocr": bool(s.get("used_ocr")),
+                        "element_count": len(s.get("elements") or []),
+                    }
+                    for s in slides_list
+                    if isinstance(s, dict) and s.get("scene_id")
+                },
+            }
+
         return {
             "slug": slug,
             "is_ppt_deck": is_ppt_deck,
+            "ppt_meta": ppt_meta,
             "inputs": inputs_files,
             "slides": slides,
             "ingested_context": ctx_path.read_text(encoding="utf-8") if ctx_path.is_file() else "",
@@ -478,6 +505,38 @@ def create_app(
         pdir = _project_dir(slug, must_exist=True)
         restore_polish_backup(pdir)
         return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/narrate-ppt")
+    def api_narrate_ppt(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        script_path = pdir / "script.yaml"
+        if not script_path.is_file():
+            raise FileNotFoundError("请先导入 PPT 课件后再生成课程讲稿")
+        body = request.get_json(silent=True) or {}
+        style = str(body.get("style") or "lecture").strip()
+        notes_policy = str(body.get("notes_policy") or "preserve_notes").strip()
+        if notes_policy not in ("preserve_notes", "rewrite_all"):
+            raise ValueError("notes_policy 仅支持 preserve_notes 或 rewrite_all")
+        auto_spotlight = bool(body.get("auto_spotlight", True))
+        scene_id = str(body.get("scene_id") or "").strip()
+
+        script = load_script(script_path)
+        try:
+            _, summary = generate_ppt_course_narration(
+                script,
+                pdir,
+                config=_cfg(),
+                style=style,
+                notes_policy=notes_policy,
+                auto_spotlight=auto_spotlight,
+                scene_id=scene_id,
+            )
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 502
+
+        detail = _project_detail(pdir)
+        detail["narration_summary"] = summary
+        return jsonify(detail)
 
     @app.post("/api/projects/<slug>/preview-scene-audio")
     def api_preview_scene_audio(slug: str):

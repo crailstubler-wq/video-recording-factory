@@ -3,13 +3,15 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Iterable, List, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import fitz
 from PIL import Image
@@ -18,6 +20,7 @@ from pptx import Presentation
 from pptx.enum.dml import MSO_FILL
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
+from factory.ocr import ocr_image_offline
 from factory.schema import Beat, Scene, ScriptMeta, SpokenLine, TTSOptions, VideoScript, save_script
 
 CHROME_MAC_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -393,6 +396,143 @@ def _render_pptx_via_chrome(prs: Presentation, out_dir: Path, target_size: Tuple
     return paths
 
 
+def _clamp_bbox(x: float, y: float, w: float, h: float) -> Dict[str, float]:
+    cx = max(0.0, min(99.0, x))
+    cy = max(0.0, min(99.0, y))
+    cw = max(1.0, min(100.0 - cx, w))
+    ch = max(1.0, min(100.0 - cy, h))
+    return {
+        "x": round(cx, 1),
+        "y": round(cy, 1),
+        "w": round(cw, 1),
+        "h": round(ch, 1),
+    }
+
+
+def _extract_chart_summary(shape) -> str:
+    try:
+        chart = shape.chart
+    except Exception:
+        return ""
+    parts: List[str] = []
+    try:
+        if chart.has_title and chart.chart_title and chart.chart_title.has_text_frame:
+            t = re.sub(r"\s+", " ", chart.chart_title.text_frame.text).strip()
+            if t:
+                parts.append(f"图表「{t}」")
+    except Exception:
+        pass
+    try:
+        plots = list(chart.plots)
+        if plots:
+            plot = plots[0]
+            cats = [str(c).strip() for c in (getattr(plot, "categories", None) or [])][:12]
+            series_strs: List[str] = []
+            for idx, ser in enumerate(list(plot.series)[:6], start=1):
+                sname = str(getattr(ser, "name", "") or f"系列{idx}").strip()
+                vals = [v for v in (getattr(ser, "values", None) or [])][:12]
+                if cats and len(cats) == len(vals):
+                    pairs = [f"{c}={v}" for c, v in zip(cats, vals) if v is not None]
+                    if pairs:
+                        series_strs.append(f"{sname}: {', '.join(pairs)}")
+                elif vals:
+                    non_null = [str(v) for v in vals if v is not None]
+                    if non_null:
+                        series_strs.append(f"{sname}: {', '.join(non_null)}")
+            if series_strs:
+                parts.append("；".join(series_strs))
+    except Exception:
+        pass
+    return " ".join(parts).strip() or "内嵌数据图表"
+
+
+def _extract_pptx_slide_elements(
+    shapes,
+    sw: float,
+    sh: float,
+    title_shape,
+    transform: Tuple[float, float, float, float, float, float] = (0.0, 0.0, 1.0, 1.0, 0.0, 0.0),
+    out: Optional[List[dict]] = None,
+) -> List[dict]:
+    if out is None:
+        out = []
+    ch_ox, ch_oy, sx, sy, dst_ox, dst_oy = transform
+    for shp in shapes:
+        if shp.shape_type == MSO_SHAPE_TYPE.GROUP and hasattr(shp, "shapes"):
+            child_tf = _group_child_transform(shp, transform)
+            _extract_pptx_slide_elements(shp.shapes, sw, sh, title_shape, child_tf, out)
+            continue
+
+        raw_left = dst_ox + (float(shp.left or 0) - ch_ox) * sx
+        raw_top = dst_oy + (float(shp.top or 0) - ch_oy) * sy
+        raw_width = float(shp.width or 0) * sx
+        raw_height = float(shp.height or 0) * sy
+        if raw_width <= 0 or raw_height <= 0:
+            continue
+        bbox = _clamp_bbox(
+            (raw_left / max(sw, 1.0)) * 100.0,
+            (raw_top / max(sh, 1.0)) * 100.0,
+            (raw_width / max(sw, 1.0)) * 100.0,
+            (raw_height / max(sh, 1.0)) * 100.0,
+        )
+
+        kind = ""
+        text_summary = ""
+        if getattr(shp, "has_chart", False):
+            kind = "chart"
+            text_summary = _extract_chart_summary(shp)
+        elif getattr(shp, "has_table", False):
+            kind = "table"
+            rows_txt = []
+            for row in shp.table.rows:
+                cells = [
+                    re.sub(r"\s+", " ", c.text).strip()
+                    for c in row.cells
+                    if not getattr(c, "is_spanned", False) and c.text and c.text.strip()
+                ]
+                if cells:
+                    rows_txt.append(" | ".join(cells))
+            text_summary = "；".join(rows_txt[:8])
+        elif getattr(shp, "has_text_frame", False):
+            lines = [re.sub(r"\s+", " ", p.text).strip() for p in shp.text_frame.paragraphs if p.text and p.text.strip()]
+            if lines:
+                kind = "title" if (title_shape is not None and shp == title_shape) else "text"
+                text_summary = " / ".join(lines)
+        elif shp.shape_type == MSO_SHAPE_TYPE.PICTURE or hasattr(shp, "image"):
+            kind = "picture"
+            alt = re.sub(r"\s+", " ", getattr(shp, "name", "") or "").strip()
+            text_summary = f"配图元素（{alt}）" if alt else "配图元素"
+
+        if kind and text_summary:
+            out.append(
+                {
+                    "id": f"el_{len(out) + 1:02d}",
+                    "kind": kind,
+                    "text": text_summary[:400],
+                    "bbox": bbox,
+                }
+            )
+    return out
+
+
+def _convert_pptx_via_keynote(pptx_path: Path, out_pdf: Path) -> bool:
+    """Use macOS Keynote AppleScript headless export when Keynote is installed."""
+    if sys.platform != "darwin" or not Path("/Applications/Keynote.app").exists():
+        return False
+    script = (
+        f'tell application "Keynote"\n'
+        f'  set doc to open POSIX file "{pptx_path}"\n'
+        f'  export doc to POSIX file "{out_pdf}" as PDF\n'
+        f'  close doc saving no\n'
+        f'end tell\n'
+    )
+    try:
+        res = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=60)
+        return res.returncode == 0 and out_pdf.is_file()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _build_fallback_draft_text(title: str, body_items: List[str]) -> str:
     segments: List[str] = []
     for raw in [title, *body_items[:4]]:
@@ -420,18 +560,66 @@ def ingest_ppt_preserve(
     ext = deck_path.suffix.lower()
 
     slide_texts: List[Tuple[str, List[str], str]] = []
+    slide_elements_list: List[List[dict]] = []
+    slide_used_ocr: List[bool] = []
     slide_pngs: List[Path] = []
     approximate_render = False
+    render_method = "pdf"
 
     if ext == ".pdf":
+        render_method = "pdf"
         slide_pngs = _render_pdf_pages_to_png(deck_path, slides_out_dir)
         doc = fitz.open(deck_path)
         try:
-            for page in doc:
-                lines = [ln.strip() for ln in page.get_text("text").splitlines() if ln.strip()]
+            for idx, page in enumerate(doc):
+                pw = max(float(page.rect.width), 1.0)
+                ph = max(float(page.rect.height), 1.0)
+                blocks = page.get_text("blocks") or []
+                elements: List[dict] = []
+                lines: List[str] = []
+                for blk in sorted(blocks, key=lambda b: (round(b[1], 1), round(b[0], 1))):
+                    if len(blk) < 5:
+                        continue
+                    txt = re.sub(r"\s+", " ", str(blk[4])).strip()
+                    if not txt:
+                        continue
+                    lines.append(txt)
+                    bbox = _clamp_bbox(
+                        (float(blk[0]) / pw) * 100.0,
+                        (float(blk[1]) / ph) * 100.0,
+                        ((float(blk[2]) - float(blk[0])) / pw) * 100.0,
+                        ((float(blk[3]) - float(blk[1])) / ph) * 100.0,
+                    )
+                    elements.append(
+                        {
+                            "id": f"el_{len(elements) + 1:02d}",
+                            "kind": "title" if len(elements) == 0 else "text",
+                            "text": txt[:400],
+                            "bbox": bbox,
+                        }
+                    )
+
+                used_ocr = False
+                if len("".join(lines)) < 4 and idx < len(slide_pngs):
+                    ocr_blocks = ocr_image_offline(slide_pngs[idx])
+                    if ocr_blocks:
+                        used_ocr = True
+                        lines = [str(b["text"]) for b in ocr_blocks]
+                        elements = [
+                            {
+                                "id": f"el_{i:02d}",
+                                "kind": "title" if i == 1 else "text",
+                                "text": str(b["text"])[:400],
+                                "bbox": b["bbox"],
+                            }
+                            for i, b in enumerate(ocr_blocks, start=1)
+                        ]
+
                 raw_title = lines[0] if lines else ""
                 body = lines[1:] if len(lines) > 1 else []
                 slide_texts.append((raw_title, body, ""))
+                slide_elements_list.append(elements)
+                slide_used_ocr.append(used_ocr)
         finally:
             doc.close()
     elif ext == ".pptx":
@@ -439,6 +627,8 @@ def ingest_ppt_preserve(
         expected_slides = len(prs.slides)
         if expected_slides == 0:
             raise ValueError(f"PPTX 课件没有任何幻灯片页: {deck_path}")
+        sw = float(prs.slide_width or 12192000)
+        sh = float(prs.slide_height or 6858000)
         for slide in prs.slides:
             raw_title = ""
             if slide.shapes.title and slide.shapes.title.text.strip():
@@ -447,7 +637,11 @@ def ingest_ppt_preserve(
             for shp in _iter_leaf_shapes(slide.shapes):
                 if slide.shapes.title is not None and shp == slide.shapes.title:
                     continue
-                if getattr(shp, "has_text_frame", False):
+                if getattr(shp, "has_chart", False):
+                    chart_desc = _extract_chart_summary(shp)
+                    if chart_desc:
+                        body.append(chart_desc)
+                elif getattr(shp, "has_text_frame", False):
                     for para in shp.text_frame.paragraphs:
                         t = para.text.strip()
                         if t:
@@ -465,6 +659,8 @@ def ingest_ppt_preserve(
             if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
                 notes = slide.notes_slide.notes_text_frame.text.strip()
             slide_texts.append((raw_title, body, notes))
+            slide_elements_list.append(_extract_pptx_slide_elements(slide.shapes, sw, sh, slide.shapes.title))
+            slide_used_ocr.append(False)
 
         companion_pdf = deck_path.with_suffix(".pdf")
         soffice = shutil.which("soffice") or shutil.which("libreoffice")
@@ -472,6 +668,7 @@ def ingest_ppt_preserve(
             try:
                 if _pdf_page_count(companion_pdf) == expected_slides:
                     slide_pngs = _render_pdf_pages_to_png(companion_pdf, slides_out_dir)
+                    render_method = "companion_pdf"
             except Exception:
                 slide_pngs = []
         if not slide_pngs and soffice:
@@ -486,10 +683,21 @@ def ingest_ppt_preserve(
                     converted = Path(tmp_pdf_dir) / f"{deck_path.stem}.pdf"
                     if converted.exists() and _pdf_page_count(converted) == expected_slides:
                         slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
+                        render_method = "libreoffice"
+            except Exception:
+                slide_pngs = []
+        if not slide_pngs:
+            try:
+                with tempfile.TemporaryDirectory() as tmp_kn_dir:
+                    kn_pdf = Path(tmp_kn_dir) / f"{deck_path.stem}.pdf"
+                    if _convert_pptx_via_keynote(deck_path, kn_pdf) and _pdf_page_count(kn_pdf) == expected_slides:
+                        slide_pngs = _render_pdf_pages_to_png(kn_pdf, slides_out_dir)
+                        render_method = "keynote"
             except Exception:
                 slide_pngs = []
         if not slide_pngs:
             approximate_render = True
+            render_method = "approximate_html"
             warnings.warn(
                 "未能通过同名 PDF 或 LibreOffice 渲染 PPTX，正在使用简化重绘；"
                 "复杂图表、字体和版式可能与原稿不同。建议从 PowerPoint/WPS 导出同名 PDF 后重新导入。",
@@ -504,34 +712,44 @@ def ingest_ppt_preserve(
         raise ValueError(f"未能从课件导出任何页面: {deck_path}")
 
     scenes: List[Scene] = []
+    structure_slides: List[dict] = []
     context_md_lines = [
         f"# PPT 原画直录导入摘要：`{deck_path.name}`",
         "",
         f"- 总页数：**{len(slide_pngs)} 页**",
+        f"- 画面渲染方式：`{render_method}`",
         "- 画面模式：**模式 A（原版 PPT 画面直录 `slide_deck` + 底部 12% 独立防遮挡字幕带）**",
         "",
     ]
     if approximate_render:
         context_md_lines.insert(4, "- 注意：本次采用简化重绘，画面可能与原 PPT 不同；建议提供同名 PDF。")
 
-    for idx, (png_path, (raw_title, body_items, notes)) in enumerate(zip(slide_pngs, slide_texts), start=1):
+    for idx, (png_path, (raw_title, body_items, notes), elements, used_ocr) in enumerate(
+        zip(slide_pngs, slide_texts, slide_elements_list, slide_used_ocr), start=1
+    ):
         display_title = raw_title or f"第 {idx} 页"
         rel_png = png_path.relative_to(project_dir).as_posix()
         note_sentences = split_into_spoken_sentences(notes) if notes else []
-        if note_sentences:
+        has_notes = bool(note_sentences)
+        if has_notes:
             sentences = note_sentences
             source_tag = "来自 PPT 原生演讲者备注"
         else:
             merged = _build_fallback_draft_text(raw_title, body_items)
             sentences = split_into_spoken_sentences(merged) if merged else [f"下面来看第 {idx} 页内容。"]
-            source_tag = "本页无备注，已根据页面文字提取初稿（建议按口语润色）"
+            source_tag = (
+                "本页为图片型 PDF，已通过 macOS 原生离线 OCR 提取文字生成初稿"
+                if used_ocr
+                else "本页无备注，已根据页面文字/图表提取初稿（支持一键生成课程讲解稿）"
+            )
 
         if not sentences:
             sentences = [f"下面来看第 {idx} 页内容。"]
 
+        scene_id = f"s{idx:02d}"
         spoken_lines = [SpokenLine(text=s) for s in sentences]
         scene = Scene(
-            id=f"s{idx:02d}",
+            id=scene_id,
             template="slide_deck",
             title=display_title,
             slide_image=rel_png,
@@ -539,11 +757,24 @@ def ingest_ppt_preserve(
             beats=[Beat(id="b01", lines=spoken_lines)],
         )
         scenes.append(scene)
+        structure_slides.append(
+            {
+                "scene_id": scene_id,
+                "slide_index": idx,
+                "slide_image": rel_png,
+                "title": display_title,
+                "has_notes": has_notes,
+                "notes": notes,
+                "used_ocr": used_ocr,
+                "elements": elements,
+            }
+        )
         context_md_lines.extend(
             [
                 f"## 第 {idx:02d} 页：{display_title}",
                 f"- 页面画布：`{rel_png}`",
                 f"- 讲稿来源：{source_tag}",
+                f"- 解析元素数：{len(elements)} 个（含精确坐标）",
                 "- 口播初稿：",
                 *[f"  - {ln.text}" for ln in spoken_lines],
                 "",
@@ -559,6 +790,21 @@ def ingest_ppt_preserve(
             tts=TTSOptions(profile=tts_profile),
         ),
         scenes=scenes,
+    )
+    structure_path = project_dir / "work" / "ppt_structure.json"
+    structure_path.parent.mkdir(parents=True, exist_ok=True)
+    structure_path.write_text(
+        json.dumps(
+            {
+                "source_file": deck_path.name,
+                "render_method": render_method,
+                "approximate_render": approximate_render,
+                "slides": structure_slides,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
     )
     (project_dir / "ingested_context.md").write_text("\n".join(context_md_lines), encoding="utf-8")
     save_script(script, project_dir / "script.yaml")

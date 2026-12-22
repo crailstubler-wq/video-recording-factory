@@ -205,7 +205,8 @@ function initStaticControls() {
     items: () => {
       const aiAvailable = state.status?.polish?.backend !== "none";
       const hasBackup = Boolean(state.project?.has_polish_backup);
-      return [
+      const isPpt = Boolean(state.project?.is_ppt_deck);
+      const list = [
         {
           label: "AI 润色全片讲稿",
           hint: "分批优化全部页面的口语表达，保留画面结构",
@@ -213,15 +214,36 @@ function initStaticControls() {
           disabledReason: "未启用 AI 服务，请先在「声音与设置」开启",
           onSelect: () => runPolish(""),
         },
+      ];
+      if (isPpt) {
+        list.push(
+          {
+            label: "为无备注 PPT 自动写课程讲稿",
+            hint: "保留你原有备注不动，基于图表/文字生成讲稿并自动聚光",
+            disabled: !aiAvailable,
+            disabledReason: "未启用 AI 服务，请先在「声音与设置」开启",
+            onSelect: () => runPptNarration({ notesPolicy: "preserve_notes" }),
+          },
+          {
+            label: "全部 PPT 按课程口吻重写（含备注）",
+            hint: "统一重整全套课件的讲课节奏与自动聚光区",
+            disabled: !aiAvailable,
+            disabledReason: "未启用 AI 服务，请先在「声音与设置」开启",
+            onSelect: () => runPptNarration({ notesPolicy: "rewrite_all" }),
+          }
+        );
+      }
+      list.push(
         { divider: true },
         {
-          label: "撤销上次 AI 润色",
-          hint: hasBackup ? "恢复润色前的完整脚本快照" : "",
+          label: "撤销上次 AI 修改",
+          hint: hasBackup ? "恢复生成/润色前的完整脚本快照" : "",
           disabled: !hasBackup,
-          disabledReason: "暂无可撤销的润色备份",
+          disabledReason: "暂无可撤销的修改备份",
           onSelect: () => undoPolish(),
-        },
-      ];
+        }
+      );
+      return list;
     },
   });
 
@@ -732,10 +754,39 @@ function renderSceneForm() {
   let bodyFieldsHtml = "";
 
   if (isLockedPpt) {
+    const pm = state.project?.ppt_meta;
+    const sm = pm?.slides_meta?.[sc.id];
+    const aiAvailable = state.status?.polish?.backend !== "none";
+    const sourceBadge = sm?.has_notes
+      ? `<span class="badge badge-ok">来自你的演讲者备注</span>`
+      : sm?.used_ocr
+      ? `<span class="badge badge-accent">离线 OCR 提取 · ${sm.element_count} 个区块</span>`
+      : sm
+      ? `<span class="badge badge-warn">本页无备注 · ${sm.element_count} 个元素可自动聚光</span>`
+      : "";
+    const summaryText = pm
+      ? `共 ${pm.total_slides} 页（${pm.notes_slides} 页有备注 / ${pm.missing_notes_slides} 页无备注）`
+      : "画面内容保持不变，专注编辑讲稿与同步字幕";
+    const approxNotice = pm?.approximate_render
+      ? `<div class="callout callout-warn" style="margin-bottom:0;">当前页采用简化重绘，复杂排版建议从 WPS 导出同名 PDF 重新导入以 100% 保持原样。</div>`
+      : "";
+
     headerExtraHtml = `
+      ${approxNotice}
       <div class="callout callout-info" style="margin-bottom:0;">
-        <span><strong>原版 PPT 画布已锁定</strong> · 画面内容保持不变，专注编辑本页口播讲稿、同步字幕与聚光聚焦区。</span>
-        <button type="button" class="btn-link" id="btn-toggle-ppt-adv">展开高级字段</button>
+        <div>
+          <strong>原版 PPT 画布已锁定</strong> ${sourceBadge}
+          <div class="muted" style="margin-top:2px;">${esc(summaryText)}</div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ppt-narrate-scene" ${!aiAvailable ? "disabled title='请先在声音与设置开启 AI'" : ""}>生成本页课程讲稿</button>
+          ${
+            pm && pm.missing_notes_slides > 0
+              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-ppt-narrate-missing" ${!aiAvailable ? "disabled title='请先在声音与设置开启 AI'" : ""}>补全 ${pm.missing_notes_slides} 页无备注讲稿</button>`
+              : ""
+          }
+          <button type="button" class="btn-link" id="btn-toggle-ppt-adv">高级字段</button>
+        </div>
       </div>
       <div class="control-block">
         <span class="control-label">PPT 防遮挡构图</span>
@@ -995,6 +1046,12 @@ function renderSceneForm() {
     $("outline-footer").hidden = Boolean(state.project?.is_ppt_deck && !state.unlockPptAdvanced);
     renderSceneForm();
   });
+  container.querySelector("#btn-ppt-narrate-scene")?.addEventListener("click", () => {
+    runPptNarration({ sceneId: sc.id, notesPolicy: "rewrite_all" });
+  });
+  container.querySelector("#btn-ppt-narrate-missing")?.addEventListener("click", () => {
+    runPptNarration({ notesPolicy: "preserve_notes" });
+  });
 
   container.querySelectorAll("[data-sc-field]").forEach((el) => {
     const evt = el.tagName === "SELECT" ? "change" : "input";
@@ -1246,6 +1303,41 @@ async function runPolish(sceneId = "") {
     markDirty(false);
     renderProjectWorkspace();
     showToast(sceneId ? `分镜 ${sceneId} 口语润色完成（可在下拉菜单撤销）。` : "全片口语讲稿润色完成（可在下拉菜单撤销）。", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    ctrls.polishSplit.setBusy(false);
+  }
+}
+
+async function runPptNarration({ sceneId = "", notesPolicy = "preserve_notes" } = {}) {
+  if (!state.activeSlug) return;
+  if (state.dirty) await saveCurrentScript(true);
+  ctrls.polishSplit.setBusy(true, sceneId ? "生成本页讲稿..." : "生成课程讲稿...");
+  try {
+    const updated = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/narrate-ppt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scene_id: sceneId,
+        style: state.polishStyle,
+        notes_policy: notesPolicy,
+        auto_spotlight: true,
+      }),
+    });
+    state.project = updated;
+    state.script = structuredClone(updated.script);
+    markDirty(false);
+    renderProjectWorkspace();
+    const s = updated.narration_summary || {};
+    if (!s.generated_scenes) {
+      showToast(`全部 ${s.preserved_notes_scenes || 0} 页都已有你的演讲者备注，已完整保留未改动。`, "ok");
+    } else {
+      showToast(
+        `已为 ${s.generated_scenes} 页生成课程讲稿（保留 ${s.preserved_notes_scenes || 0} 页原有备注，自动标出 ${s.spotlights_added || 0} 处精准聚光区，可随时撤销）。`,
+        "ok"
+      );
+    }
   } catch (err) {
     showToast(err.message, "err");
   } finally {
@@ -1639,7 +1731,12 @@ function bindEvents() {
       renderProjectList();
       renderProjectWorkspace();
       switchTab("editor");
-      showToast(`PPT 导入完成（${state.script.scenes.length} 页），已锁定原版画面，直接编辑或润色讲稿即可！`, "ok");
+      if ($("ppt-auto-narrate").checked && state.status?.polish?.backend !== "none") {
+        showToast(`PPT 导入完成（${state.script.scenes.length} 页），正在为无备注页自动生成课程讲稿...`, "ok");
+        await runPptNarration({ notesPolicy: "preserve_notes" });
+      } else {
+        showToast(`PPT 导入完成（${state.script.scenes.length} 页），已锁定原版画面，直接编辑或一键生成课程讲稿即可！`, "ok");
+      }
     } catch (err) {
       showToast(err.message, "err");
     } finally {
