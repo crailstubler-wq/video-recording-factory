@@ -183,6 +183,8 @@ def _render_single_scene_slice(
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errors)
     assert proc.stdin is not None
     last_jpeg: bytes = b""
+    mid_frame = max(0, min(scene_tl.frame_count - 1, int(scene_tl.frame_count * 0.55)))
+    layout_audit: Optional[dict] = None
 
     try:
         for f_idx in range(scene_tl.frame_count):
@@ -190,6 +192,10 @@ def _render_single_scene_slice(
                 t_ms = (f_idx * 1000.0) / fps
                 page.evaluate("ms => window.__seek(ms)", t_ms)
                 last_jpeg = page.screenshot(type="jpeg", quality=94)
+            if f_idx == mid_frame:
+                layout_audit = page.evaluate(
+                    "() => typeof window.__auditLayout === 'function' ? window.__auditLayout() : null"
+                )
             proc.stdin.write(last_jpeg)
         proc.stdin.close()
         ret = proc.wait()
@@ -206,6 +212,7 @@ def _render_single_scene_slice(
             tmp_mp4.unlink(missing_ok=True)
 
     tmp_mp4.replace(out_mp4)
+    return layout_audit
 
 
 def _files_digest(paths: List[Path], root: Path) -> str:
@@ -283,6 +290,15 @@ def render_all_scenes(
 
     burned_paths: List[Path] = []
     clean_paths: List[Path] = []
+    layout_audits: Dict[str, dict] = {}
+    audit_path = project_dir / "work" / "layout_audit.json"
+    if audit_path.is_file():
+        try:
+            loaded_audits = json.loads(audit_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_audits, dict):
+                layout_audits = loaded_audits
+        except (OSError, ValueError):
+            layout_audits = {}
 
     variants = [("burned", True, burned_paths)]
     if include_clean:
@@ -330,7 +346,7 @@ def render_all_scenes(
                 slice_mp4 = slices_dir / f"{scene.id}_{tag}_{digest}.mp4"
                 if asset_digest is None or not _cached_slice_valid(slice_mp4, scene_tl.frame_count, width, height, fps):
                     try:
-                        _render_single_scene_slice(
+                        audit = _render_single_scene_slice(
                             page=page,
                             scene_dict=scene_dict,
                             scene_tl=scene_tl,
@@ -341,6 +357,8 @@ def render_all_scenes(
                             total_scenes=total_scenes,
                             encoder=encoder,
                         )
+                        if burn_flag and isinstance(audit, dict):
+                            layout_audits[scene.id] = audit
                     except (RuntimeError, BrokenPipeError):
                         if encoder != "h264_videotoolbox":
                             raise
@@ -349,5 +367,9 @@ def render_all_scenes(
                 target_list.append(slice_mp4)
 
         browser.close()
+
+    if layout_audits:
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        audit_path.write_text(json.dumps(layout_audits, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {"burned": burned_paths, "clean": clean_paths}

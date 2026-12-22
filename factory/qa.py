@@ -180,6 +180,30 @@ def run_qa_checks(
         audio_error = str(exc)
     checks["audio_non_silent"] = {"passed": peak > 32, "peak": peak, "error": audio_error}
 
+    # 5. Real DOM layout overflow & subtitle-overlap check (captured during browser render)
+    layout_issues: List[str] = []
+    audit_file = project_dir / "work" / "layout_audit.json"
+    audited_count = 0
+    if audit_file.is_file():
+        try:
+            audits = json.loads(audit_file.read_text(encoding="utf-8"))
+            if isinstance(audits, dict):
+                for sc in manifest.scenes:
+                    info = audits.get(sc.scene_id)
+                    if not isinstance(info, dict):
+                        continue
+                    audited_count += 1
+                    if not info.get("ok", True):
+                        for msg in info.get("issues") or ["画面布局溢出或与字幕重叠"]:
+                            layout_issues.append(f"{sc.scene_id}: {msg}")
+        except (OSError, ValueError):
+            pass
+    checks["layout_integrity"] = {
+        "passed": not layout_issues,
+        "audited_scenes": audited_count,
+        "issues": layout_issues,
+    }
+
     overall_passed = all(c["passed"] for c in checks.values())
     report = {
         "passed": overall_passed,

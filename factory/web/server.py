@@ -233,11 +233,12 @@ def create_app(
                 qa_report = None
 
         slides_dir = pdir / "work" / "ppt_slides"
-        slides = (
-            [p.relative_to(pdir).as_posix() for p in sorted(slides_dir.glob("slide_*.png")) if p.is_file()]
-            if slides_dir.is_dir()
-            else []
-        )
+        slide_paths = sorted(slides_dir.glob("slide_*.png")) if slides_dir.is_dir() else []
+        slides = [p.relative_to(pdir).as_posix() for p in slide_paths if p.is_file()]
+        mtime_candidates = [int(p.stat().st_mtime * 1000) for p in slide_paths if p.is_file()]
+        if inputs_dir.is_dir():
+            mtime_candidates.extend(int(f.stat().st_mtime * 1000) for f in inputs_dir.rglob("*") if f.is_file())
+        asset_version = max(mtime_candidates) if mtime_candidates else 0
 
         is_ppt_deck = bool(
             script_data
@@ -274,6 +275,7 @@ def create_app(
             "slug": slug,
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
+            "asset_version": asset_version,
             "inputs": inputs_files,
             "slides": slides,
             "ingested_context": ctx_path.read_text(encoding="utf-8") if ctx_path.is_file() else "",

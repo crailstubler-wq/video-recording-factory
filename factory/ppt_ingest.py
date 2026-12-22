@@ -523,7 +523,7 @@ _DML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 
 def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
-    """Create a temp PPTX copy that prevents LibreOffice from forcibly wrapping `wrap=\"none\"` text shapes."""
+    """Create a temp PPTX copy that prevents LibreOffice from forcibly wrapping top-level `wrap=\"none\"` text shapes."""
     patched = out_dir / pptx_path.name
     try:
         with zipfile.ZipFile(pptx_path, "r") as zin, zipfile.ZipFile(patched, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -539,9 +539,16 @@ def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
                 if item.filename.startswith("ppt/slides/slide") and item.filename.endswith(".xml"):
                     root = ET.fromstring(data)
                     changed = False
-                    for sp in root.iter(f"{{{_PML_NS}}}sp"):
+                    # Only inspect direct children of <p:spTree> (slide-level EMU coords).
+                    # Never alter shapes inside <p:grpSp> where coords are group-local.
+                    sp_tree = root.find(f".//{{{_PML_NS}}}cSld/{{{_PML_NS}}}spTree")
+                    candidates = list(sp_tree.findall(f"{{{_PML_NS}}}sp")) if sp_tree is not None else []
+                    for sp in candidates:
                         body_pr = sp.find(f".//{{{_DML_NS}}}bodyPr")
                         if body_pr is None or body_pr.attrib.get("wrap") != "none":
+                            continue
+                        # Skip vertical text orientations
+                        if body_pr.attrib.get("vert") not in (None, "", "horz"):
                             continue
                         sp_pr = sp.find(f"{{{_PML_NS}}}spPr")
                         if sp_pr is None:
@@ -558,7 +565,7 @@ def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
                         if len(plain_txt) < 4:
                             continue
                         xfrm = sp_pr.find(f"{{{_DML_NS}}}xfrm")
-                        if xfrm is None:
+                        if xfrm is None or xfrm.attrib.get("rot") not in (None, "", "0"):
                             continue
                         off = xfrm.find(f"{{{_DML_NS}}}off")
                         ext = xfrm.find(f"{{{_DML_NS}}}ext")
@@ -592,6 +599,35 @@ def _prepare_pptx_for_libreoffice(pptx_path: Path, out_dir: Path) -> Path:
         return patched
     except Exception:
         return pptx_path
+
+
+_CJK_FONT_HINT_RE = re.compile(
+    r"source\s*han|noto.*cjk|pingfang|yahei|heiti|songti|kaiti|fangsong|hiragino|simsun|simhei|dengxian|alibaba|fzlth|stsong|stheiti|stkaiti|stfangsong|yuanti|weibei|xingkai|lan\s*ting|cid|uni",
+    re.IGNORECASE,
+)
+
+
+def _check_pdf_cjk_font_health(pdf_path: Path, slide_texts: List[Tuple[str, List[str], str]]) -> List[int]:
+    """Return 1-based page indices that contain CJK text in source but lack any CJK font in exported PDF."""
+    suspect_pages: List[int] = []
+    try:
+        doc = fitz.open(pdf_path)
+        try:
+            for idx, (page, (title, body, _notes)) in enumerate(zip(doc, slide_texts), start=1):
+                combined = f"{title} {' '.join(body)}"
+                if not re.search(r"[\u4e00-\u9fff]", combined):
+                    continue
+                fonts = page.get_fonts() or []
+                if not fonts:
+                    continue
+                font_names = [str(f[3] or "") for f in fonts]
+                if not any(_CJK_FONT_HINT_RE.search(name) for name in font_names):
+                    suspect_pages.append(idx)
+        finally:
+            doc.close()
+    except Exception:
+        return []
+    return suspect_pages
 
 
 def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) -> Optional[Path]:
@@ -683,6 +719,34 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
   <match target="pattern">
     <test qual="any" name="family"><string>SimSun</string></test>
     <edit name="family" mode="prepend" binding="strong"><string>Songti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>仿宋</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Songti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>FangSong</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Songti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>楷体</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Kaiti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>KaiTi</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Kaiti SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>苹方-简</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>PingFang SC</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>Microsoft YaHei UI</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Microsoft YaHei</string></edit>
+  </match>
+  <match target="pattern">
+    <test qual="any" name="family"><string>微软雅黑 Light</string></test>
+    <edit name="family" mode="prepend" binding="strong"><string>Source Han Sans CN</string></edit>
   </match>
   <match target="pattern">
     <edit name="family" mode="append_last" binding="weak">
@@ -879,6 +943,15 @@ def ingest_ppt_preserve(
                 with tempfile.TemporaryDirectory() as tmp_pdf_dir:
                     converted = _convert_pptx_via_libreoffice(soffice, deck_path, Path(tmp_pdf_dir))
                     if converted and _pdf_page_count(converted) == expected_slides:
+                        missing_cjk_pages = _check_pdf_cjk_font_health(converted, slide_texts)
+                        if missing_cjk_pages:
+                            page_str = ", ".join(str(p) for p in missing_cjk_pages[:8])
+                            warnings.warn(
+                                f"检测到第 {page_str} 页导出的 PDF 未嵌入中文字体，可能存在字体缺失或方框风险；"
+                                "建议在 macOS「字体册」安装对应字体，或从 WPS 导出同名 PDF 导入。",
+                                UserWarning,
+                                stacklevel=2,
+                            )
                         slide_pngs = _render_pdf_pages_to_png(converted, slides_out_dir)
                         render_method = "libreoffice"
             except Exception:

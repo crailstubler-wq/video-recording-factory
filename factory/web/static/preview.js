@@ -66,26 +66,27 @@ export class StagePreviewController {
     this._stageDims = { stageW, stageH, scale, displayW, displayH };
   }
 
-  _resolveAssetUrl(slug, path) {
+  _resolveAssetUrl(slug, path, assetVersion = 0) {
     if (!path) return "";
     if (/^(https?:|data:|\/)/.test(path)) return path;
     const clean = String(path).replace(/^\/+/, "");
-    return `/api/projects/${encodeURIComponent(slug)}/files/${clean.split("/").map(encodeURIComponent).join("/")}`;
+    const base = `/api/projects/${encodeURIComponent(slug)}/files/${clean.split("/").map(encodeURIComponent).join("/")}`;
+    return assetVersion ? `${base}?v=${assetVersion}` : base;
   }
 
-  _preparePreviewScene(slug, scene) {
+  _preparePreviewScene(slug, scene, assetVersion = 0) {
     const previewScene = structuredClone(scene);
     if (previewScene.slide_image) {
-      previewScene.slide_image = this._resolveAssetUrl(slug, previewScene.slide_image);
+      previewScene.slide_image = this._resolveAssetUrl(slug, previewScene.slide_image, assetVersion);
     }
     if (previewScene.media_path) {
-      previewScene.media_path = this._resolveAssetUrl(slug, previewScene.media_path);
+      previewScene.media_path = this._resolveAssetUrl(slug, previewScene.media_path, assetVersion);
     }
     return previewScene;
   }
 
-  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles }) {
-    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles };
+  render({ slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion = 0 }) {
+    this.lastRenderArgs = { slug, meta, scene, sceneIndex, totalScenes, beatIndex, lineIndex, burnSubtitles, assetVersion };
     const aspectRatio = meta?.aspect_ratio || "16:9";
     this._fitViewport(aspectRatio);
 
@@ -96,7 +97,7 @@ export class StagePreviewController {
 
     const stageW = aspectRatio === "9:16" ? 1080 : 1920;
     const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-    const previewScene = this._preparePreviewScene(slug, scene);
+    const previewScene = this._preparePreviewScene(slug, scene, assetVersion);
 
     const beats = previewScene.beats || [];
     const tlBeats = [];
@@ -183,7 +184,7 @@ export class StagePreviewController {
     const aspectRatio = args.meta?.aspect_ratio || "16:9";
     const stageW = aspectRatio === "9:16" ? 1080 : 1920;
     const stageH = aspectRatio === "9:16" ? 1920 : 1080;
-    const previewScene = this._preparePreviewScene(args.slug, args.scene);
+    const previewScene = this._preparePreviewScene(args.slug, args.scene, args.assetVersion || 0);
 
     win.__setupStage({
       width: stageW,

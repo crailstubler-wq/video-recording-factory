@@ -193,6 +193,61 @@ class TestPPTNarratorAndOfflineOCR(unittest.TestCase):
             lines = " ".join(ln.text for b in script.scenes[0].beats for ln in b.lines).upper()
             self.assertIn("2026", lines)
 
+    def test_prepare_pptx_for_libreoffice_respects_nofill_group_rotation_and_short_badges(self):
+        import xml.etree.ElementTree as ET
+        import zipfile
+        from factory.ppt_ingest import _prepare_pptx_for_libreoffice, _PML_NS, _DML_NS
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / "guard.pptx"
+            slide_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="{_PML_NS}" xmlns:a="{_DML_NS}">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="1" name="TopTitle"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="1000000" y="500000"/><a:ext cx="4000000" cy="500000"/></a:xfrm><a:noFill/></p:spPr>
+      <p:txBody><a:bodyPr wrap="none"/><a:p><a:pPr algn="l"/><a:r><a:t>顶层透明长标题测试</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="GrpFillBadge"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="1000000" y="1500000"/><a:ext cx="500000" cy="500000"/></a:xfrm><a:grpFill/></p:spPr>
+      <p:txBody><a:bodyPr wrap="none"/><a:p><a:r><a:t>分组填充色块文字</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="3" name="ShortBadge"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="1000000" y="2500000"/><a:ext cx="400000" cy="400000"/></a:xfrm><a:noFill/></p:spPr>
+      <p:txBody><a:bodyPr wrap="none"/><a:p><a:r><a:t>2</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:grpSp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="4" name="InsideGroup"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="100" y="100"/><a:ext cx="500" cy="100"/></a:xfrm><a:noFill/></p:spPr>
+        <p:txBody><a:bodyPr wrap="none"/><a:p><a:r><a:t>分组内部的透明文本</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+    </p:grpSp>
+  </p:spTree></p:cSld>
+</p:sld>"""
+            pres_xml = f'<p:presentation xmlns:p="{_PML_NS}"><p:sldSz cx="12192000" cy="6858000"/></p:presentation>'
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("ppt/presentation.xml", pres_xml)
+                z.writestr("ppt/slides/slide1.xml", slide_xml)
+
+            out_dir = td / "out"
+            out_dir.mkdir()
+            patched = _prepare_pptx_for_libreoffice(src, out_dir)
+            with zipfile.ZipFile(patched, "r") as z:
+                root = ET.fromstring(z.read("ppt/slides/slide1.xml"))
+            cx_by_name = {}
+            for sp in root.iter(f"{{{_PML_NS}}}sp"):
+                name = sp.find(f".//{{{_PML_NS}}}cNvPr").attrib["name"]
+                cx_by_name[name] = int(sp.find(f".//{{{_DML_NS}}}ext").attrib["cx"])
+
+            self.assertGreater(cx_by_name["TopTitle"], 4000000)
+            self.assertEqual(cx_by_name["GrpFillBadge"], 500000)
+            self.assertEqual(cx_by_name["ShortBadge"], 400000)
+            self.assertEqual(cx_by_name["InsideGroup"], 500)
+
 
 if __name__ == "__main__":
     unittest.main()

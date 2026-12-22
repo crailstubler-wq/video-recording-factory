@@ -80,6 +80,30 @@ class TestStageBrowser(unittest.TestCase):
                     page.evaluate('a => __loadScene(a.scene, a.timeline, 0)', {'scene': {'template': 'quote_code', 'quote': '<金句>', 'author': '作者'}, 'timeline': timeline})
                     self.assertIn('<金句>', page.locator('.quote-card').inner_text())
                     self.assertIn('作者', page.locator('.quote-card').inner_text())
+
+                    # Dense bullets & 22-line code must auto-fit cleanly with zero subtitle overlap
+                    dense_bullets = {
+                        'template': 'bullets',
+                        'title': '超长多卡片防溢出测试',
+                        'items': [{'title': f'核心要点 {i}', 'detail': '这是一段较长的说明文字，用于验证自动缩放保护不会撞进字幕区。'} for i in range(1, 7)],
+                    }
+                    page.evaluate('a => __loadScene(a.scene, a.timeline, 0)', {'scene': dense_bullets, 'timeline': timeline})
+                    page.evaluate('__seek(1000)')
+                    audit_bullets = page.evaluate('() => window.__auditLayout()')
+                    self.assertTrue(audit_bullets['ok'], audit_bullets)
+                    self.assertFalse(audit_bullets['subtitle_overlap'])
+
+                    long_code = {
+                        'template': 'quote_code',
+                        'title': '长代码自动缩字测试',
+                        'code': '\n'.join(f'line_{i:02d} = compute_value({i})  # comment' for i in range(1, 23)),
+                        'notes': ['代码自动缩放不裁切'],
+                    }
+                    page.evaluate('a => __loadScene(a.scene, a.timeline, 0)', {'scene': long_code, 'timeline': timeline})
+                    page.evaluate('__seek(1000)')
+                    audit_code = page.evaluate('() => window.__auditLayout()')
+                    self.assertTrue(audit_code['ok'], audit_code)
+
                     for scene in (*scenes, {**scenes[0], 'framing': 'full'}):
                         with self.subTest(aspect=aspect, subtitle_template=scene['template'], framing=scene.get('framing')):
                             self.assert_subtitle_fits_or_fails(page, scene, width, height)

@@ -690,8 +690,10 @@ function renderSceneOutline() {
     .map(({ sc, idx }) => {
       const lineCount = (sc.beats || []).reduce((acc, b) => acc + (b.lines?.length || 0), 0);
       const isSlide = sc.template === "slide_deck" && sc.slide_image;
+      const ver = state.project?.asset_version || 0;
+      const thumbUrl = isSlide ? `${projectFileUrl(state.activeSlug, sc.slide_image)}${ver ? `?v=${ver}` : ""}` : "";
       const thumbHtml = isSlide
-        ? `<img class="outline-thumb" src="${projectFileUrl(state.activeSlug, sc.slide_image)}" alt="第 ${idx + 1} 页缩略图" loading="lazy" />`
+        ? `<img class="outline-thumb" src="${thumbUrl}" alt="第 ${idx + 1} 页缩略图" loading="lazy" />`
         : "";
       return `
         <button
@@ -1266,6 +1268,7 @@ function refreshPreview() {
     beatIndex: state.activeBeatIdx,
     lineIndex: state.activeLineIdx,
     burnSubtitles: state.previewBurnSubs,
+    assetVersion: state.project?.asset_version || 0,
   });
 }
 
@@ -1466,6 +1469,7 @@ function renderDeliverySection() {
       subtitles_integrity: "SRT 字幕一致性",
       visual_frames: "分镜画面非黑屏",
       audio_non_silent: "音频有效非静音",
+      layout_integrity: "画面防溢字与防遮挡",
     };
     $("qa-checks-grid").innerHTML = Object.entries(qa.checks || {})
       .map(([k, v]) => {
@@ -1474,6 +1478,7 @@ function renderDeliverySection() {
         else if (k === "subtitles_integrity") detail = `共 ${v.cue_count ?? 0} 条字幕${v.errors?.length ? ` · ${v.errors[0]}` : ""}`;
         else if (k === "visual_frames") detail = v.passed ? "抽帧全部正常" : (v.blank_scenes?.join(", ") || v.errors?.[0] || "异常");
         else if (k === "audio_non_silent") detail = `峰值电平 ${v.peak ?? 0}`;
+        else if (k === "layout_integrity") detail = v.passed ? `已检测 ${v.audited_scenes ?? 0} 页，无溢出或遮挡` : (v.issues?.[0] || "存在溢字或遮挡");
         return `
           <div class="qa-card ${v.passed ? "is-pass" : "is-fail"}">
             <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;">

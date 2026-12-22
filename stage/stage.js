@@ -225,6 +225,82 @@
     body.classList.toggle("safe-deck", state.scene?.template === "slide_deck" && state.scene.framing !== "full");
   };
 
+  function autoFitSceneCanvas(canvas, sceneData) {
+    if (!canvas || !sceneData || sceneData.template === "slide_deck") return;
+    const inner = canvas.querySelector(".scene-fit-inner");
+    if (!inner) return;
+    inner.style.transform = "";
+
+    // Shrink code font size gracefully when code has many lines before falling back to scale
+    const codeBox = inner.querySelector(".code-box");
+    if (codeBox) {
+      let fontPx = 26;
+      codeBox.style.fontSize = `${fontPx}px`;
+      while (fontPx > 14 && (codeBox.scrollHeight > codeBox.clientHeight || inner.scrollHeight > canvas.clientHeight)) {
+        fontPx -= 2;
+        codeBox.style.fontSize = `${fontPx}px`;
+      }
+    }
+
+    const availH = canvas.clientHeight;
+    const availW = canvas.clientWidth;
+    if (availH <= 0 || availW <= 0) return;
+    const contentH = inner.scrollHeight;
+    const contentW = inner.scrollWidth;
+    if (contentH > availH + 2 || contentW > availW + 2) {
+      const ratio = Math.min(availH / Math.max(1, contentH), availW / Math.max(1, contentW));
+      const scale = clamp(ratio, 0.56, 1.0);
+      inner.style.transform = `scale(${scale.toFixed(4)})`;
+    }
+  }
+
+  window.__auditLayout = function () {
+    const canvas = document.getElementById("scene-canvas");
+    const band = document.getElementById("subtitle-band");
+    const sc = state.scene;
+    const issues = [];
+    if (!canvas || !sc) return { ok: true, overflow_px: 0, subtitle_overlap: false, issues };
+
+    let overflowPx = 0;
+    let subtitleOverlap = false;
+    const isFullDeck = sc.template === "slide_deck" && sc.framing === "full";
+
+    if (sc.template !== "slide_deck") {
+      const inner = canvas.querySelector(".scene-fit-inner") || canvas;
+      const cRect = canvas.getBoundingClientRect();
+      const iRect = inner.getBoundingClientRect();
+      const overTop = Math.max(0, Math.round(cRect.top - iRect.top));
+      const overBottom = Math.max(0, Math.round(iRect.bottom - cRect.bottom));
+      const overLeft = Math.max(0, Math.round(cRect.left - iRect.left));
+      const overRight = Math.max(0, Math.round(iRect.right - cRect.right));
+      overflowPx = Math.max(overTop, overBottom, overLeft, overRight);
+      if (overflowPx > 6) {
+        issues.push(`主画布内容超出安全区域 ${overflowPx}px`);
+      }
+      if (state.cfg.burn_subtitles !== false && band) {
+        const bRect = band.getBoundingClientRect();
+        if (bRect.height > 0 && iRect.bottom > bRect.top + 2) {
+          subtitleOverlap = true;
+          issues.push(`主画布底部与字幕区重叠 ${Math.round(iRect.bottom - bRect.top)}px`);
+        }
+      }
+    } else if (!isFullDeck && state.cfg.burn_subtitles !== false && band) {
+      const cRect = canvas.getBoundingClientRect();
+      const bRect = band.getBoundingClientRect();
+      if (bRect.height > 0 && cRect.bottom > bRect.top + 2) {
+        subtitleOverlap = true;
+        issues.push(`PPT 安全画布与底部字幕带重叠 ${Math.round(cRect.bottom - bRect.top)}px`);
+      }
+    }
+
+    return {
+      ok: issues.length === 0,
+      overflow_px: overflowPx,
+      subtitle_overlap: subtitleOverlap,
+      issues,
+    };
+  };
+
   window.__loadScene = function (sceneData, sceneTimeline, sceneIndex) {
     state.scene = sceneData;
     state.timeline = sceneTimeline;
@@ -234,7 +310,9 @@
     const isFullDeck = sceneData.template === "slide_deck" && sceneData.framing === "full";
     canvas.className = sceneData.template === "slide_deck" ? (isFullDeck ? "deck-full" : "deck-safe") : "";
     document.body.classList.toggle("safe-deck", sceneData.template === "slide_deck" && !isFullDeck);
-    canvas.innerHTML = buildSceneHTML(sceneData);
+    const html = buildSceneHTML(sceneData);
+    canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
+    autoFitSceneCanvas(canvas, sceneData);
     window.__seek(0);
   };
 

@@ -158,6 +158,26 @@ body.aspect-9-16 #subtitle-pill {
   margin-bottom: 10px;
 }
 
+.scene-fit-inner {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  transform-origin: center center;
+}
+
+.hero-title,
+.hero-subtitle,
+.scene-title,
+.bullet-title,
+.bullet-detail,
+.cmp-cell,
+.quote-card,
+.metric-val {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .scene-title {
   font-size: 56px;
   font-weight: 800;
