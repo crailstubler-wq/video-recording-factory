@@ -26,20 +26,52 @@ POLISH_STYLES: Dict[str, str] = {
 
 
 def detect_polish_backend(config: FactoryConfig) -> Dict[str, str]:
+    mode = (config.get("LLM_MODE", "auto") or "auto").strip().lower()
     api_key = config.get("LLM_API_KEY")
+    has_bl = bool(shutil.which("bl"))
+    base_url = config.get("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).rstrip("/")
+
+    if mode == "disabled":
+        return {"backend": "none", "mode": "disabled", "model": "", "base_url": "", "has_bl": has_bl}
+    if mode == "bl_cli":
+        if has_bl:
+            return {
+                "backend": "bl_cli",
+                "mode": "bl_cli",
+                "model": config.get("LLM_MODEL", DEFAULT_BL_MODEL),
+                "base_url": "",
+                "has_bl": True,
+            }
+        return {"backend": "none", "mode": "bl_cli", "model": "", "base_url": "", "has_bl": False}
+    if mode == "openai_compat":
+        if api_key:
+            return {
+                "backend": "openai_compat",
+                "mode": "openai_compat",
+                "model": config.get("LLM_MODEL", DEFAULT_LLM_MODEL),
+                "base_url": base_url,
+                "has_bl": has_bl,
+            }
+        return {"backend": "none", "mode": "openai_compat", "model": "", "base_url": base_url, "has_bl": has_bl}
+
+    # auto mode
     if api_key:
         return {
             "backend": "openai_compat",
+            "mode": "auto",
             "model": config.get("LLM_MODEL", DEFAULT_LLM_MODEL),
-            "base_url": config.get("LLM_BASE_URL", DEFAULT_LLM_BASE_URL).rstrip("/"),
+            "base_url": base_url,
+            "has_bl": has_bl,
         }
-    if shutil.which("bl"):
+    if has_bl:
         return {
             "backend": "bl_cli",
+            "mode": "auto",
             "model": config.get("LLM_MODEL", DEFAULT_BL_MODEL),
             "base_url": "",
+            "has_bl": True,
         }
-    return {"backend": "none", "model": "", "base_url": ""}
+    return {"backend": "none", "mode": "auto", "model": "", "base_url": "", "has_bl": False}
 
 
 def _extract_json_object(raw_text: str) -> dict:

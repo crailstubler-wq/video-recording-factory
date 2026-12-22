@@ -12,6 +12,7 @@ import yaml
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 from pydantic import ValidationError
 
+from factory.ai_director import generate_ai_script_from_inputs
 from factory.ai_polish import (
     POLISH_STYLES,
     detect_polish_backend,
@@ -44,6 +45,7 @@ ENV_MANAGED_KEYS = [
     "VOLC_DEFAULT_SPEAKER",
     "VOLC_CLONE_RESOURCE_ID",
     "VOLC_CLONE_SPEAKER_ID",
+    "LLM_MODE",
     "LLM_API_KEY",
     "LLM_BASE_URL",
     "LLM_MODEL",
@@ -236,8 +238,15 @@ def create_app(
             else []
         )
 
+        is_ppt_deck = bool(
+            script_data
+            and script_data.get("scenes")
+            and all(sc.get("template") == "slide_deck" for sc in script_data["scenes"])
+        )
+
         return {
             "slug": slug,
+            "is_ppt_deck": is_ppt_deck,
             "inputs": inputs_files,
             "slides": slides,
             "ingested_context": ctx_path.read_text(encoding="utf-8") if ctx_path.is_file() else "",
@@ -395,6 +404,24 @@ def create_app(
             aspect_ratio=body.get("aspect_ratio") or "16:9",
             theme=body.get("theme") or "tech-dark",
         )
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/generate-ai-script")
+    def api_generate_ai_script(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        try:
+            generate_ai_script_from_inputs(
+                pdir,
+                config=_cfg(),
+                brief=str(body.get("brief") or ""),
+                tts_profile=str(body.get("tts_profile") or "draft"),
+                aspect_ratio=body.get("aspect_ratio") or "16:9",
+                theme=body.get("theme") or "tech-dark",
+                style=str(body.get("style") or "lecture"),
+            )
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 502
         return jsonify(_project_detail(pdir))
 
     @app.put("/api/projects/<slug>/script")

@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+from PIL import Image
+
+from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_object
+from factory.config import FactoryConfig
+from factory.ingest import DOC_EXTS, IMG_EXTS, extract_text_from_file, ingest_project_inputs
+from factory.preview import render_script_preview
+from factory.schema import (
+    AspectRatioType,
+    ThemeType,
+    VideoScript,
+    load_script,
+    save_script,
+)
+
+MAX_SOURCE_CHARS = 18000
+ALLOWED_DIRECTOR_TEMPLATES = {
+    "hero",
+    "section",
+    "bullets",
+    "split_media",
+    "flow",
+    "comparison",
+    "quote_code",
+    "summary",
+}
+
+
+def _collect_inputs(project_dir: Path) -> Tuple[List[Tuple[str, str]], List[Dict[str, str]]]:
+    inputs_dir = project_dir / "inputs"
+    if not inputs_dir.exists():
+        raise ValueError(f"未找到素材目录: {inputs_dir}")
+    docs: List[Tuple[str, str]] = []
+    images: List[Dict[str, str]] = []
+
+    for item in sorted(inputs_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        if any(part.startswith(".") for part in item.relative_to(inputs_dir).parts):
+            continue
+        ext = item.suffix.lower()
+        rel = item.relative_to(project_dir).as_posix()
+        if ext in DOC_EXTS:
+            try:
+                text = extract_text_from_file(item)
+            except Exception:
+                continue
+            if text.strip():
+                docs.append((rel, text.strip()))
+        elif ext in IMG_EXTS:
+            dims = ""
+            try:
+                with Image.open(item) as im:
+                    dims = f"{im.width}x{im.height}"
+            except Exception:
+                pass
+            images.append({"path": rel, "name": item.stem, "dimensions": dims})
+    return docs, images
+
+
+def _build_director_prompt(
+    *,
+    project_name: str,
+    brief: str,
+    style: str,
+    aspect_ratio: str,
+    docs: List[Tuple[str, str]],
+    images: List[Dict[str, str]],
+) -> str:
+    style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
+    merged_docs = []
+    remaining = MAX_SOURCE_CHARS
+    for rel, text in docs:
+        if remaining <= 0:
+            break
+        chunk = text[:remaining]
+        merged_docs.append(f"### 素材文件：{rel}\n{chunk}")
+        remaining -= len(chunk)
+
+    img_block = (
+        json.dumps(images, ensure_ascii=False, indent=2)
+        if images
+        else "（无独立图片素材，请勿使用 split_media 模板）"
+    )
+    user_brief = brief.strip() or "提炼文档核心价值，做成逻辑清晰、节奏流畅的高质量中文讲解视频。"
+
+    return f"""你是顶级中文知识讲解视频编导。请通读用户提供的素材文档与图片清单，结合用户的录制需求，编排一份完整的结构化视频分镜脚本 JSON。
+
+项目名称：{project_name}
+画幅比例：{aspect_ratio}
+用户录制需求：{user_brief}
+口播口吻：{style_desc}
+
+可用配图清单（只有清单中存在的 path 才能填进 split_media.media_path）：
+{img_block}
+
+核心编导要求：
+1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
+   - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
+   - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
+2. **智能选用全部 8 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+   - `hero`：开场封面（tag, title, subtitle）
+   - `section`：大章节过渡（chapter_number, title, subtitle, chapters）
+   - `bullets`：递进要点卡（title, items: [{{title, detail, badge}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
+   - `split_media`：图文对照（title, media_path 必须严格来自上方配图清单, media_caption, media_side: "left"|"right", items, beats）
+   - `flow`：流程/架构步骤（title, items: [{{title, detail}}]，beats 按 reveal_index 逐级点亮）
+   - `comparison`：方案/前后对比表（title, left_title, right_title, rows: [{{dimension, left, right}}]，beats 按 reveal_index 逐行展开）
+   - `quote_code`：金句（quote, author）或代码走读（code, code_lang, notes, beats[].highlight_lines）
+   - `summary`：关键数据/行动总结（title, items: [{{value, title, detail}}]，beats）
+3. **严格合法 JSON 输出**（只输出 JSON 对象，不要任何解释文字）：
+{{
+  "title": "视频主标题",
+  "subtitle": "副标题",
+  "scenes": [
+    {{
+      "id": "s01",
+      "template": "hero",
+      "tag": "TOPIC",
+      "title": "精炼封面主标题",
+      "subtitle": "一句话价值点",
+      "beats": [
+        {{
+          "id": "b01",
+          "lines": [{{"text": "大家好，今天我们用几分钟讲透这套方案。"}}]
+        }}
+      ]
+    }}
+  ]
+}}
+
+原始文档素材：
+{chr(10).join(merged_docs)}
+"""
+
+
+def _sanitize_ai_scenes(raw_scenes: object, valid_images: set[str]) -> List[dict]:
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise ValueError("AI 编导未返回有效的 scenes 分镜列表")
+
+    cleaned: List[dict] = []
+    used_ids: set[str] = set()
+
+    for idx, item in enumerate(raw_scenes, start=1):
+        if not isinstance(item, dict):
+            continue
+        sc = dict(item)
+        template = str(sc.get("template") or "bullets").strip()
+        if template not in ALLOWED_DIRECTOR_TEMPLATES:
+            template = "bullets"
+        if template == "split_media":
+            media_path = str(sc.get("media_path") or "").strip()
+            if media_path not in valid_images:
+                # Gracefully degrade to bullets instead of failing on an ungrounded image path
+                template = "bullets"
+                sc.pop("media_path", None)
+        sc["template"] = template
+
+        raw_id = str(sc.get("id") or f"s{idx:02d}").strip()
+        sid = raw_id if raw_id and raw_id not in used_ids else f"s{idx:02d}"
+        while sid in used_ids:
+            idx += 1
+            sid = f"s{idx:02d}"
+        used_ids.add(sid)
+        sc["id"] = sid
+
+        raw_beats = sc.get("beats")
+        if not isinstance(raw_beats, list) or not raw_beats:
+            fallback_line = str(sc.get("title") or f"下面我们看第 {len(cleaned) + 1} 部分。").strip()
+            sc["beats"] = [{"id": "b01", "lines": [{"text": fallback_line}]}]
+        else:
+            norm_beats = []
+            for bi, b in enumerate(raw_beats, start=1):
+                if not isinstance(b, dict):
+                    continue
+                nb = dict(b)
+                nb["id"] = str(nb.get("id") or f"b{bi:02d}").strip() or f"b{bi:02d}"
+                raw_lines = nb.get("lines") or []
+                norm_lines = []
+                for ln in raw_lines:
+                    if isinstance(ln, str) and ln.strip():
+                        norm_lines.append({"text": ln.strip()})
+                    elif isinstance(ln, dict) and str(ln.get("text") or "").strip():
+                        norm_lines.append({"text": str(ln["text"]).strip(), "tts_text": str(ln.get("tts_text") or "").strip()})
+                if norm_lines:
+                    nb["lines"] = norm_lines
+                    norm_beats.append(nb)
+            if not norm_beats:
+                norm_beats = [{"id": "b01", "lines": [{"text": str(sc.get("title") or "继续看下一页内容。")}]}]
+            sc["beats"] = norm_beats
+        cleaned.append(sc)
+
+    if not cleaned:
+        raise ValueError("AI 编导生成的分镜全部为空，请重试或改用规则快拆")
+    return cleaned
+
+
+def generate_ai_script_from_inputs(
+    project_dir: Path,
+    *,
+    config: FactoryConfig,
+    brief: str = "",
+    tts_profile: str = "draft",
+    aspect_ratio: AspectRatioType = "16:9",
+    theme: ThemeType = "tech-dark",
+    style: str = "lecture",
+) -> VideoScript:
+    """AI Smart Director: analyzes inputs/ docs & images and crafts a multi-template VideoScript."""
+    project_dir = Path(project_dir).resolve()
+    ingest_project_inputs(project_dir)
+    docs, images = _collect_inputs(project_dir)
+    if not docs:
+        raise ValueError("inputs/ 目录下未找到可解析的文档素材（支持 .md / .txt / .pdf / .docx）")
+
+    prompt = _build_director_prompt(
+        project_name=project_dir.name,
+        brief=brief,
+        style=style,
+        aspect_ratio=aspect_ratio,
+        docs=docs,
+        images=images,
+    )
+    raw_reply = _call_llm_text(prompt, config)
+    parsed = _extract_json_object(raw_reply)
+
+    valid_images = {img["path"] for img in images}
+    scenes = _sanitize_ai_scenes(parsed.get("scenes"), valid_images)
+    title = str(parsed.get("title") or project_dir.name).strip() or project_dir.name
+    subtitle = str(parsed.get("subtitle") or "").strip()
+
+    script = VideoScript.model_validate(
+        {
+            "meta": {
+                "title": title,
+                "subtitle": subtitle,
+                "aspect_ratio": aspect_ratio,
+                "fps": 30,
+                "theme": theme,
+                "tts": {"profile": tts_profile, "speed": 1.0},
+            },
+            "scenes": scenes,
+        }
+    )
+
+    script_path = project_dir / "script.yaml"
+    if script_path.is_file():
+        try:
+            old_script = load_script(script_path)
+            save_script(old_script, project_dir / "work" / "script_backup.yaml")
+        except Exception:
+            pass
+
+    save_script(script, script_path)
+    render_script_preview(script, project_dir / "script_preview.md")
+    return script

@@ -29,7 +29,7 @@
           autocomplete="off"
           required
         />
-        <button type="submit" class="btn btn-primary btn-sm">新建</button>
+        <button type="submit" class="btn btn-primary">新建</button>
       </form>
 
       <div class="rail-section-label">
@@ -60,61 +60,92 @@
         <section id="tab-ingest" class="tab-panel is-active" role="tabpanel">
           <div id="ingest-empty" class="empty-state">
             <h2>先选择一个视频任务</h2>
-            <p>在左侧输入任务名并点击「新建」，然后即可拖入 PPT 或文档素材。</p>
+            <p>在左侧输入任务名并点击「新建」，然后拖入 PPT 课件或普通文档开始录制。</p>
           </div>
           <div id="ingest-content" hidden>
             <div id="ppt-warnings-box" class="callout callout-warn" hidden></div>
+
             <div class="ingest-grid">
+              <!-- Card 1: PPT 原画直录 -->
               <div class="panel-card">
                 <div class="card-head">
                   <div>
                     <h3>PPT / 幻灯片 PDF 原画直录</h3>
-                    <p class="muted">保留原 PPT 画面与演讲者备注；无备注时自动按页提取讲稿初稿。支持同时拖入同名 .pptx 和 .pdf 以获得最佳还原。</p>
+                    <p class="muted">保持原 PPT 画面不变，自动提取演讲者备注（无备注则按页生成初稿），进入极简讲稿与字幕模式。</p>
                   </div>
                 </div>
+
+                <div id="ppt-fidelity-hint" class="callout callout-info"></div>
+
                 <div id="ppt-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 PPTX 或 PDF 文件">
                   <input id="ppt-file-input" type="file" accept=".pptx,.pdf" multiple hidden />
                   <div class="dropzone-title">拖入 .pptx / .pdf 到此处，或点击选择</div>
-                  <div id="ppt-selected-files" class="dropzone-sub">支持同时选择同名 PPTX + PDF 伴随文件</div>
+                  <div id="ppt-selected-files" class="dropzone-sub">推荐：同名 .pptx + 导出的 .pdf 一起拖入，100% 保持原版画质且保留演讲者备注</div>
                 </div>
-                <div class="inline-controls">
-                  <label class="field-inline">
-                    <span>默认语音</span>
+
+                <div class="form-row-stack">
+                  <label class="field-stack" for="ppt-tts-select">
+                    <span>PPT 默认配音档位</span>
                     <select id="ppt-tts-select"></select>
                   </label>
-                  <button id="btn-ingest-ppt" type="button" class="btn btn-primary">导入 PPT 并生成分镜</button>
+                </div>
+
+                <div class="card-actions-end">
+                  <button id="btn-ingest-ppt" type="button" class="btn btn-primary">导入 PPT 并进入讲稿编辑</button>
                 </div>
               </div>
 
+              <!-- Card 2: 普通文档与配图 -->
               <div class="panel-card">
                 <div class="card-head">
                   <div>
-                    <h3>通用文档与配图素材</h3>
-                    <p class="muted">上传 Markdown、TXT、PDF、DOCX 或配图（PNG/JPG/WEBP），免费规则一键拆解为可编辑分镜初稿。</p>
+                    <h3>普通文档与配图转动态视频</h3>
+                    <p class="muted">上传 MD / TXT / PDF / DOCX 与配图，由 AI 智能编导自动选 8 类图文模板并生成口语讲稿，或用免费规则快拆。</p>
                   </div>
                 </div>
+
                 <div id="doc-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入文档或图片文件">
                   <input id="doc-file-input" type="file" accept=".md,.txt,.pdf,.docx,.png,.jpg,.jpeg,.webp" multiple hidden />
                   <div class="dropzone-title">拖入文档或配图到此处，或点击上传</div>
-                  <div class="dropzone-sub">支持多文件批量上传，自动扫描内容与图片分辨率</div>
+                  <div class="dropzone-sub">支持批量上传；图片会自动纳入配图清单供图文模板调度</div>
                 </div>
-                <div class="inline-controls">
-                  <label class="field-inline">
-                    <span>画幅</span>
-                    <select id="draft-aspect-select">
-                      <option value="16:9">16:9 横屏</option>
-                      <option value="9:16">9:16 竖屏</option>
-                    </select>
+
+                <div class="control-group-grid">
+                  <div class="control-block">
+                    <span class="control-label">分镜生成方式</span>
+                    <div id="ctrl-doc-gen-mode"></div>
+                  </div>
+                  <div class="control-block">
+                    <span class="control-label">目标画幅</span>
+                    <div id="ctrl-draft-aspect"></div>
+                  </div>
+                  <div class="control-block">
+                    <span class="control-label">视觉主题</span>
+                    <div id="ctrl-draft-theme"></div>
+                  </div>
+                  <label class="field-stack" for="doc-tts-select">
+                    <span>文档默认配音档位</span>
+                    <select id="doc-tts-select"></select>
                   </label>
-                  <label class="field-inline">
-                    <span>主题</span>
-                    <select id="draft-theme-select">
-                      <option value="tech-dark">深色科技</option>
-                      <option value="biz-light">浅色商务</option>
-                      <option value="warm-paper">暖色纸感</option>
-                    </select>
+                </div>
+
+                <div id="ai-director-options" class="ai-director-box">
+                  <div class="control-block">
+                    <span class="control-label">口播口吻</span>
+                    <div id="ctrl-director-style"></div>
+                  </div>
+                  <label class="field-stack" for="draft-brief">
+                    <span>录制需求（选填：目标受众、时长预期、重点强调内容）</span>
+                    <textarea id="draft-brief" rows="2" placeholder="例如：面向业务团队的 3 分钟讲解，用流程图和对比表突出新架构收益，口语自然易懂。"></textarea>
                   </label>
-                  <button id="btn-generate-draft" type="button" class="btn btn-primary">按规则生成分镜初稿</button>
+                  <div id="ai-director-unavailable-hint" class="callout callout-warn" hidden>
+                    <span>当前未启用 AI 后端，无法运行 AI 智能编导。</span>
+                    <button type="button" class="btn-link" id="btn-goto-ai-settings">前往「声音与设置」开启</button>
+                  </div>
+                </div>
+
+                <div class="card-actions-end">
+                  <button id="btn-generate-doc-script" type="button" class="btn btn-primary">AI 智能编导生成分镜</button>
                 </div>
               </div>
             </div>
@@ -141,70 +172,74 @@
         <section id="tab-editor" class="tab-panel" role="tabpanel">
           <div id="editor-empty" class="empty-state">
             <h2>还没有分镜脚本</h2>
-            <p>请先在「1. 素材导入」中导入 PPT 或生成规则初稿，或点击下方创建一个空白演示脚本。</p>
+            <p>请先在「1. 素材导入」中导入 PPT 或基于文档生成分镜，或点击下方创建一个空白演示脚本。</p>
             <button id="btn-create-blank-script" type="button" class="btn btn-primary">创建空白分镜脚本</button>
           </div>
 
           <div id="editor-content" class="editor-shell" hidden>
             <div class="editor-toolbar">
-              <div class="toolbar-group">
-                <label class="field-compact">
+              <div class="toolbar-row">
+                <label class="field-compact" for="meta-title">
                   <span>标题</span>
                   <input id="meta-title" type="text" />
                 </label>
-                <label class="field-compact">
-                  <span>画幅</span>
-                  <select id="meta-aspect">
-                    <option value="16:9">16:9</option>
-                    <option value="9:16">9:16</option>
-                  </select>
-                </label>
-                <label class="field-compact">
-                  <span>主题</span>
-                  <select id="meta-theme">
-                    <option value="tech-dark">深色科技</option>
-                    <option value="biz-light">浅色商务</option>
-                    <option value="warm-paper">暖色纸感</option>
-                  </select>
-                </label>
-                <label class="field-compact">
+                <div class="toolbar-control">
+                  <span class="control-label-inline">画幅</span>
+                  <div id="ctrl-meta-aspect"></div>
+                </div>
+                <div class="toolbar-control">
+                  <span class="control-label-inline">主题</span>
+                  <div id="ctrl-meta-theme"></div>
+                </div>
+                <label class="field-compact" for="meta-tts-profile">
                   <span>语音</span>
                   <select id="meta-tts-profile"></select>
                 </label>
-                <label class="field-compact">
+                <label class="field-compact" for="meta-tts-speed">
                   <span>语速</span>
                   <input id="meta-tts-speed" type="number" min="0.7" max="1.4" step="0.05" value="1.0" />
                 </label>
               </div>
 
-              <div class="toolbar-actions">
-                <select id="polish-style-select" aria-label="AI 润色口吻" title="AI 润色口吻">
-                  <option value="lecture">口吻：自然讲课</option>
-                  <option value="brief">口吻：紧凑汇报</option>
-                  <option value="podcast">口吻：轻松播客</option>
-                </select>
-                <button id="btn-polish-all" type="button" class="btn btn-secondary">AI 润色全片</button>
-                <button id="btn-polish-undo" type="button" class="btn btn-ghost" hidden>撤销润色</button>
-                <button id="btn-toggle-yaml" type="button" class="btn btn-ghost">YAML 源码</button>
+              <div class="toolbar-row toolbar-row-actions">
+                <div class="toolbar-control">
+                  <span class="control-label-inline">润色口吻</span>
+                  <div id="ctrl-polish-style"></div>
+                </div>
+                <div id="ctrl-polish-split"></div>
+                <div class="toolbar-control">
+                  <span class="control-label-inline">编辑视图</span>
+                  <div id="ctrl-editor-view"></div>
+                </div>
                 <button id="btn-save-script" type="button" class="btn btn-primary">保存脚本</button>
               </div>
             </div>
 
-            <div class="editor-split">
-              <div class="editor-left">
-                <div id="visual-editor-wrap">
-                  <div class="scene-strip-bar">
-                    <div id="scene-tabs" class="scene-tabs"></div>
-                    <button id="btn-add-scene" type="button" class="btn btn-ghost btn-sm">+ 新增分镜</button>
-                  </div>
+            <div class="editor-three-col">
+              <!-- Col 1: Searchable Vertical Scene Outline Rail (C10) -->
+              <aside class="scene-outline-rail" aria-label="分镜目录">
+                <div class="outline-search-wrap">
+                  <label for="scene-search-input" class="sr-only">搜索分镜页码或标题</label>
+                  <input id="scene-search-input" type="search" placeholder="搜索页码或标题..." autocomplete="off" />
+                </div>
+                <div id="scene-outline-list" class="scene-outline-list" role="listbox" aria-label="分镜页面列表"></div>
+                <div class="outline-footer" id="outline-footer">
+                  <button id="btn-add-scene" type="button" class="btn btn-ghost btn-full">+ 新增分镜页</button>
+                </div>
+              </aside>
+
+              <!-- Col 2: Focused Scene Form or Raw YAML -->
+              <div class="editor-center">
+                <div id="visual-editor-wrap" class="visual-editor-wrap">
                   <div id="scene-form-container" class="scene-form-container"></div>
                 </div>
                 <div id="yaml-editor-wrap" class="yaml-editor-wrap" hidden>
-                  <label for="yaml-textarea" class="muted">直接编辑 script.yaml（点击右上角「保存脚本」校验并同步到可视化视图）</label>
+                  <label for="yaml-textarea" class="muted">直接编辑 script.yaml（点击右上角「保存脚本」进行校验并落盘）</label>
                   <textarea id="yaml-textarea" spellcheck="false"></textarea>
                 </div>
               </div>
 
+              <!-- Col 3: Real Stage Live Preview -->
               <div class="editor-right">
                 <div class="preview-header">
                   <div class="preview-title-group">
@@ -212,13 +247,14 @@
                     <span id="preview-dim-badge" class="badge mono">1920×1080</span>
                   </div>
                   <div class="preview-controls">
-                    <label class="checkbox-inline">
-                      <input id="preview-burn-subs" type="checkbox" checked />
-                      <span>显示字幕</span>
-                    </label>
-                    <button id="btn-spotlight-mode" type="button" class="btn btn-ghost btn-sm" hidden>框选聚光区</button>
-                    <button id="btn-spotlight-clear" type="button" class="btn btn-ghost btn-sm" hidden>清除聚光</button>
+                    <div id="ctrl-preview-subs"></div>
+                    <div id="ctrl-spotlight-switch" hidden></div>
+                    <button id="btn-spotlight-clear" type="button" class="btn btn-ghost" hidden>清除聚光</button>
                   </div>
+                </div>
+
+                <div id="spotlight-active-banner" class="spotlight-hint-bar" hidden>
+                  正在框选聚光区：请在下方 PPT 画面上按住鼠标左键拖拽，按 Esc 退出框选模式
                 </div>
 
                 <div id="preview-viewport-outer" class="preview-viewport-outer">
@@ -249,26 +285,25 @@
         <section id="tab-build" class="tab-panel" role="tabpanel">
           <div id="build-empty" class="empty-state">
             <h2>请先选择一个任务并准备好分镜脚本</h2>
-            <p>确认分镜与台词后，在这里一键完成配音、确定性渲染、无损合片与自动质检。</p>
+            <p>确认分镜与讲稿后，在这里一键完成配音、确定性渲染、无损合片与自动质检。</p>
           </div>
           <div id="build-content" hidden>
             <div class="panel-card build-launch-card">
               <div class="build-options">
-                <label class="field-inline">
-                  <span>覆盖语音档位</span>
+                <label class="field-stack" for="build-tts-select">
+                  <span>本次录制语音覆盖</span>
                   <select id="build-tts-select"></select>
                 </label>
-                <label class="field-inline">
-                  <span>覆盖画幅</span>
-                  <select id="build-aspect-select">
-                    <option value="">保持脚本默认</option>
-                    <option value="16:9">16:9 横屏</option>
-                    <option value="9:16">9:16 竖屏</option>
-                  </select>
-                </label>
-                <label class="checkbox-inline">
+                <div class="control-block">
+                  <span class="control-label">本次录制画幅覆盖</span>
+                  <div id="ctrl-build-aspect"></div>
+                </div>
+                <label class="checkbox-card" for="build-skip-clean">
                   <input id="build-skip-clean" type="checkbox" />
-                  <span>跳过纯净版（提速渲染）</span>
+                  <span>
+                    <strong>跳过纯净版（--skip-clean）</strong>
+                    <small class="muted">仅导出带字幕成品 MP4，约可节省一半渲染时间</small>
+                  </span>
                 </label>
               </div>
               <button id="btn-start-build" type="button" class="btn btn-primary btn-lg">开始录制视频</button>
@@ -292,10 +327,7 @@
               <div class="panel-card">
                 <div class="card-head">
                   <h3>成片回放</h3>
-                  <div class="btn-group">
-                    <button id="btn-play-burned" type="button" class="btn btn-sm btn-secondary is-selected">带字幕成品</button>
-                    <button id="btn-play-clean" type="button" class="btn btn-sm btn-ghost" hidden>纯净软字幕版</button>
-                  </div>
+                  <div id="ctrl-playback-variant"></div>
                 </div>
                 <video id="output-video-player" class="video-player" controls preload="metadata"></video>
                 <div id="download-links" class="download-links"></div>
@@ -318,11 +350,96 @@
 
         <!-- TAB 4: 声音与设置 -->
         <section id="tab-voices" class="tab-panel" role="tabpanel">
+          <!-- Simplified 2-Card Settings (Q1) -->
+          <div class="settings-two-cards">
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>语音服务配置</h3>
+                  <p class="muted">免费离线语音（macOS）与 Edge 语音零配置即可使用；仅在需要豆包高拟真或复刻个人声音时填写下方密钥。</p>
+                </div>
+                <span id="voice-cfg-badge" class="badge badge-ok">免费语音就绪</span>
+              </div>
+
+              <div class="stacked-form">
+                <label class="field-stack" for="set-volc-api-key">
+                  <span>火山豆包 API Key（新版控制台单 Key） <span id="badge-volc-key" class="badge" hidden>已配置</span></span>
+                  <input id="set-volc-api-key" type="password" placeholder="填写后解锁 pro 精品音色与个人声音复刻" autocomplete="off" />
+                </label>
+                <label class="field-stack" for="set-volc-speaker">
+                  <span>火山默认精品音色 ID</span>
+                  <input id="set-volc-speaker" type="text" placeholder="zh_female_vv_uranus_bigtts" />
+                </label>
+
+                <details class="advanced-drawer">
+                  <summary>高级 / 旧版控制台兼容选项（95% 情况无需修改）</summary>
+                  <div class="advanced-grid">
+                    <label class="field-stack" for="set-volc-app-id">
+                      <span>旧版 VOLC_APP_ID</span>
+                      <input id="set-volc-app-id" type="text" placeholder="仅旧版控制台需要" />
+                    </label>
+                    <label class="field-stack" for="set-volc-access-key">
+                      <span>旧版 VOLC_ACCESS_KEY <span id="badge-volc-access" class="badge" hidden>已配置</span></span>
+                      <input id="set-volc-access-key" type="password" placeholder="留空保持不变" autocomplete="off" />
+                    </label>
+                    <label class="field-stack" for="set-volc-clone-res">
+                      <span>声音复刻 Resource ID</span>
+                      <input id="set-volc-clone-res" type="text" placeholder="seed-icl-2.0" />
+                    </label>
+                    <label class="field-stack" for="set-edge-voice">
+                      <span>免费 Edge 默认音色</span>
+                      <input id="set-edge-voice" type="text" placeholder="zh-CN-YunxiNeural" />
+                    </label>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-head">
+                <div>
+                  <h3>AI 润色与智能编导配置</h3>
+                  <p class="muted">用于「AI 润色口语讲稿」与「普通文档 AI 智能编导」，随时可切回纯手动/免费规则模式。</p>
+                </div>
+                <span id="settings-polish-status" class="badge">-</span>
+              </div>
+
+              <div class="stacked-form">
+                <div class="control-block">
+                  <span class="control-label">AI 服务来源</span>
+                  <div id="ctrl-llm-mode"></div>
+                </div>
+
+                <div id="llm-custom-fields" class="stacked-form" hidden>
+                  <label class="field-stack" for="set-llm-api-key">
+                    <span>兼容 OpenAI 的 API Key <span id="badge-llm-key" class="badge" hidden>已配置</span></span>
+                    <input id="set-llm-api-key" type="password" placeholder="留空保持原密钥不变" autocomplete="off" />
+                  </label>
+                  <div class="two-col">
+                    <label class="field-stack" for="set-llm-base-url">
+                      <span>Base URL</span>
+                      <input id="set-llm-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+                    </label>
+                    <label class="field-stack" for="set-llm-model">
+                      <span>模型名</span>
+                      <input id="set-llm-model" type="text" placeholder="qwen-plus" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-save-bar">
+            <span class="muted">配置写入本机根目录 <code class="mono">.env</code>（已加入 .gitignore，密钥仅展示脱敏掩码）。</span>
+            <button id="btn-save-settings" type="button" class="btn btn-primary">保存语音与 AI 配置</button>
+          </div>
+
           <div class="voices-grid">
             <div class="panel-card">
               <div class="card-head">
                 <h3>可用语音档位与个人声音库</h3>
-                <button id="btn-refresh-voices" type="button" class="btn btn-ghost btn-sm">刷新</button>
+                <button id="btn-refresh-voices" type="button" class="btn btn-ghost">刷新</button>
               </div>
               <div id="builtin-voices-list" class="voice-list"></div>
               <h4 class="subhead">已复刻的个人声音</h4>
@@ -333,55 +450,41 @@
               <div class="card-head">
                 <div>
                   <h3>复制你的个人声音（火山豆包 ICL 2.0）</h3>
-                  <p class="muted">上传 10~20 秒安静环境录制的清晰语音（WAV/MP3/M4A，≤10MB）。后付费自定义音色支持先试听再确认激活。</p>
+                  <p class="muted">上传 10~20 秒安静环境录制的清晰语音（WAV/MP3/M4A，≤10MB）。</p>
                 </div>
               </div>
               <form id="clone-voice-form" class="stacked-form">
-                <label class="field-stack">
+                <label class="field-stack" for="clone-audio-input">
                   <span>录音样本文件</span>
                   <input id="clone-audio-input" type="file" accept=".wav,.mp3,.m4a" required />
                 </label>
+
+                <div class="control-block">
+                  <span class="control-label">计费与激活方式（请先阅读两项说明）</span>
+                  <div id="ctrl-clone-mode"></div>
+                </div>
+
                 <div class="two-col">
-                  <label class="field-stack">
+                  <label class="field-stack" for="clone-alias">
                     <span>本地别名（alias）</span>
                     <input id="clone-alias" type="text" value="my-voice" required />
                   </label>
-                  <label class="field-stack">
-                    <span>计费方式</span>
-                    <select id="clone-mode">
-                      <option value="custom">后付费自定义代号（先试听再确认）</option>
-                      <option value="prepaid">预付费音色槽位（S_xxx）</option>
-                    </select>
+                  <label id="clone-custom-wrap" class="field-stack" for="clone-custom-id">
+                    <span>自定义音色代号（字母开头，8~256位）</span>
+                    <input id="clone-custom-id" type="text" placeholder="kunli_voice_01" />
+                  </label>
+                  <label id="clone-speaker-wrap" class="field-stack" for="clone-speaker-id" hidden>
+                    <span>预付费音色槽位 ID（S_xxx）</span>
+                    <input id="clone-speaker-id" type="text" placeholder="S_xxxxxx" />
                   </label>
                 </div>
-                <label id="clone-custom-wrap" class="field-stack">
-                  <span>自定义音色代号（8~256位，字母开头，如 kunli_voice_01）</span>
-                  <input id="clone-custom-id" type="text" placeholder="my_studio_voice01" />
-                </label>
-                <label id="clone-speaker-wrap" class="field-stack" hidden>
-                  <span>预付费音色槽位 ID（如 S_xxxxxx）</span>
-                  <input id="clone-speaker-id" type="text" placeholder="S_xxxxxx" />
-                </label>
-                <label class="field-stack">
-                  <span>参考朗读文本（可选，推荐填写提升准确度）</span>
+
+                <label class="field-stack" for="clone-ref-text">
+                  <span>参考朗读文本（可选，推荐填写提升复刻清晰度）</span>
                   <input id="clone-ref-text" type="text" placeholder="录音中朗读的文字内容" />
                 </label>
                 <button id="btn-submit-clone" type="submit" class="btn btn-primary">上传并开始声音复刻</button>
               </form>
-            </div>
-          </div>
-
-          <div class="panel-card settings-card">
-            <div class="card-head">
-              <div>
-                <h3>本地密钥与 AI 润色配置（写入根目录 .env）</h3>
-                <p class="muted">所有密钥仅保存在本机 .env 文件中且已加入 .gitignore；页面只展示脱敏掩码，留空提交将保留原密钥不变。</p>
-              </div>
-              <span id="settings-polish-status" class="badge">-</span>
-            </div>
-            <form id="settings-form" class="settings-grid"></form>
-            <div class="settings-footer">
-              <button id="btn-save-settings" type="button" class="btn btn-primary">保存配置到 .env</button>
             </div>
           </div>
         </section>

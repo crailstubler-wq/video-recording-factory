@@ -165,7 +165,41 @@ class TestWebWorkbench(unittest.TestCase):
             self.assertEqual(undo.status_code, 200)
             self.assertNotEqual(undo.get_json()["script"]["scenes"][0]["beats"][0]["lines"][0]["text"], "润色后的自然开场白。")
 
-            # PPT ingest endpoint forwards simplified-render warnings cleanly
+            # AI Smart Director endpoint creates multi-template script
+            ai_dir_resp = MagicMock(status_code=200)
+            ai_dir_resp.json.return_value = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "title": "AI 编导成片",
+                                    "scenes": [
+                                        {
+                                            "id": "s01",
+                                            "template": "flow",
+                                            "title": "三步落地流程",
+                                            "items": [{"title": "导入"}, {"title": "配音"}, {"title": "出片"}],
+                                            "beats": [{"id": "b01", "reveal_index": 0, "lines": ["第一步先导入素材。"]}],
+                                        }
+                                    ],
+                                },
+                                ensure_ascii=False,
+                            )
+                        }
+                    }
+                ]
+            }
+            with patch("factory.ai_polish.httpx.post", return_value=ai_dir_resp):
+                dir_res = client.post(
+                    "/api/projects/演示项目-01/generate-ai-script",
+                    json={"brief": "重点讲三步流程", "tts_profile": "draft", "aspect_ratio": "16:9", "theme": "biz-light"},
+                )
+            self.assertEqual(dir_res.status_code, 200, dir_res.get_json())
+            self.assertEqual(dir_res.get_json()["script"]["scenes"][0]["template"], "flow")
+            self.assertFalse(dir_res.get_json()["is_ppt_deck"])
+
+            # PPT ingest endpoint forwards simplified-render warnings cleanly & flags is_ppt_deck
             prs = Presentation()
             s1 = prs.slides.add_slide(prs.slide_layouts[1])
             s1.shapes.title.text = "PPT 页面一"
@@ -182,6 +216,7 @@ class TestWebWorkbench(unittest.TestCase):
                 )
             self.assertEqual(ppt_res.status_code, 200, ppt_res.get_json())
             ppt_json = ppt_res.get_json()
+            self.assertTrue(ppt_json["is_ppt_deck"])
             self.assertEqual(ppt_json["script"]["scenes"][0]["template"], "slide_deck")
             self.assertTrue(any("简化重绘" in w for w in ppt_json["warnings"]))
 
@@ -307,14 +342,45 @@ class TestWebWorkbench(unittest.TestCase):
                     first_line = page.locator("input[data-beat-idx='0'][data-line-idx='0']")
                     first_line.fill("实时同步字幕预览成功。")
                     self.assertEqual(frame.locator("#subtitle-pill").inner_text(), "实时同步字幕预览成功。")
+
+                    # Switch control (role="switch") takes effect immediately without Save
+                    sub_switch = page.locator("#ctrl-preview-subs [role='switch']")
+                    self.assertEqual(sub_switch.get_attribute("aria-checked"), "true")
+                    sub_switch.click()
+                    self.assertEqual(sub_switch.get_attribute("aria-checked"), "false")
+                    self.assertFalse(frame.locator("#subtitle-pill").is_visible())
+                    sub_switch.click()
+                    self.assertTrue(frame.locator("#subtitle-pill").is_visible())
+
+                    # Searchable outline reports no-match state clearly instead of blank
+                    page.fill("#scene-search-input", "不存在的页码XYZ")
+                    self.assertIn("没有匹配", page.locator("#scene-outline-list").inner_text())
+                    page.fill("#scene-search-input", "")
+
+                    # Split button menu opens role="menu", closes with Escape, and keeps primary label
+                    caret = page.locator("#ctrl-polish-split .split-caret")
+                    caret.click()
+                    page.locator("#ctrl-polish-split [role='menu']").wait_for(state="visible")
+                    page.keyboard.press("Escape")
+                    self.assertEqual(page.locator("#ctrl-polish-split [role='menu']").count(), 0)
+                    self.assertEqual(page.locator("#ctrl-polish-split .split-main").inner_text(), "AI 润色本页")
+
                     page.click("#btn-save-script")
 
-                    # Trigger a real draft build in Tab 3 and verify video playback & Range delivery
+                    # Verify simplified 2-card settings & stacked radio groups in Tab 4
+                    page.click("[data-tab='voices']")
+                    self.assertGreaterEqual(page.locator("#ctrl-llm-mode [role='radiogroup'], #ctrl-llm-mode.radio-stack").count(), 1)
+                    self.assertEqual(page.locator("#ctrl-clone-mode input[type='radio']").count(), 2)
+
+                    # Trigger a real draft build in Tab 3 and verify video playback & disabled clean variant reason
                     page.click("[data-tab='build']")
                     page.check("#build-skip-clean")
                     page.click("#btn-start-build")
                     page.wait_for_selector("#qa-overall-badge.badge-ok", timeout=90000)
                     self.assertIn("全部通过", page.locator("#qa-overall-badge").inner_text())
+                    clean_opt = page.locator("#ctrl-playback-variant [data-value='clean']")
+                    self.assertTrue(clean_opt.is_disabled())
+                    self.assertIn("跳过纯净版", clean_opt.get_attribute("title") or "")
                     self.assertEqual(errors, [])
                     browser.close()
 

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
+from factory.ai_director import generate_ai_script_from_inputs
 from factory.ai_polish import (
     detect_polish_backend,
     polish_scene,
@@ -228,6 +229,82 @@ class TestDraftGenAndAIPolish(unittest.TestCase):
                 self.assertEqual(detect_polish_backend(cfg)["backend"], "none")
                 with self.assertRaisesRegex(RuntimeError, "LLM_API_KEY"):
                     polish_scene(script, "s01", style="lecture", config=cfg)
+
+    def test_llm_mode_and_ai_director_multi_template_with_hallucinated_media_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text("LLM_MODE=disabled\nLLM_API_KEY=sk-ignored\n", encoding="utf-8")
+            cfg_disabled = FactoryConfig.from_root(root)
+            self.assertEqual(detect_polish_backend(cfg_disabled)["backend"], "none")
+
+            (root / ".env").write_text(
+                "LLM_MODE=openai_compat\nLLM_API_KEY=sk-dir-test\nLLM_MODEL=qwen-plus\n",
+                encoding="utf-8",
+            )
+            cfg = FactoryConfig.from_root(root)
+            self.assertEqual(detect_polish_backend(cfg)["backend"], "openai_compat")
+
+            proj = root / "projects" / "director-demo"
+            inputs = proj / "inputs"
+            inputs.mkdir(parents=True)
+            (inputs / "plan.md").write_text("# 新架构改造\n\n从旧方案演进到流水线架构。", encoding="utf-8")
+            Image.new("RGB", (800, 450), (40, 100, 180)).save(inputs / "arch.png")
+
+            ai_payload = {
+                "title": "新架构改造实战",
+                "subtitle": "从单体到确定性流水线",
+                "scenes": [
+                    {
+                        "id": "s01",
+                        "template": "hero",
+                        "tag": "ARCH",
+                        "title": "新架构改造实战",
+                        "beats": [{"id": "b01", "lines": ["大家好，今天拆解架构演进方案。"]}],
+                    },
+                    {
+                        "id": "s02",
+                        "template": "split_media",
+                        "title": "核心架构图",
+                        "media_path": "inputs/arch.png",
+                        "media_side": "right",
+                        "items": [{"title": "采样级对齐", "detail": "零漂移"}],
+                        "beats": [{"id": "b01", "reveal_index": 0, "lines": ["右侧展示了核心数据流。"]}],
+                    },
+                    {
+                        "id": "s03",
+                        "template": "split_media",
+                        "title": "幻觉图片路径应自动降级",
+                        "media_path": "inputs/nonexistent.png",
+                        "items": [{"title": "兜底安全", "detail": "降级为 bullets"}],
+                        "beats": [{"id": "b01", "reveal_index": 0, "lines": ["无效配图路径会自动安全降级。"]}],
+                    },
+                    {
+                        "id": "s04",
+                        "template": "comparison",
+                        "title": "新旧方案对比",
+                        "left_title": "旧方案",
+                        "right_title": "新方案",
+                        "rows": [{"dimension": "同步精度", "left": "漂移数秒", "right": "采样级零漂移"}],
+                        "beats": [{"id": "b01", "reveal_index": 0, "lines": ["对比可以看出同步精度大幅提升。"]}],
+                    },
+                ],
+            }
+            fake_resp = MagicMock(status_code=200)
+            fake_resp.json.return_value = {
+                "choices": [{"message": {"content": json.dumps(ai_payload, ensure_ascii=False)}}]
+            }
+            with patch("factory.ai_polish.httpx.post", return_value=fake_resp):
+                script = generate_ai_script_from_inputs(
+                    proj,
+                    config=cfg,
+                    brief="面向研发团队，强调对比优势",
+                    tts_profile="draft",
+                )
+
+            self.assertEqual([s.template for s in script.scenes], ["hero", "split_media", "bullets", "comparison"])
+            self.assertEqual(script.scenes[1].media_path, "inputs/arch.png")
+            self.assertTrue((proj / "script.yaml").is_file())
+            self.assertTrue((proj / "script_preview.md").is_file())
 
 
 if __name__ == "__main__":
