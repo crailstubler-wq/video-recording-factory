@@ -795,8 +795,6 @@ function renderSceneForm() {
     ]
       .map(([v, l]) => `<option value="${v}" ${(sc.transition || "auto") === v ? "selected" : ""}>${l}</option>`)
       .join("");
-    const hasSlideVideo = Boolean(sc.slide_video);
-    const slideVideoName = hasSlideVideo ? sc.slide_video.split("/").pop() : "";
     const stepCount = (sc.beats || []).filter((b) => b.slide_image).length;
 
     headerExtraHtml = `
@@ -824,28 +822,13 @@ function renderSceneForm() {
         </div>
         <div id="ctrl-ppt-framing"></div>
       </div>
-      <div class="form-grid-2" style="align-items:end;">
-        <label class="field-stack">
-          <span>本页入场切换样式</span>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <select data-sc-field="transition" style="flex:1;">${transitionOptsHtml}</select>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-preview-transition" ${state.activeSceneIdx === 0 ? "disabled title='第 1 页无上一页可预览切换'" : ""}>▶ 预览切换</button>
-          </div>
-        </label>
-        <div class="field-stack">
-          <span>原版复杂动画视频底画（选填，Morph / 复杂动效兜底）</span>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <input type="file" id="input-slide-video" accept=".mp4,.mov,.webm,.m4v" hidden />
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-upload-slide-video">${hasSlideVideo ? "更换动画视频" : "上传本页 .mp4/.mov"}</button>
-            ${
-              hasSlideVideo
-                ? `<span class="badge badge-ok" title="${esc(sc.slide_video)}">已绑定：${esc(slideVideoName)}</span>
-                   <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-slide-video">恢复静态原图</button>`
-                : `<span class="muted" style="font-size:12px;">播完自动定格到本页讲完</span>`
-            }
-          </div>
+      <label class="field-stack">
+        <span>本页入场切换样式</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select data-sc-field="transition" style="flex:1;max-width:300px;">${transitionOptsHtml}</select>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-preview-transition" ${state.activeSceneIdx === 0 ? "disabled title='第 1 页无上一页可预览切换'" : ""}>▶ 预览切换</button>
         </div>
-      </div>`;
+      </label>`;
   } else {
     let templateFieldsHtml = "";
     if (isSlideDeck) {
@@ -1126,47 +1109,6 @@ function renderSceneForm() {
   });
   container.querySelector("#btn-preview-transition")?.addEventListener("click", () => {
     preview.playTransitionPreview();
-  });
-  const slideVidInput = container.querySelector("#input-slide-video");
-  container.querySelector("#btn-upload-slide-video")?.addEventListener("click", () => {
-    slideVidInput?.click();
-  });
-  slideVidInput?.addEventListener("change", async () => {
-    const file = slideVidInput.files?.[0];
-    if (!file || !state.activeSlug) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("scene_id", sc.id);
-    try {
-      showToast("正在上传并解析本页动画视频...", "info");
-      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/upload-slide-video`, {
-        method: "POST",
-        body: fd,
-      });
-      sc.slide_video = res.slide_video;
-      if (!sc.slide_image && res.poster_image) {
-        sc.slide_image = res.poster_image;
-      }
-      if (state.project && res.asset_version) {
-        state.project.asset_version = res.asset_version;
-      }
-      markDirty();
-      renderSceneForm();
-      refreshPreview();
-      const durHint = res.duration_sec ? `（${res.duration_sec}s，播完自动定格）` : "";
-      showToast(`已为 ${sc.id} 绑定动画视频${durHint}，记得点「保存脚本」。`, "ok");
-    } catch (err) {
-      showToast(err.message, "err");
-    } finally {
-      slideVidInput.value = "";
-    }
-  });
-  container.querySelector("#btn-clear-slide-video")?.addEventListener("click", () => {
-    sc.slide_video = "";
-    markDirty();
-    renderSceneForm();
-    refreshPreview();
-    showToast(`已移除 ${sc.id} 的动画视频底画，恢复原版静态 PPT 画面。`, "ok");
   });
 
   container.querySelectorAll("[data-sc-field]").forEach((el) => {
