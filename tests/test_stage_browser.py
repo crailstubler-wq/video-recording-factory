@@ -87,10 +87,19 @@ class TestStageBrowser(unittest.TestCase):
                         'title': '超长多卡片防溢出测试',
                         'items': [{'title': f'核心要点 {i}', 'detail': '这是一段较长的说明文字，用于验证自动缩放保护不会撞进字幕区。'} for i in range(1, 7)],
                     }
-                    page.evaluate('a => __loadScene(a.scene, a.timeline, 0)', {'scene': dense_bullets, 'timeline': timeline})
+                    dense_timeline = {
+                        'duration_ms': 6000,
+                        'beats': [
+                            {'beat_index': i, 'reveal_index': i, 'local_start_ms': 200 + i * 900, 'local_end_ms': 1100 + i * 900, 'anim_end_ms': 550 + i * 900}
+                            for i in range(6)
+                        ],
+                        'subtitles': timeline['subtitles'],
+                    }
+                    page.evaluate('a => __loadScene(a.scene, a.timeline, 0)', {'scene': dense_bullets, 'timeline': dense_timeline})
                     page.evaluate('__seek(1000)')
                     audit_bullets = page.evaluate('() => window.__auditLayout()')
                     self.assertTrue(audit_bullets['ok'], audit_bullets)
+                    self.assertTrue(audit_bullets['coverage']['ok'], audit_bullets)
                     self.assertFalse(audit_bullets['subtitle_overlap'])
 
                     long_code = {

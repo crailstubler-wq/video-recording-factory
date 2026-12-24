@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -29,7 +31,10 @@ from factory.ppt_narrator import VALID_NOTES_POLICIES, generate_ppt_course_narra
 from factory.preview import render_script_preview
 from factory.project_manifest import (
     clear_narration_lock,
+    inspect_project_manifest,
     load_project_manifest,
+    narration_lines_changed,
+    rebaseline_project_manifest,
     refresh_project_manifest,
 )
 from factory.schema import VideoScript, load_script, save_script
@@ -151,6 +156,31 @@ def _update_dotenv_file(dotenv_path: Path, updates: Dict[str, str], clear_keys: 
             new_lines.append(f"{k}={val}")
 
     dotenv_path.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _stat_sig(path: Path) -> str:
+    try:
+        st = os.stat(path)
+        return f"1:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return "0"
+
+
+def _project_fingerprint(pdir: Path) -> str:
+    slug = pdir.name
+    return "|".join(
+        (
+            "v1",
+            _stat_sig(pdir),
+            _stat_sig(pdir / "script.yaml"),
+            _stat_sig(pdir / "output" / f"{slug}.mp4"),
+            _stat_sig(pdir / "output" / "qa_report.json"),
+            _stat_sig(pdir / "work" / "stage_state.json"),
+            _stat_sig(pdir / "work" / "project_meta.json"),
+            _stat_sig(pdir / "work" / "project_manifest.json"),
+            _stat_sig(pdir / "inputs"),
+        )
+    )
 
 
 def create_app(
@@ -384,17 +414,88 @@ def create_app(
             "stage_state": compute_stage_state(pdir),
         }
 
-    def _collect_project_summaries() -> List[dict]:
+    def _get_project_summary(
+        pdir: Path,
+        *,
+        cached_map: Optional[Dict[str, Tuple[str, str]]] = None,
+        pending_upserts: Optional[List[Tuple[str, str, Dict[str, Any]]]] = None,
+    ) -> dict:
+        slug = pdir.name
+        fp = _project_fingerprint(pdir)
+        store = jobs.get_store()
+        if cached_map is not None:
+            entry = cached_map.get(slug)
+            if entry is not None and entry[0] == fp:
+                try:
+                    parsed = json.loads(entry[1])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    pass
+        elif store is not None:
+            cached = store.get_cached_project_summary(slug, fp)
+            if cached is not None:
+                return cached
+
+        summary = _list_project_summary(pdir)
+        if pending_upserts is not None:
+            pending_upserts.append((slug, fp, summary))
+        elif store is not None:
+            store.upsert_project_summary(slug, fp, summary)
+        return summary
+
+    def _iter_project_dirs() -> List[Path]:
         projects_root.mkdir(parents=True, exist_ok=True)
-        items = []
+        dirs: List[Path] = []
         for child in projects_root.iterdir():
             if not child.is_dir() or child.name.startswith(".") or child.is_symlink():
                 continue
             if not SAFE_SLUG_RE.fullmatch(child.name):
                 continue
-            items.append(_list_project_summary(child))
+            dirs.append(child)
+        return dirs
+
+    def _collect_project_summaries() -> List[dict]:
+        dirs = _iter_project_dirs()
+        store = jobs.get_store()
+        cached_map = store.load_project_summary_cache() if store is not None else None
+        pending_upserts: List[Tuple[str, str, Dict[str, Any]]] = []
+        items = [
+            _get_project_summary(child, cached_map=cached_map, pending_upserts=pending_upserts)
+            for child in dirs
+        ]
+        if store is not None:
+            existing_slugs = {child.name for child in dirs}
+            stale_present = cached_map is not None and any(s not in existing_slugs for s in cached_map)
+            if pending_upserts or stale_present:
+                store.upsert_project_summaries(pending_upserts, prune_to=existing_slugs)
         items.sort(key=lambda x: x["updated_at"], reverse=True)
         return items
+
+    def _inspect_manifest_readonly(pdir: Path) -> Dict[str, Any]:
+        result = inspect_project_manifest(pdir, skills_root=_skills_root())
+        raw_status = result.get("source_status") or {}
+        files = list(raw_status.get("files") or [])
+        matching_list = list(raw_status.get("matching") or [])
+        modified_list = list(raw_status.get("modified") or [])
+        missing_list = list(raw_status.get("missing") or [])
+        unbaselined_list = list(raw_status.get("new_unbaselined") or [])
+        locked_modified = sum(1 for f in files if f.get("locked") and f.get("status") == "modified")
+        locked_missing = sum(1 for f in files if f.get("locked") and f.get("status") == "missing")
+        result["source_status"] = {
+            "has_drift": bool(raw_status.get("has_drift")),
+            "has_locked_drift": bool(raw_status.get("has_locked_drift")),
+            "matching": len(matching_list),
+            "modified": len(modified_list),
+            "missing": len(missing_list),
+            "locked_modified": locked_modified,
+            "locked_missing": locked_missing,
+            "new_unbaselined": [f for f in files if f.get("status") == "new_unbaselined"],
+            "new_unbaselined_count": len(unbaselined_list),
+            "files": files,
+            "legacy_no_manifest": not bool(result.get("persisted")),
+        }
+        return result
 
     def _project_detail(pdir: Path) -> dict:
         slug = pdir.name
@@ -620,6 +721,8 @@ def create_app(
                     "qwen_key_detected": bool(qwen_key),
                     "qwen_key_source": qwen_key_source,
                 },
+                "active_job": jobs.active_job(),
+                "polish_styles": POLISH_STYLES,
             }
         )
 
@@ -725,8 +828,23 @@ def create_app(
     @app.get("/api/projects/<slug>/manifest")
     def api_get_project_manifest(slug: str):
         pdir = _project_dir(slug, must_exist=True)
-        manifest = refresh_project_manifest(pdir, skills_root=_skills_root())
-        return jsonify(manifest)
+        return jsonify(_inspect_manifest_readonly(pdir))
+
+    @app.post("/api/projects/<slug>/manifest/rebaseline")
+    def api_rebaseline_project_manifest(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        rebaseline_project_manifest(pdir, skills_root=_skills_root())
+        result = _inspect_manifest_readonly(pdir)
+        _log_api(
+            "INFO",
+            "ingest",
+            f"确认并更新源文件哈希基线: {slug}（共 {len(result.get('sources') or [])} 个文件）",
+            project=slug,
+            t0=t0,
+            detail={"sources_count": len(result.get("sources") or [])},
+        )
+        return jsonify(result)
 
     @app.delete("/api/projects/<slug>")
     def api_delete_project(slug: str):
@@ -736,6 +854,9 @@ def create_app(
             _log_api("WARN", "system", f"拒绝删除正在运行的项目: {slug}", project=slug, t0=t0)
             return jsonify({"error": f"任务 '{slug}' 正在录制中，请先取消录制后再删除。"}), 409
         shutil.rmtree(pdir)
+        store = jobs.get_store()
+        if store is not None:
+            store.delete_project_summary(slug)
         _log_api("INFO", "system", f"删除视频项目: {slug}", project=slug, t0=t0)
         return jsonify({"deleted": slug})
 
@@ -1070,16 +1191,22 @@ def create_app(
             _log_api("WARN", "system", f"分镜脚本校验失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": f"脚本格式校验失败: {exc}"}), 400
 
+        should_clear_lock = narration_lines_changed(pdir, script)
+
         save_script(script, pdir / "script.yaml")
         render_script_preview(script, pdir / "script_preview.md")
-        clear_narration_lock(pdir)
+        if should_clear_lock:
+            clear_narration_lock(pdir)
         _log_api(
             "INFO",
             "system",
             f"保存分镜脚本（共 {len(script.scenes)} 幕）",
             project=slug,
             t0=t0,
-            detail={"scene_count": len(script.scenes)},
+            detail={
+                "scene_count": len(script.scenes),
+                "narration_lock_cleared": should_clear_lock,
+            },
         )
         return jsonify(_project_detail(pdir))
 
@@ -1330,6 +1457,25 @@ def create_app(
         pdir = _project_dir(slug, must_exist=True)
         if not (pdir / "script.yaml").is_file():
             raise FileNotFoundError("当前项目还没有 script.yaml，请先导入 PPT 或生成初稿")
+        stage_state = compute_stage_state(pdir)
+        if not stage_state.get("can_build"):
+            missing_stages = [
+                s for s in (stage_state.get("stages") or [])
+                if s.get("id") != "build" and not s.get("completed")
+            ]
+            missing_ids = [str(s.get("id")) for s in missing_stages]
+            missing_labels = [f"「{s.get('label') or s.get('id')}」" for s in missing_stages]
+            detail_msg = "、".join(missing_labels) if missing_labels else "前置阶段"
+            msg = f"尚未完成前置阶段确认，无法开始录制：请先完成并确认{detail_msg}"
+            _log_api(
+                "WARN",
+                "render",
+                msg,
+                project=slug,
+                t0=t0,
+                detail={"blocked_by_stage_gate": True, "missing_stages": missing_ids},
+            )
+            return jsonify({"error": msg, "missing_stages": missing_ids, "stage_state": stage_state}), 409
         body = request.get_json(silent=True) or {}
         tts_profile = str(body.get("tts") or "").strip()
         aspect = str(body.get("aspect") or "").strip()
@@ -1360,13 +1506,31 @@ def create_app(
         job = jobs.cancel(job_id)
         return jsonify(job)
 
-    @app.get("/api/jobs/<job_id>/events")
-    def api_job_events(job_id: str):
+    def _sse_response_for(task_id: str) -> Response:
+        since_raw = request.args.get("since_log")
+        since_log: Optional[int] = None
+        if since_raw is not None and since_raw != "":
+            try:
+                since_log = max(0, int(since_raw))
+            except (TypeError, ValueError):
+                since_log = None
+        last_event_id = request.headers.get("Last-Event-ID")
+        include_full_logs = True if _is_truthy(request.args.get("full_logs")) else None
         return Response(
-            jobs.iter_events(job_id),
+            jobs.iter_events(
+                task_id,
+                since_log=since_log,
+                last_event_id=last_event_id,
+                include_id=True,
+                include_full_logs=include_full_logs,
+            ),
             mimetype="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/jobs/<job_id>/events")
+    def api_job_events(job_id: str):
+        return _sse_response_for(job_id)
 
     @app.get("/api/tasks")
     def api_list_tasks():
@@ -1374,64 +1538,121 @@ def create_app(
         kind_filter = request.args.get("kind", "").strip()
         status_filter = request.args.get("status", "").strip()
         q_filter = request.args.get("q", "").strip()
+        include_logs = _is_truthy(request.args.get("include_logs"))
         limit = _parse_int_arg("limit", 150, minimum=1, maximum=1000)
+        offset = _parse_int_arg("offset", 0, minimum=0, maximum=100000)
+        limit_groups = _parse_int_arg("limit_groups", 50, minimum=1, maximum=200)
+        offset_groups = _parse_int_arg("offset_groups", 0, minimum=0, maximum=100000)
+        per_group_limit = _parse_int_arg("per_group_limit", 50, minimum=1, maximum=500)
+
+        project_map: Dict[str, dict] = {}
+        matching_slugs: List[str] = []
+
+        if slug_filter:
+            # Fast single-project cached summary lookup — never scans all 20+ projects!
+            if slug_filter != "_system":
+                try:
+                    pdir = _project_dir(slug_filter, must_exist=True)
+                    project_map[slug_filter] = _get_project_summary(pdir)
+                except (ValueError, FileNotFoundError):
+                    pass
+            project_slugs = sorted(d.name for d in _iter_project_dirs())
+        elif q_filter:
+            all_summaries = _collect_project_summaries()
+            project_map = {p["slug"]: p for p in all_summaries}
+            q_lower = q_filter.lower()
+            matching_slugs = [
+                p["slug"]
+                for p in all_summaries
+                if q_lower in str(p.get("title") or "").lower()
+                or q_lower in str(p.get("slug") or "").lower()
+            ]
+            project_slugs = sorted(project_map.keys())
+        else:
+            project_slugs = sorted(d.name for d in _iter_project_dirs())
+
         tasks_list = jobs.list_tasks(
             slug=slug_filter,
             kind=kind_filter,
             status=status_filter,
             q=q_filter,
+            matching_slugs=matching_slugs,
             limit=limit,
+            offset=offset,
+            include_logs=include_logs,
         )
 
-        # Build project-grouped view for Task Center
-        project_map = {p["slug"]: p for p in _collect_project_summaries()}
-        grouped_map: Dict[str, Dict[str, Any]] = {}
-        for t in tasks_list:
-            p_slug = str(t.get("slug") or "").strip() or "_system"
-            if p_slug not in grouped_map:
-                p_info = project_map.get(p_slug)
-                grouped_map[p_slug] = {
+        grouped_result = jobs.list_project_groups(
+            slug=slug_filter,
+            kind=kind_filter,
+            status=status_filter,
+            q=q_filter,
+            matching_slugs=matching_slugs,
+            limit_groups=limit_groups,
+            offset_groups=offset_groups,
+            per_group_limit=per_group_limit,
+            include_logs=include_logs,
+        )
+
+        # Hydrate metadata only for the paginated groups returned
+        store = jobs.get_store()
+        need_meta_slugs = [
+            str(g["slug"])
+            for g in grouped_result["groups"]
+            if str(g["slug"]) != "_system" and str(g["slug"]) not in project_map
+        ]
+        if need_meta_slugs:
+            cached_map = store.load_project_summary_cache() if store is not None else None
+            pending_upserts: List[Tuple[str, str, Dict[str, Any]]] = []
+            for gs in need_meta_slugs:
+                try:
+                    pdir = _project_dir(gs, must_exist=True)
+                    project_map[gs] = _get_project_summary(
+                        pdir,
+                        cached_map=cached_map,
+                        pending_upserts=pending_upserts,
+                    )
+                except (ValueError, FileNotFoundError):
+                    pass
+            if store is not None and pending_upserts:
+                store.upsert_project_summaries(pending_upserts)
+
+        groups = []
+        for grp in grouped_result["groups"]:
+            p_slug = str(grp["slug"])
+            p_info = project_map.get(p_slug)
+            fallback_title = (
+                "系统任务"
+                if p_slug == "_system"
+                else p_slug
+            )
+            groups.append(
+                {
                     "slug": p_slug,
                     "project_exists": bool(p_info),
-                    "project_title": (p_info["title"] if p_info else (t.get("slug") or "系统任务")),
+                    "project_title": p_info["title"] if p_info else fallback_title,
                     "project_type": p_info["project_type"] if p_info else "",
                     "skill_id": p_info["skill_id"] if p_info else "",
                     "stage_state": p_info["stage_state"] if p_info else None,
-                    "latest_status": t.get("status", "queued"),
-                    "latest_updated_at": float(t.get("updated_at") or t.get("created_at") or 0),
-                    "counts": {"total": 0, "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0},
-                    "tasks": [],
+                    "latest_status": grp["latest_status"],
+                    "overall_status": grp["overall_status"],
+                    "latest_updated_at": grp["latest_updated_at"],
+                    "counts": grp["counts"],
+                    "tasks": grp["tasks"],
                 }
-            grp = grouped_map[p_slug]
-            grp["tasks"].append(t)
-            st = str(t.get("status") or "")
-            grp["counts"]["total"] += 1
-            if st in ("queued", "running"):
-                grp["counts"]["active"] += 1
-            elif st in grp["counts"]:
-                grp["counts"][st] += 1
-            upd = float(t.get("updated_at") or t.get("created_at") or 0)
-            if upd > grp["latest_updated_at"]:
-                grp["latest_updated_at"] = upd
-                grp["latest_status"] = st
-
-        # Status summary per project: if any task active -> running, else latest task status
-        groups = []
-        for grp in grouped_map.values():
-            if grp["counts"]["active"] > 0:
-                grp["overall_status"] = "running"
-            elif grp["counts"]["failed"] > 0 and grp["latest_status"] == "failed":
-                grp["overall_status"] = "failed"
-            else:
-                grp["overall_status"] = grp["latest_status"]
-            groups.append(grp)
-        groups.sort(key=lambda g: (0 if g["counts"]["active"] > 0 else 1, -g["latest_updated_at"]))
+            )
 
         return jsonify(
             {
                 "tasks": tasks_list,
                 "groups": groups,
-                "projects": sorted(project_map.keys()),
+                "total_groups": grouped_result["total_groups"],
+                "total_matching_tasks": grouped_result["total_matching_tasks"],
+                "limit_groups": grouped_result["limit_groups"],
+                "offset_groups": grouped_result["offset_groups"],
+                "per_group_limit": grouped_result["per_group_limit"],
+                "include_logs": include_logs,
+                "projects": project_slugs,
                 "stats": jobs.task_stats(),
             }
         )
@@ -1457,11 +1678,7 @@ def create_app(
 
     @app.get("/api/tasks/<task_id>/events")
     def api_task_events(task_id: str):
-        return Response(
-            jobs.iter_events(task_id),
-            mimetype="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        return _sse_response_for(task_id)
 
     @app.get("/api/logs")
     def api_list_logs():

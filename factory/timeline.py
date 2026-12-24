@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import json
 import math
 import os
 import re
@@ -241,28 +242,90 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
     lead, inter, tail = (SAMPLE_RATE * ms // 1000 for ms in (pacing.scene_lead_in_ms, pacing.inter_line_ms, pacing.scene_tail_out_ms))
     audio_dir = _safe_output(root, "work", "scenes_audio")
     timeline_path = _safe_output(root, "work", "timeline.json")
+    provenance_path = _safe_output(root, "work", "voice_provenance.json")
     srt_path = _safe_output(root, "output", f"{root.name}.srt")
     audio_paths = [_safe_output(root, "work", "scenes_audio", f"{scene.id}.wav") for scene in script.scenes]
     audio_dir.mkdir(parents=True, exist_ok=True)
     srt_path.parent.mkdir(parents=True, exist_ok=True)
 
+    voice = tts.voice
     global_cursor = 0
     all_cues: list[SubtitleCue] = []
     scenes: list[SceneTimeline] = []
+    actual_voice_counts: dict[tuple[str, str], int] = {}
+    provenance_events: list[dict] = []
+    provenance_scenes: list[dict] = []
+
+    def _synthesize_tracked(text: str, scene_id: str, beat_id: str, line_index: int, segment_index: int | None) -> tuple[Path, dict]:
+        fb_list = getattr(tts, "fallback_events", None)
+        prev_len = len(fb_list) if isinstance(fb_list, list) else 0
+        wav_path = tts.synthesize(text)
+        used = getattr(tts, "last_used_voice", None)
+        if isinstance(used, (tuple, list)) and len(used) == 2:
+            actual_provider, actual_voice = str(used[0]), str(used[1])
+        else:
+            actual_provider, actual_voice = str(voice.provider), str(voice.voice)
+        key = (actual_provider, actual_voice)
+        actual_voice_counts[key] = actual_voice_counts.get(key, 0) + 1
+
+        new_events: list[dict] = []
+        if isinstance(fb_list, list) and len(fb_list) > prev_len:
+            for ev in fb_list[prev_len:]:
+                enriched = dict(ev) if isinstance(ev, dict) else {"reason": str(ev)}
+                enriched.setdefault("requested_provider", voice.provider)
+                enriched.setdefault("requested_voice", voice.voice)
+                enriched.setdefault("actual_provider", actual_provider)
+                enriched.setdefault("actual_voice", actual_voice)
+                enriched["scene_id"] = scene_id
+                enriched["beat_id"] = beat_id
+                enriched["line_index"] = line_index
+                if segment_index is not None:
+                    enriched["segment_index"] = segment_index
+                new_events.append(enriched)
+        elif actual_provider != str(voice.provider):
+            new_events.append(
+                {
+                    "requested_provider": voice.provider,
+                    "requested_voice": voice.voice,
+                    "actual_provider": actual_provider,
+                    "actual_voice": actual_voice,
+                    "reason": "provider_mismatch",
+                    "text_preview": text.strip()[:40],
+                    "scene_id": scene_id,
+                    "beat_id": beat_id,
+                    "line_index": line_index,
+                    **({"segment_index": segment_index} if segment_index is not None else {}),
+                }
+            )
+        provenance_events.extend(new_events)
+        return wav_path, {
+            "provider": actual_provider,
+            "voice": actual_voice,
+            "fallback": bool(new_events),
+        }
+
     for scene_index, (scene, audio_path) in enumerate(zip(script.scenes, audio_paths)):
         pcm = bytearray(b"\0\0" * lead)
         cursor = lead
         cues: list[SubtitleCue] = []
         beats: list[BeatTiming] = []
+        scene_lines_prov: list[dict] = []
+        scene_actual_pairs: set[tuple[str, str]] = set()
+        scene_fb_count = 0
         line_count = sum(len(beat.lines) for beat in scene.beats)
         seen = 0
         for beat_index, beat in enumerate(scene.beats):
             beat_start = cursor
-            for line in beat.lines:
+            for line_index, line in enumerate(beat.lines):
                 spoken = line.effective_tts_text
                 segments = _split_text(spoken) if spoken == line.text else [spoken]
+                seg_provs: list[dict] = []
                 if spoken == line.text and len(segments) > 1 and getattr(tts, "supports_whole_line_alignment", False):
-                    wav_path = tts.synthesize(spoken)
+                    wav_path, seg_prov = _synthesize_tracked(spoken, scene.id, beat.id, line_index, None)
+                    seg_provs.append(seg_prov)
+                    scene_actual_pairs.add((seg_prov["provider"], seg_prov["voice"]))
+                    if seg_prov["fallback"]:
+                        scene_fb_count += 1
                     audio = _read_pcm16_wav(wav_path)
                     word_ts = read_word_timestamps(wav_path)
                     ranges = _align_whole_line_segments(audio, segments, word_ts)
@@ -280,8 +343,13 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
                     pcm.extend(audio)
                     cursor += len(audio) // 2
                 else:
-                    for segment in segments:
-                        audio = _read_pcm16_wav(tts.synthesize(segment))
+                    for seg_index, segment in enumerate(segments):
+                        wav_path, seg_prov = _synthesize_tracked(segment, scene.id, beat.id, line_index, seg_index)
+                        seg_provs.append(seg_prov)
+                        scene_actual_pairs.add((seg_prov["provider"], seg_prov["voice"]))
+                        if seg_prov["fallback"]:
+                            scene_fb_count += 1
+                        audio = _read_pcm16_wav(wav_path)
                         end = cursor + len(audio) // 2
                         display = segment if spoken == line.text else line.text
                         cue = SubtitleCue(index=len(all_cues) + 1, text=clean_subtitle_display_text(display),
@@ -291,6 +359,13 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
                         all_cues.append(cue)
                         pcm.extend(audio)
                         cursor = end
+                scene_lines_prov.append(
+                    {
+                        "beat_id": beat.id,
+                        "line_index": line_index,
+                        "segments": seg_provs,
+                    }
+                )
                 seen += 1
                 if seen < line_count:
                     pcm.extend(b"\0\0" * inter)
@@ -299,6 +374,16 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
             beats.append(BeatTiming(beat_id=beat.id, beat_index=beat_index, reveal_index=beat.reveal_index,
                 spotlight=beat.spotlight, highlight_lines=beat.highlight_lines, local_start_ms=start_ms,
                 local_end_ms=end_ms, anim_end_ms=min(end_ms, start_ms + 480)))
+        provenance_scenes.append(
+            {
+                "scene_id": scene.id,
+                "actual_voices": [
+                    {"provider": p, "voice": v} for p, v in sorted(scene_actual_pairs)
+                ],
+                "fallback_count": scene_fb_count,
+                "lines": scene_lines_prov,
+            }
+        )
         padding = tail + (-(cursor + tail) % per_frame)
         pcm.extend(b"\0\0" * padding)
         cursor += padding
@@ -315,12 +400,30 @@ def build_timeline_and_srt(script: VideoScript, project_dir: Path, tts: TTSProvi
         global_cursor = end
 
     width, height = script.meta.dimensions
-    voice = tts.voice
     manifest = TimelineManifest(sample_rate=SAMPLE_RATE, fps=fps, width=width, height=height,
         total_samples=global_cursor, total_duration_ms=_samples_to_ms(global_cursor), total_frames=global_cursor // per_frame,
         voice_summary={"profile": voice.profile, "provider": voice.provider, "voice": voice.voice, "resource_id": voice.resource_id}, scenes=scenes)
+    voice_provenance = {
+        "schema_version": 1,
+        "requested": {
+            "profile": voice.profile,
+            "provider": voice.provider,
+            "voice": voice.voice,
+            "resource_id": voice.resource_id,
+            "speed": float(getattr(tts, "speed", script.meta.tts.speed) or 1.0),
+        },
+        "actual_voices": [
+            {"provider": p, "voice": v, "segments": count}
+            for (p, v), count in sorted(actual_voice_counts.items())
+        ],
+        "has_fallback": bool(provenance_events),
+        "fallback_events": provenance_events,
+        "scenes": provenance_scenes,
+    }
     with _atomic_output(timeline_path) as output:
         output.write(manifest.model_dump_json(indent=2).encode("utf-8"))
+    with _atomic_output(provenance_path) as output:
+        output.write(json.dumps(voice_provenance, ensure_ascii=False, indent=2).encode("utf-8"))
     srt = "\n".join(f"{cue.index}\n{format_srt_timestamp(cue.global_start_ms)} --> {format_srt_timestamp(cue.global_end_ms)}\n{cue.text}\n" for cue in all_cues)
     with _atomic_output(srt_path) as output:
         output.write(srt.encode("utf-8"))

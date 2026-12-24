@@ -888,16 +888,30 @@ function syncIngestGenUI() {
 /* ============================================================
    VIEW 1: Dashboard (Compact 4 KPIs + 3 Recent Tasks + 3 Recent Projects)
    ============================================================ */
+let dashboardInFlight = null;
 async function loadDashboard() {
-  const dash = await api("/api/dashboard");
-  state.dashboard = dash;
-  state.taskStats = dash.task_stats || {};
-  state.logStats = dash.log_stats || { INFO: 0, WARN: 0, ERROR: 0 };
-  if (dash.env) {
-    state.status = { ...(state.status || {}), ...dash.env };
-    renderEnvStatus();
-  }
-  renderDashboard();
+  if (dashboardInFlight) return dashboardInFlight;
+  dashboardInFlight = api("/api/dashboard")
+    .then((dash) => {
+      state.dashboard = dash;
+      state.taskStats = dash.task_stats || {};
+      state.logStats = dash.log_stats || { INFO: 0, WARN: 0, ERROR: 0 };
+      if (dash.env) {
+        state.status = {
+          ...(state.status || {}),
+          ...dash.env,
+          active_job: dash.active_job ?? state.status?.active_job ?? null,
+          polish_styles: dash.polish_styles ?? state.status?.polish_styles ?? [],
+        };
+        renderEnvStatus();
+      }
+      renderDashboard();
+      return dash;
+    })
+    .finally(() => {
+      dashboardInFlight = null;
+    });
+  return dashboardInFlight;
 }
 
 function renderDashboard() {
@@ -2256,31 +2270,49 @@ function showInlineTaskProgress(scope, task) {
   $(`${prefix}-log`).textContent = logs.length ? logs[logs.length - 1] : task.error || "";
 }
 
-function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}) {
+function mergeIncrementalLogs(accLogs, payload) {
+  if (Array.isArray(payload.logs)) return payload.logs.slice();
+  if (Array.isArray(payload.new_logs) && payload.new_logs.length) {
+    return accLogs.concat(payload.new_logs);
+  }
+  return accLogs;
+}
+
+function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, initialLogs = null) {
   if (state.inlineTaskES) {
     state.inlineTaskES.close();
     state.inlineTaskES = null;
   }
   state.inlineTaskScope = scope;
-  showInlineTaskProgress(scope, task);
+  let accLogs = Array.isArray(initialLogs)
+    ? initialLogs.slice()
+    : Array.isArray(task.logs)
+    ? task.logs.slice()
+    : [];
+  let logCursor = accLogs.length;
+  showInlineTaskProgress(scope, { ...task, logs: accLogs });
 
-  const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events`);
+  const qs = logCursor > 0 ? `?since_log=${logCursor}` : "";
+  const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events${qs}`);
   state.inlineTaskES = es;
 
   es.onmessage = async (event) => {
     const cur = JSON.parse(event.data);
-    showInlineTaskProgress(scope, cur);
+    accLogs = mergeIncrementalLogs(accLogs, cur);
+    logCursor = Number(cur.log_cursor ?? accLogs.length);
+    const merged = { ...cur, logs: accLogs };
+    showInlineTaskProgress(scope, merged);
     if (cur.status === "succeeded" || cur.status === "failed" || cur.status === "cancelled") {
       es.close();
       state.inlineTaskES = null;
       if (cur.status === "succeeded") {
-        await onSucceeded?.(cur);
+        await onSucceeded?.(merged);
       } else if (cur.status === "cancelled") {
         showToast("后台作业已取消。", "warn");
       } else {
         showToast(`作业执行失败：${cur.error || "未知错误"}`, "err");
       }
-      onFinished?.(cur);
+      onFinished?.(merged);
       loadDashboard().catch(() => {});
     }
   };
@@ -2289,9 +2321,10 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}) {
     state.inlineTaskES = null;
     try {
       const latest = await api(`/api/tasks/${encodeURIComponent(task.id)}`);
-      showInlineTaskProgress(scope, latest);
+      const nextLogs = Array.isArray(latest.logs) ? latest.logs : accLogs;
+      showInlineTaskProgress(scope, { ...latest, logs: nextLogs });
       if (latest.status === "running" || latest.status === "queued") {
-        setTimeout(() => attachInlineTaskStream(latest, scope, { onSucceeded, onFinished }), 1200);
+        setTimeout(() => attachInlineTaskStream(latest, scope, { onSucceeded, onFinished }, nextLogs), 1200);
       } else {
         if (latest.status === "succeeded") await onSucceeded?.(latest);
         onFinished?.(latest);
@@ -2466,14 +2499,19 @@ function renderBuildJobState(job) {
   cancelBtn.textContent = job.cancel_requested ? "正在取消..." : "取消录制";
 }
 
-function attachBuildStream(jobId) {
+function attachBuildStream(jobId, initialLogs = []) {
   if (state.buildES) state.buildES.close();
   state.currentBuildJobId = jobId;
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  let accLogs = Array.isArray(initialLogs) ? initialLogs.slice() : [];
+  let logCursor = accLogs.length;
+  const qs = logCursor > 0 ? `?since_log=${logCursor}` : "";
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`);
   state.buildES = es;
   es.onmessage = async (event) => {
     const job = JSON.parse(event.data);
-    renderBuildJobState(job);
+    accLogs = mergeIncrementalLogs(accLogs, job);
+    logCursor = Number(job.log_cursor ?? accLogs.length);
+    renderBuildJobState({ ...job, logs: accLogs });
     if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") {
       es.close();
       state.buildES = null;
@@ -2496,9 +2534,10 @@ function attachBuildStream(jobId) {
     state.buildES = null;
     try {
       const latest = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-      renderBuildJobState(latest);
+      const nextLogs = Array.isArray(latest.logs) ? latest.logs : accLogs;
+      renderBuildJobState({ ...latest, logs: nextLogs });
       if (latest.status === "running" || latest.status === "queued") {
-        setTimeout(() => attachBuildStream(jobId), 1500);
+        setTimeout(() => attachBuildStream(jobId, nextLogs), 1500);
       }
     } catch {
       $("job-status-badge").textContent = "连接已断开";
@@ -2652,10 +2691,14 @@ function renderTaskProjectGroups() {
           const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
           const fillCls = t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : t.status === "cancelled" ? "is-warn" : "";
           const isBusy = t.status === "running" || t.status === "queued";
+          const logCount = Number(t.log_count ?? (t.logs ? t.logs.length : 0));
           return `
             <tr class="${state.taskDrawerOpen && t.id === state.selectedTaskId ? "is-selected" : ""}" data-task-row="${esc(t.id)}">
               <td><span class="badge ${km.cls}">${esc(km.label)}</span></td>
-              <td class="cell-truncate" title="${esc(t.step_label || t.title)}">${esc(t.step_label || t.title || "-")}</td>
+              <td class="cell-truncate" title="${esc(t.step_label || t.title)}">
+                ${esc(t.step_label || t.title || "-")}
+                ${logCount > 0 ? `<span class="badge mono muted" style="margin-left:6px;font-size:10.5px;">${logCount} 日志</span>` : ""}
+              </td>
               <td style="width:165px;">
                 <div style="display:flex;align-items:center;gap:8px;">
                   <div class="progress-track" style="flex:1;height:6px;"><div class="progress-fill ${fillCls}" style="width:${pct}%"></div></div>
@@ -2687,7 +2730,7 @@ function renderTaskProjectGroups() {
             </div>
             <div class="task-project-head-right">
               <span class="muted" style="font-size:12px;">
-                共 ${grp.counts.total} 项（成功 ${grp.counts.succeeded}${grp.counts.failed ? ` · 失败 ${grp.counts.failed}` : ""}${grp.counts.active ? ` · 运行中 ${grp.counts.active}` : ""}）
+                共 ${grp.counts.total} 项（成功 ${grp.counts.succeeded}${grp.counts.failed ? ` · 失败 ${grp.counts.failed}` : ""}${grp.counts.active ? ` · 运行中 ${grp.counts.active}` : ""}${grp.counts.total > (grp.tasks || []).length ? ` · 显示最近 ${(grp.tasks || []).length} 条` : ""}）
               </span>
               ${grp.project_exists ? `<button type="button" class="btn btn-ghost btn-sm" data-group-open-project="${esc(grp.slug)}">打开项目 →</button>` : ""}
             </div>
@@ -2843,14 +2886,17 @@ async function openTaskDetailDrawer(taskId) {
       state.taskDetailES = null;
     }
     if (task.status === "running" || task.status === "queued") {
-      const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events`);
+      let accLogs = Array.isArray(task.logs) ? task.logs.slice() : [];
+      const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events?since_log=${accLogs.length}`);
       state.taskDetailES = es;
       es.onmessage = (event) => {
         const updated = JSON.parse(event.data);
+        accLogs = mergeIncrementalLogs(accLogs, updated);
+        const slimUpdate = { ...updated, logs: [] };
         const idx = state.tasks.findIndex((t) => t.id === updated.id);
-        if (idx >= 0) state.tasks[idx] = updated;
+        if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...slimUpdate };
         if (state.taskDrawerOpen && state.selectedTaskId === updated.id) {
-          renderTaskDetailDrawer({ ...task, ...updated });
+          renderTaskDetailDrawer({ ...task, ...updated, logs: accLogs });
         }
         if (updated.status === "succeeded" || updated.status === "failed" || updated.status === "cancelled") {
           es.close();
@@ -3518,14 +3564,21 @@ async function deleteProjectWithConfirm(slug) {
 }
 
 async function loadBootstrap() {
-  const [status, projData, voicesData, settingsData, skillsData] = await Promise.all([
-    api("/api/status"),
+  const [dash, projData, voicesData, settingsData, skillsData] = await Promise.all([
+    api("/api/dashboard"),
     api("/api/projects"),
     api("/api/voices"),
     api("/api/settings"),
     api("/api/skills"),
   ]);
-  state.status = status;
+  state.dashboard = dash;
+  state.taskStats = dash.task_stats || {};
+  state.logStats = dash.log_stats || { INFO: 0, WARN: 0, ERROR: 0 };
+  state.status = {
+    ...(dash.env || {}),
+    active_job: dash.active_job ?? null,
+    polish_styles: dash.polish_styles ?? [],
+  };
   state.projects = projData.projects || [];
   state.voices = voicesData;
   state.settings = settingsData.settings || {};
@@ -3540,7 +3593,7 @@ async function loadBootstrap() {
   renderProjectQuickSelect();
   renderVoicesView();
   renderModelsView();
-  await loadDashboard();
+  renderDashboard();
 }
 
 /* ============================================================
@@ -4153,9 +4206,19 @@ function bindEvents() {
         }),
       });
       renderBuildJobState(job);
-      attachBuildStream(job.id);
+      attachBuildStream(job.id, job.logs || []);
     } catch (err) {
-      showToast(err.message, "err");
+      const msg = String(err?.message || "录制启动失败");
+      const isGateError = msg.includes("阶段") || msg.includes("前置") || msg.includes("确认");
+      showToast(msg, isGateError ? "warn" : "err");
+      if (isGateError && state.activeSlug) {
+        api(`/api/projects/${encodeURIComponent(state.activeSlug)}`)
+          .then((detail) => {
+            state.project = detail;
+            renderStageGateBar();
+          })
+          .catch(() => {});
+      }
     }
   });
 

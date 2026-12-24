@@ -49,34 +49,37 @@ def is_frame_active(
     *,
     transition_ms: int = 0,
     video_frame_count: int = 0,
+    burn_subtitles: bool = True,
 ) -> bool:
     """Returns True if visual animation or subtitle state can change on this frame; False when pixel-identical to frame_idx - 1."""
     if frame_idx <= 0:
         return True
-    if video_frame_count > 0 and frame_idx <= video_frame_count:
+    if video_frame_count > 0 and frame_idx < video_frame_count:
         return True
     t_ms = (frame_idx * 1000.0) / fps
     prev_ms = ((frame_idx - 1) * 1000.0) / fps
-    frame_step_ms = (1000.0 / fps) + 2.0
 
-    # Scene entrance or dual-layer PPT transition window (no black fade-out at scene end)
-    enter_window_ms = max(260.0, float(transition_ms) + frame_step_ms)
-    if t_ms <= enter_window_ms:
+    # Scene entrance (non-PPT templates: 220ms fade-in) or dual-layer PPT transition window.
+    # Keep the 220ms window for all scenes (including slide_deck stubs whose __seek updates
+    # overlays before 220ms). Settles on the first frame with t_ms >= window duration.
+    if prev_ms < max(220.0, float(transition_ms)):
         return True
 
-    # Beat entrance / click-step crossfade windows
+    # Beat entrance / click-step crossfade windows (skip redundant pre-start and post-settle frames).
     for b in scene_tl.beats:
         if prev_ms < b.local_end_ms <= t_ms:
             return True
-        if (b.local_start_ms - frame_step_ms) <= t_ms <= (max(b.anim_end_ms, b.local_start_ms + 340) + frame_step_ms):
+        anim_finish_ms = max(b.anim_end_ms, b.local_start_ms + 340)
+        if b.local_start_ms <= t_ms and prev_ms < anim_finish_ms:
             return True
 
-    # Subtitle boundary transitions (frame where a subtitle appears, changes, or hides)
-    for s in scene_tl.subtitles:
-        if prev_ms < s.local_start_ms <= t_ms:
-            return True
-        if prev_ms < s.local_end_ms <= t_ms:
-            return True
+    # Subtitle boundary transitions (skip on clean variant where subtitles are never rendered).
+    if burn_subtitles:
+        for s in scene_tl.subtitles:
+            if prev_ms < s.local_start_ms <= t_ms:
+                return True
+            if prev_ms < s.local_end_ms <= t_ms:
+                return True
 
     return False
 
@@ -109,24 +112,85 @@ def _resolve_scene_transition(scene: Scene, meta_dict: dict) -> tuple[str, int]:
     return str(tr_style), int(tr_ms)
 
 
-def _extract_slide_video_frames(video_path: Path, project_dir: Path, fps: int, max_frames: int) -> List[Path]:
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        try:
+            json.dump(payload, tmp, ensure_ascii=False, indent=2)
+            tmp.flush()
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+    try:
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _read_json_dict(path: Path) -> Optional[dict]:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _find_cached_slide_video_frames(
+    video_hash: str,
+    project_dir: Path,
+    fps: int,
+    max_frames: int,
+) -> Optional[List[Path]]:
+    cache_root = project_dir / "work" / "video_frames" / f"{video_hash[:16]}_{fps}fps"
+    manifest_file = cache_root / "manifest.json"
+    if not manifest_file.is_file():
+        return None
+    try:
+        meta = json.loads(manifest_file.read_text(encoding="utf-8"))
+        cached = [cache_root / name for name in meta.get("frames", [])]
+        if cached and all(p.is_file() for p in cached):
+            return cached[:max_frames]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _extract_slide_video_frames(
+    video_path: Path,
+    project_dir: Path,
+    fps: int,
+    max_frames: int,
+    *,
+    video_hash: Optional[str] = None,
+) -> List[Path]:
     """Decode a single-slide native animated video into cached sequential JPEGs at exact fps."""
     if not video_path.is_file():
         raise FileNotFoundError(f"单页动画视频不存在: {video_path}")
-    h = hashlib.sha256()
-    with video_path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    cache_root = project_dir / "work" / "video_frames" / f"{h.hexdigest()[:16]}_{fps}fps"
+    digest = video_hash or _file_sha256(video_path)
+    cached = _find_cached_slide_video_frames(digest, project_dir, fps, max_frames)
+    if cached is not None:
+        return cached
+    cache_root = project_dir / "work" / "video_frames" / f"{digest[:16]}_{fps}fps"
     manifest_file = cache_root / "manifest.json"
-    if manifest_file.is_file():
-        try:
-            meta = json.loads(manifest_file.read_text(encoding="utf-8"))
-            cached = [cache_root / name for name in meta.get("frames", [])]
-            if cached and all(p.is_file() for p in cached):
-                return cached[:max_frames]
-        except (OSError, ValueError):
-            pass
 
     cache_root.mkdir(parents=True, exist_ok=True)
     for old in cache_root.glob("frame_*.jpg"):
@@ -162,6 +226,35 @@ def _extract_slide_video_frames(video_path: Path, project_dir: Path, fps: int, m
     return frames[:max_frames]
 
 
+def _local_visual_timeline_payload(scene_tl: SceneTimeline) -> dict:
+    """Return only scene-local timeline fields that can affect rendered slice pixels."""
+    return {
+        "scene_id": scene_tl.scene_id,
+        "duration_ms": scene_tl.duration_ms,
+        "frame_count": scene_tl.frame_count,
+        "beats": [
+            {
+                "beat_id": b.beat_id,
+                "local_start_ms": b.local_start_ms,
+                "local_end_ms": b.local_end_ms,
+                "anim_end_ms": b.anim_end_ms,
+                "reveal_index": b.reveal_index,
+                "spotlight": b.spotlight.model_dump() if b.spotlight is not None else None,
+                "highlight_lines": list(b.highlight_lines),
+            }
+            for b in scene_tl.beats
+        ],
+        "subtitles": [
+            {
+                "local_start_ms": s.local_start_ms,
+                "local_end_ms": s.local_end_ms,
+                "text": s.text,
+            }
+            for s in scene_tl.subtitles
+        ],
+    }
+
+
 def _scene_cache_hash(
     scene_dict: dict,
     scene_tl: SceneTimeline,
@@ -171,11 +264,12 @@ def _scene_cache_hash(
     stage_digest: str = "",
     asset_digest: str = "",
     encoder: str = "",
+    prev_svg_slide_index: Optional[int] = None,
 ) -> str:
     payload = json.dumps(
         {
             "scene": scene_dict,
-            "tl": scene_tl.model_dump(),
+            "tl": _local_visual_timeline_payload(scene_tl),
             "aspect": meta_dict["aspect_ratio"],
             "fps": meta_dict["fps"],
             "theme": meta_dict["theme"],
@@ -185,7 +279,8 @@ def _scene_cache_hash(
             "stage_digest": stage_digest,
             "asset_digest": asset_digest,
             "encoder": encoder,
-            "renderer_version": 7,
+            "prev_svg_slide_index": prev_svg_slide_index,
+            "renderer_version": 8,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -217,7 +312,11 @@ def _render_single_scene_slice(
     encoder: str = "libx264",
     video_frames: Optional[List[Path]] = None,
     prev_svg_slide_index: Optional[int] = None,
+    *,
+    burn_subtitles: bool = True,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Optional[dict]:
+    scene_dict = dict(scene_dict)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_suffix(".tmp.mp4")
 
@@ -324,9 +423,12 @@ def _render_single_scene_slice(
                 beat_effect_schedule.append((int(b_tl.local_start_ms), int(eff_idx)))
     last_target_eff = 0
     svg_just_settled = False
+    committed = False
 
     try:
         for f_idx in range(scene_tl.frame_count):
+            if check_cancelled is not None:
+                check_cancelled()
             t_ms = (f_idx * 1000.0) / fps
             target_eff = 0
             if beat_effect_schedule:
@@ -350,6 +452,7 @@ def _render_single_scene_slice(
                     total_scenes,
                     transition_ms=tr_ms,
                     video_frame_count=vframe_count,
+                    burn_subtitles=burn_subtitles,
                 )
                 or not last_jpeg
             )
@@ -382,15 +485,21 @@ def _render_single_scene_slice(
         stderr_bytes = errors.read()
         if ret != 0:
             raise RuntimeError(f"FFmpeg 场景切片编码失败 ({out_mp4.name}): {stderr_bytes.decode('utf-8', 'replace')}")
+        tmp_mp4.replace(out_mp4)
+        committed = True
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        if proc.stdin and not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         errors.close()
-        if proc.returncode != 0:
+        if not committed:
             tmp_mp4.unlink(missing_ok=True)
 
-    tmp_mp4.replace(out_mp4)
     return layout_audit
 
 
@@ -450,6 +559,16 @@ def _cached_slice_valid(path: Path, frames: int, width: int, height: int, fps: i
         return False
 
 
+def _next_scene_uses_prev_slide(scenes: List[Scene], idx: int, meta_dict: dict) -> bool:
+    if idx + 1 >= len(scenes):
+        return False
+    nxt = scenes[idx + 1]
+    if nxt.template != "slide_deck":
+        return False
+    tr_style, tr_ms = _resolve_scene_transition(nxt, meta_dict)
+    return tr_style != "none" and tr_ms > 0
+
+
 def render_all_scenes(
     script: VideoScript,
     manifest: TimelineManifest,
@@ -482,19 +601,194 @@ def render_all_scenes(
 
     burned_paths: List[Path] = []
     clean_paths: List[Path] = []
-    layout_audits: Dict[str, dict] = {}
     audit_path = project_dir / "work" / "layout_audit.json"
-    if audit_path.is_file():
-        try:
-            loaded_audits = json.loads(audit_path.read_text(encoding="utf-8"))
-            if isinstance(loaded_audits, dict):
-                layout_audits = loaded_audits
-        except (OSError, ValueError):
-            layout_audits = {}
+    existing_audits: Dict[str, dict] = _read_json_dict(audit_path) or {}
+    layout_audits: Dict[str, dict] = {}
 
     variants = [("burned", True, burned_paths)]
     if include_clean:
         variants.append(("clean", False, clean_paths))
+
+    cancelled = False
+
+    def _check_cancel() -> None:
+        nonlocal cancelled
+        if check_cancelled is None:
+            return
+        try:
+            check_cancelled()
+        except BaseException:
+            cancelled = True
+            raise
+
+    # Pre-plan all (variant, scene) slices before launching Chromium so a 100% cache hit
+    # never starts a browser process. Memoize file digests and video frames within this call.
+    video_hash_cache: Dict[Path, str] = {}
+    video_frames_cache: Dict[tuple[Path, int], List[Path]] = {}
+    asset_digest_cache: Dict[int, str | None] = {}
+    planned_variants: List[tuple[str, bool, List[Path], List[dict]]] = []
+
+    for tag, burn_flag, target_list in variants:
+        planned_slices: List[dict] = []
+        prev_slide_visual_uri: str = ""
+        prev_svg_deck_uri: str = ""
+        prev_svg_slide_idx: Optional[int] = None
+
+        for idx, (scene, scene_tl) in enumerate(zip(script.scenes, manifest.scenes)):
+            _check_cancel()
+            scene_dict = _resolve_scene_asset_uris(scene, project_dir)
+            video_frames: Optional[List[Path]] = []
+            vid_path: Optional[Path] = None
+            vid_hash: Optional[str] = None
+            use_svg_deck = (
+                scene.template == "slide_deck"
+                and bool(scene.svg_deck.strip())
+                and scene.svg_slide_index is not None
+                and not scene.slide_video.strip()
+            )
+            if use_svg_deck:
+                svg_file = (project_dir / scene.svg_deck).resolve()
+                if svg_file.is_file():
+                    scene_dict["_svg_deck_url"] = svg_file.as_uri()
+                else:
+                    use_svg_deck = False
+
+            if scene.template == "slide_deck" and scene.slide_video.strip():
+                vid_path = (project_dir / scene.slide_video).resolve()
+                if not vid_path.is_file():
+                    raise FileNotFoundError(f"单页动画视频不存在: {vid_path}")
+                vid_hash = video_hash_cache.get(vid_path)
+                if vid_hash is None:
+                    vid_hash = _file_sha256(vid_path)
+                    video_hash_cache[vid_path] = vid_hash
+                cache_key = (vid_path, scene_tl.frame_count)
+                if cache_key in video_frames_cache:
+                    video_frames = video_frames_cache[cache_key]
+                else:
+                    cached_vf = _find_cached_slide_video_frames(vid_hash, project_dir, fps, scene_tl.frame_count)
+                    need_frames_now = (
+                        not scene_dict.get("slide_image")
+                        or _next_scene_uses_prev_slide(script.scenes, idx, meta_dict)
+                    )
+                    if cached_vf is not None:
+                        video_frames = cached_vf
+                        video_frames_cache[cache_key] = cached_vf
+                    elif need_frames_now:
+                        video_frames = _extract_slide_video_frames(
+                            vid_path, project_dir, fps, scene_tl.frame_count, video_hash=vid_hash
+                        )
+                        video_frames_cache[cache_key] = video_frames
+                    else:
+                        video_frames = None
+                scene_dict["_video_frame_mode"] = True
+                if not scene_dict.get("slide_image") and video_frames:
+                    scene_dict["slide_image"] = video_frames[0].as_uri()
+
+            if scene.template == "slide_deck" and prev_slide_visual_uri:
+                tr_style, tr_ms = _resolve_scene_transition(scene, meta_dict)
+                if tr_style != "none" and tr_ms > 0:
+                    scene_dict["_prev_slide_image"] = prev_slide_visual_uri
+                    scene_dict["_transition"] = tr_style
+                    scene_dict["_transition_ms"] = tr_ms
+                else:
+                    scene_dict["_transition"] = "none"
+                    scene_dict["_transition_ms"] = 0
+
+            same_svg_prev = (
+                prev_svg_slide_idx
+                if use_svg_deck and prev_svg_deck_uri == scene_dict.get("_svg_deck_url")
+                else None
+            )
+
+            if idx in asset_digest_cache:
+                asset_digest = asset_digest_cache[idx]
+            else:
+                asset_digest = _asset_digest(scene_dict)
+                asset_digest_cache[idx] = asset_digest
+
+            digest = _scene_cache_hash(
+                scene_dict,
+                scene_tl,
+                meta_dict,
+                burn_flag,
+                total_scenes,
+                stage_digest,
+                asset_digest or "remote",
+                encoder,
+                prev_svg_slide_index=same_svg_prev,
+            )
+            slice_mp4 = slices_dir / f"{scene.id}_{tag}_{digest}.mp4"
+            audit_sidecar = slice_mp4.with_suffix(".audit.json")
+            cache_hit = asset_digest is not None and _cached_slice_valid(
+                slice_mp4, scene_tl.frame_count, width, height, fps
+            )
+            planned_slices.append(
+                {
+                    "scene": scene,
+                    "scene_tl": scene_tl,
+                    "scene_dict": scene_dict,
+                    "vid_path": vid_path,
+                    "vid_hash": vid_hash,
+                    "video_frames": video_frames,
+                    "same_svg_prev": same_svg_prev,
+                    "slice_mp4": slice_mp4,
+                    "audit_sidecar": audit_sidecar,
+                    "cache_hit": cache_hit,
+                }
+            )
+
+            # Track final visible slide frame for the next slide's zero-black dual-layer transition
+            if scene.template == "slide_deck":
+                if video_frames:
+                    prev_slide_visual_uri = video_frames[-1].as_uri()
+                else:
+                    beat_imgs = [b.get("slide_image") for b in (scene_dict.get("beats") or []) if b.get("slide_image")]
+                    prev_slide_visual_uri = beat_imgs[-1] if beat_imgs else scene_dict.get("slide_image", "")
+                if use_svg_deck:
+                    prev_svg_deck_uri = scene_dict.get("_svg_deck_url", "")
+                    prev_svg_slide_idx = int(scene.svg_slide_index)
+                else:
+                    prev_svg_deck_uri = ""
+                    prev_svg_slide_idx = None
+            else:
+                prev_slide_visual_uri = ""
+                prev_svg_deck_uri = ""
+                prev_svg_slide_idx = None
+
+        planned_variants.append((tag, burn_flag, target_list, planned_slices))
+
+    total_slices = sum(len(items) for _, _, _, items in planned_variants)
+    done_slices = 0
+    has_cache_miss = any(
+        not item["cache_hit"]
+        for _, _, _, items in planned_variants
+        for item in items
+    )
+
+    if not has_cache_miss:
+        # 100% cache hit: skip Chromium launch entirely while preserving progress, cancellation, and layout audit output.
+        for tag, burn_flag, target_list, planned_slices in planned_variants:
+            tag_label = "带字幕版" if burn_flag else "纯净版"
+            for item in planned_slices:
+                _check_cancel()
+                scene = item["scene"]
+                if burn_flag:
+                    sidecar = _read_json_dict(item["audit_sidecar"])
+                    if sidecar is not None:
+                        layout_audits[scene.id] = sidecar
+                    elif isinstance(existing_audits.get(scene.id), dict):
+                        layout_audits[scene.id] = existing_audits[scene.id]
+                done_slices += 1
+                if on_progress is not None:
+                    on_progress(
+                        done_slices,
+                        total_slices,
+                        f"[2/4] 渲染进度 {done_slices}/{total_slices} · {scene.id}（{tag_label} · 命中缓存）",
+                    )
+                target_list.append(item["slice_mp4"])
+        if layout_audits:
+            _write_json_atomic(audit_path, layout_audits)
+        return {"burned": burned_paths, "clean": clean_paths}
 
     launch_kwargs: dict = {
         "headless": True,
@@ -536,71 +830,51 @@ def render_all_scenes(
             };
         }""")
 
-        total_slices = len(variants) * total_scenes
-        done_slices = 0
-
-        for tag, burn_flag, target_list in variants:
+        for tag, burn_flag, target_list, planned_slices in planned_variants:
             tag_label = "带字幕版" if burn_flag else "纯净版"
-            page.evaluate(
-                "cfg => window.__setupStage(cfg)",
-                {
-                    "width": width,
-                    "height": height,
-                    "aspect_ratio": script.meta.aspect_ratio,
-                    "theme": script.meta.theme,
-                    "burn_subtitles": burn_flag,
-                    "total_scenes": total_scenes,
-                },
-            )
-            prev_slide_visual_uri: str = ""
-            prev_svg_deck_uri: str = ""
-            prev_svg_slide_idx: Optional[int] = None
-            for scene, scene_tl in zip(script.scenes, manifest.scenes):
-                if check_cancelled is not None:
-                    check_cancelled()
-                scene_dict = _resolve_scene_asset_uris(scene, project_dir)
-                video_frames: List[Path] = []
-                use_svg_deck = (
-                    scene.template == "slide_deck"
-                    and bool(scene.svg_deck.strip())
-                    and scene.svg_slide_index is not None
-                    and not scene.slide_video.strip()
+            variant_has_miss = any(not item["cache_hit"] for item in planned_slices)
+            if variant_has_miss:
+                page.evaluate(
+                    "cfg => window.__setupStage(cfg)",
+                    {
+                        "width": width,
+                        "height": height,
+                        "aspect_ratio": script.meta.aspect_ratio,
+                        "theme": script.meta.theme,
+                        "burn_subtitles": burn_flag,
+                        "total_scenes": total_scenes,
+                    },
                 )
-                if use_svg_deck:
-                    svg_file = (project_dir / scene.svg_deck).resolve()
-                    if svg_file.is_file():
-                        scene_dict["_svg_deck_url"] = svg_file.as_uri()
-                    else:
-                        use_svg_deck = False
+            for item in planned_slices:
+                _check_cancel()
+                scene = item["scene"]
+                scene_tl = item["scene_tl"]
+                scene_dict = item["scene_dict"]
+                slice_mp4 = item["slice_mp4"]
+                audit_sidecar = item["audit_sidecar"]
+                cache_hit = item["cache_hit"]
 
-                if scene.template == "slide_deck" and scene.slide_video.strip():
-                    vid_path = (project_dir / scene.slide_video).resolve()
-                    video_frames = _extract_slide_video_frames(vid_path, project_dir, fps, scene_tl.frame_count)
-                    scene_dict["_video_frame_mode"] = True
-                    if not scene_dict.get("slide_image"):
-                        scene_dict["slide_image"] = video_frames[0].as_uri()
-
-                if scene.template == "slide_deck" and prev_slide_visual_uri:
-                    tr_style, tr_ms = _resolve_scene_transition(scene, meta_dict)
-                    if tr_style != "none" and tr_ms > 0:
-                        scene_dict["_prev_slide_image"] = prev_slide_visual_uri
-                        scene_dict["_transition"] = tr_style
-                        scene_dict["_transition_ms"] = tr_ms
-                    else:
-                        scene_dict["_transition"] = "none"
-                        scene_dict["_transition_ms"] = 0
-
-                same_svg_prev = (
-                    prev_svg_slide_idx
-                    if use_svg_deck and prev_svg_deck_uri == scene_dict.get("_svg_deck_url")
-                    else None
-                )
-
-                asset_digest = _asset_digest(scene_dict)
-                digest = _scene_cache_hash(scene_dict, scene_tl, meta_dict, burn_flag, total_scenes, stage_digest, asset_digest or "remote", encoder)
-                slice_mp4 = slices_dir / f"{scene.id}_{tag}_{digest}.mp4"
-                cache_hit = asset_digest is not None and _cached_slice_valid(slice_mp4, scene_tl.frame_count, width, height, fps)
-                if not cache_hit:
+                if cache_hit:
+                    if burn_flag:
+                        sidecar = _read_json_dict(audit_sidecar)
+                        if sidecar is not None:
+                            layout_audits[scene.id] = sidecar
+                        elif isinstance(existing_audits.get(scene.id), dict):
+                            layout_audits[scene.id] = existing_audits[scene.id]
+                else:
+                    video_frames = item["video_frames"]
+                    if video_frames is None and item["vid_path"] is not None:
+                        cache_key = (item["vid_path"], scene_tl.frame_count)
+                        video_frames = video_frames_cache.get(cache_key)
+                        if video_frames is None:
+                            video_frames = _extract_slide_video_frames(
+                                item["vid_path"],
+                                project_dir,
+                                fps,
+                                scene_tl.frame_count,
+                                video_hash=item["vid_hash"],
+                            )
+                            video_frames_cache[cache_key] = video_frames
                     try:
                         audit = _render_single_scene_slice(
                             page=page,
@@ -612,13 +886,19 @@ def render_all_scenes(
                             out_mp4=slice_mp4,
                             total_scenes=total_scenes,
                             encoder=encoder,
-                            video_frames=video_frames,
-                            prev_svg_slide_index=same_svg_prev,
+                            video_frames=video_frames or [],
+                            prev_svg_slide_index=item["same_svg_prev"],
+                            burn_subtitles=burn_flag,
+                            check_cancelled=_check_cancel,
                         )
-                        if burn_flag and isinstance(audit, dict):
-                            layout_audits[scene.id] = audit
+                        if burn_flag:
+                            if isinstance(audit, dict):
+                                _write_json_atomic(audit_sidecar, audit)
+                                layout_audits[scene.id] = audit
+                            else:
+                                layout_audits.pop(scene.id, None)
                     except (RuntimeError, BrokenPipeError):
-                        if encoder != "h264_videotoolbox":
+                        if cancelled or encoder != "h264_videotoolbox":
                             raise
                         browser.close()
                         return render_all_scenes(
@@ -641,28 +921,9 @@ def render_all_scenes(
                     )
                 target_list.append(slice_mp4)
 
-                # Track final visible slide frame for the next slide's zero-black dual-layer transition
-                if scene.template == "slide_deck":
-                    if video_frames:
-                        prev_slide_visual_uri = video_frames[-1].as_uri()
-                    else:
-                        beat_imgs = [b.get("slide_image") for b in (scene_dict.get("beats") or []) if b.get("slide_image")]
-                        prev_slide_visual_uri = beat_imgs[-1] if beat_imgs else scene_dict.get("slide_image", "")
-                    if use_svg_deck:
-                        prev_svg_deck_uri = scene_dict.get("_svg_deck_url", "")
-                        prev_svg_slide_idx = int(scene.svg_slide_index)
-                    else:
-                        prev_svg_deck_uri = ""
-                        prev_svg_slide_idx = None
-                else:
-                    prev_slide_visual_uri = ""
-                    prev_svg_deck_uri = ""
-                    prev_svg_slide_idx = None
-
         browser.close()
 
     if layout_audits:
-        audit_path.parent.mkdir(parents=True, exist_ok=True)
-        audit_path.write_text(json.dumps(layout_audits, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_json_atomic(audit_path, layout_audits)
 
     return {"burned": burned_paths, "clean": clean_paths}

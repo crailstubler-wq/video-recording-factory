@@ -15,7 +15,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent
-BUILTIN_SKILL_IDS: Set[str] = {"ppt-lecture", "knowledge-explainer"}
+BUILTIN_SKILL_IDS: Set[str] = {"ppt-lecture", "knowledge-explainer", "editorial-science"}
 SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
 _PPT_EXTS = {"pptx", "ppt"}

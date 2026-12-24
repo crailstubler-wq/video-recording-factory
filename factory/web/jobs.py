@@ -8,7 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional
 
 from factory.config import FactoryConfig
 from factory.ops_log import OpsLogger
@@ -67,8 +67,11 @@ class BuildJob:
     progress_pct: int = 0
     updated_at: float = field(default_factory=time.time)
     _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _event_seq: int = field(default=0, repr=False)
+    _seq_to_log_len: Dict[int, int] = field(default_factory=dict, repr=False)
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, include_logs: bool = True) -> dict:
+        logs_list = list(self.logs) if include_logs else []
         return {
             "id": self.id,
             "kind": self.kind,
@@ -79,7 +82,8 @@ class BuildJob:
             "step": self.step,
             "total_steps": self.total_steps,
             "step_label": self.step_label,
-            "logs": list(self.logs),
+            "logs": logs_list,
+            "log_count": len(self.logs),
             "error": self.error,
             "outputs": dict(self.outputs),
             "qa_report": self.qa_report,
@@ -411,6 +415,9 @@ class BuildJobManager:
             except Exception:
                 pass
 
+    def get_store(self) -> Optional[TaskStore]:
+        return self._store
+
     def get_logger(self) -> OpsLogger:
         if self._logger is None:
             fallback_root = self._root_dir or Path(__file__).resolve().parent.parent.parent
@@ -425,29 +432,128 @@ class BuildJobManager:
         kind: str = "",
         status: str = "",
         q: str = "",
+        matching_slugs: Optional[Collection[str]] = None,
         limit: int = 100,
+        offset: int = 0,
+        include_logs: bool = False,
     ) -> List[dict]:
         if self._store is not None:
-            return self._store.list_tasks(slug=slug, kind=kind, status=status, q=q, limit=limit)
+            return self._store.list_tasks(
+                slug=slug,
+                kind=kind,
+                status=status,
+                q=q,
+                matching_slugs=matching_slugs,
+                limit=limit,
+                offset=offset,
+                include_logs=include_logs,
+            )
         with self._cond:
-            items = [j.to_dict() for j in self._jobs.values()]
+            items = [j.to_dict(include_logs=include_logs) for j in self._jobs.values()]
         if slug:
-            items = [i for i in items if i["slug"] == slug]
+            if slug == "_system":
+                items = [i for i in items if not str(i.get("slug") or "").strip()]
+            else:
+                items = [i for i in items if i["slug"] == slug]
         if kind:
             items = [i for i in items if i["kind"] == kind]
         if status:
             items = [i for i in items if i["status"] == status]
         if q:
             needle = str(q).strip().lower()
+            extra = {str(s).strip() for s in (matching_slugs or ()) if str(s or "").strip()}
             items = [
                 i
                 for i in items
                 if needle in str(i.get("slug") or "").lower()
                 or needle in str(i.get("title") or "").lower()
                 or needle in str(i.get("step_label") or "").lower()
+                or str(i.get("slug") or "").strip() in extra
             ]
         items.sort(key=lambda i: i["created_at"], reverse=True)
-        return items[: max(0, int(limit))]
+        safe_offset = max(0, int(offset))
+        safe_limit = max(0, int(limit))
+        return items[safe_offset : safe_offset + safe_limit]
+
+    def list_project_groups(
+        self,
+        *,
+        slug: str = "",
+        kind: str = "",
+        status: str = "",
+        q: str = "",
+        matching_slugs: Optional[Collection[str]] = None,
+        limit_groups: int = 50,
+        offset_groups: int = 0,
+        per_group_limit: int = 50,
+        include_logs: bool = False,
+    ) -> dict:
+        if self._store is not None:
+            return self._store.list_project_groups(
+                slug=slug,
+                kind=kind,
+                status=status,
+                q=q,
+                matching_slugs=matching_slugs,
+                limit_groups=limit_groups,
+                offset_groups=offset_groups,
+                per_group_limit=per_group_limit,
+                include_logs=include_logs,
+            )
+        all_items = self.list_tasks(
+            slug=slug,
+            kind=kind,
+            status=status,
+            q=q,
+            matching_slugs=matching_slugs,
+            limit=1000000,
+            include_logs=include_logs,
+        )
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for t in all_items:
+            gs = str(t.get("slug") or "").strip() or "_system"
+            if gs not in grouped:
+                grouped[gs] = {
+                    "slug": gs,
+                    "latest_status": str(t.get("status") or "queued"),
+                    "overall_status": str(t.get("status") or "queued"),
+                    "latest_updated_at": 0.0,
+                    "counts": {"total": 0, "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0},
+                    "tasks": [],
+                }
+            g = grouped[gs]
+            st = str(t.get("status") or "")
+            g["counts"]["total"] += 1
+            if st in ("queued", "running"):
+                g["counts"]["active"] += 1
+            elif st in g["counts"]:
+                g["counts"][st] += 1
+            upd = max(float(t.get("updated_at") or 0.0), float(t.get("created_at") or 0.0))
+            if upd >= g["latest_updated_at"]:
+                g["latest_updated_at"] = upd
+                g["latest_status"] = st
+            if len(g["tasks"]) < max(0, int(per_group_limit)):
+                g["tasks"].append(t)
+        groups = []
+        for g in grouped.values():
+            if g["counts"]["active"] > 0:
+                g["overall_status"] = "running"
+            elif g["counts"]["failed"] > 0 and g["latest_status"] == "failed":
+                g["overall_status"] = "failed"
+            else:
+                g["overall_status"] = g["latest_status"]
+            groups.append(g)
+        groups.sort(key=lambda g: (0 if g["counts"]["active"] > 0 else 1, -g["latest_updated_at"], g["slug"]))
+        safe_off = max(0, int(offset_groups))
+        safe_lim = max(1, int(limit_groups))
+        return {
+            "groups": groups[safe_off : safe_off + safe_lim],
+            "total_groups": len(groups),
+            "total_matching_tasks": len(all_items),
+            "limit_groups": safe_lim,
+            "offset_groups": safe_off,
+            "per_group_limit": max(0, int(per_group_limit)),
+        }
 
     def task_stats(self) -> dict:
         if self._store is not None:
@@ -890,38 +996,122 @@ class BuildJobManager:
                 detail={"error_type": type(exc).__name__},
             )
 
-    def iter_events(self, job_id: str) -> Iterator[str]:
-        sent_logs = 0
+    def iter_events(
+        self,
+        job_id: str,
+        *,
+        since_log: Optional[int] = None,
+        last_event_id: Optional[str] = None,
+        include_id: bool = False,
+        include_full_logs: Optional[bool] = None,
+    ) -> Iterator[str]:
+        parsed_last_id: Optional[int] = None
+        if last_event_id is not None and str(last_event_id).strip() != "":
+            try:
+                parsed_last_id = max(0, int(str(last_event_id).strip()))
+            except ValueError:
+                parsed_last_id = None
+
+        explicit_since_log: Optional[int] = None
+        if since_log is not None:
+            try:
+                explicit_since_log = max(0, int(since_log))
+            except (TypeError, ValueError):
+                explicit_since_log = None
+
+        incremental_requested = (explicit_since_log is not None) or (parsed_last_id is not None)
+        sent_logs: Optional[int] = explicit_since_log
+        seq = parsed_last_id or 0
+        event_index = 0
         last_signature = None
+
         while True:
+            job_missing = False
             with self._cond:
                 job = self._jobs.get(job_id)
                 if job is None:
-                    stored = self._store.get(job_id) if self._store is not None else None
-                    if stored is None:
-                        yield f"event: error\ndata: {json.dumps({'error': '未找到构建任务'}, ensure_ascii=False)}\n\n"
-                        return
-                    payload = {**stored, "new_logs": stored.get("logs", [])}
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                    return
-                snapshot = job.to_dict()
-                sig = (
-                    snapshot["status"],
-                    snapshot["progress_pct"],
-                    snapshot["step"],
-                    snapshot["step_label"],
-                    len(snapshot["logs"]),
-                    snapshot["error"],
-                    snapshot["cancel_requested"],
-                )
-                if sig == last_signature and snapshot["status"] in ("queued", "running"):
-                    self._cond.wait(timeout=1.0)
-                    continue
-                last_signature = sig
-                new_logs = snapshot["logs"][sent_logs:]
-                sent_logs = len(snapshot["logs"])
+                    job_missing = True
+                else:
+                    all_logs = list(job.logs)
+                    if sent_logs is None:
+                        if parsed_last_id is not None and parsed_last_id in job._seq_to_log_len:
+                            sent_logs = job._seq_to_log_len[parsed_last_id]
+                        elif parsed_last_id is not None:
+                            sent_logs = min(parsed_last_id, len(all_logs))
+                        else:
+                            sent_logs = 0
+                    sig = (
+                        job.status,
+                        job.progress_pct,
+                        job.step,
+                        job.step_label,
+                        len(all_logs),
+                        job.error,
+                        job.cancel_requested,
+                    )
+                    if sig == last_signature and job.status in ("queued", "running"):
+                        self._cond.wait(timeout=1.0)
+                        continue
+                    last_signature = sig
+                    clamped_sent = min(sent_logs, len(all_logs))
+                    new_logs = all_logs[clamped_sent:]
+                    sent_logs = len(all_logs)
+                    job._event_seq += 1
+                    seq = max(seq + 1, job._event_seq)
+                    job._event_seq = seq
+                    job._seq_to_log_len[seq] = sent_logs
+                    # Bound mapping size on long-running jobs
+                    if len(job._seq_to_log_len) > 512:
+                        oldest_key = next(iter(job._seq_to_log_len))
+                        job._seq_to_log_len.pop(oldest_key, None)
 
-            payload = {**snapshot, "new_logs": new_logs}
-            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            if snapshot["status"] in ("succeeded", "failed", "cancelled"):
+                    keep_full_logs = (
+                        bool(include_full_logs)
+                        if include_full_logs is not None
+                        else (event_index == 0 and not incremental_requested)
+                    )
+                    snapshot = job.to_dict(include_logs=keep_full_logs)
+                    if not keep_full_logs:
+                        snapshot.pop("logs", None)
+                    payload = {
+                        **snapshot,
+                        "seq": seq,
+                        "log_cursor": sent_logs,
+                        "log_count": len(all_logs),
+                        "new_logs": new_logs,
+                    }
+
+            if job_missing:
+                stored = self._store.get(job_id) if self._store is not None else None
+                if stored is None:
+                    yield f"event: error\ndata: {json.dumps({'error': '未找到构建任务'}, ensure_ascii=False)}\n\n"
+                    return
+                all_logs = list(stored.get("logs") or [])
+                if sent_logs is None:
+                    sent_logs = min(parsed_last_id, len(all_logs)) if parsed_last_id is not None else 0
+                clamped_sent = min(sent_logs, len(all_logs))
+                new_logs = all_logs[clamped_sent:]
+                seq = seq + 1
+                keep_full_logs = (
+                    bool(include_full_logs)
+                    if include_full_logs is not None
+                    else (not incremental_requested)
+                )
+                payload = {
+                    **stored,
+                    "seq": seq,
+                    "log_cursor": len(all_logs),
+                    "log_count": len(all_logs),
+                    "new_logs": new_logs,
+                }
+                if not keep_full_logs:
+                    payload.pop("logs", None)
+                prefix = f"id: {seq}\n" if include_id else ""
+                yield f"{prefix}data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                return
+
+            event_index += 1
+            prefix = f"id: {seq}\n" if include_id else ""
+            yield f"{prefix}data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if payload["status"] in ("succeeded", "failed", "cancelled"):
                 return

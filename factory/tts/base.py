@@ -157,6 +157,8 @@ class TTSProvider(ABC):
         self.cache_dir = Path(cache_dir)
         self.voice = voice
         self.speed = float(speed)
+        self.fallback_events: list[dict] = []
+        self.last_used_voice: tuple[str, str] | None = None
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def __enter__(self) -> "TTSProvider":
@@ -179,6 +181,7 @@ class TTSProvider(ABC):
         with target.with_suffix(".lock").open("a+b") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             if is_valid_wav(target):
+                self.last_used_voice = (self.voice.provider, self.voice.voice)
                 return target
             tmp_out = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.wav")
             try:
@@ -195,6 +198,7 @@ class TTSProvider(ABC):
                 if tmp_sidecar.is_file():
                     tmp_sidecar.replace(timestamp_sidecar_path(target))
                 tmp_out.replace(target)
+                self.last_used_voice = (self.voice.provider, self.voice.voice)
             finally:
                 tmp_out.unlink(missing_ok=True)
                 timestamp_sidecar_path(tmp_out).unlink(missing_ok=True)

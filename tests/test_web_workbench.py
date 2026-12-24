@@ -299,6 +299,8 @@ class TestWebWorkbench(unittest.TestCase):
                     }
                 },
             )
+            self.assertEqual(client.post("/api/projects/job-demo/stages/confirm", json={"stage": "script"}).status_code, 200)
+            self.assertEqual(client.post("/api/projects/job-demo/stages/confirm", json={"stage": "voice"}).status_code, 200)
             r1 = client.post("/api/projects/job-demo/build", json={})
             self.assertEqual(r1.status_code, 202)
             self.assertTrue(started.wait(timeout=3))

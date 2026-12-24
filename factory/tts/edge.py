@@ -47,21 +47,36 @@ class EdgeTTSProvider(TTSProvider):
     def synthesize(self, text: str) -> Path:
         if self._edge_failure is None:
             try:
-                return super().synthesize(text)
+                out = super().synthesize(text)
+                self.last_used_voice = (self.voice.provider, self.voice.voice)
+                return out
             except _EdgeSynthesisError as exc:
                 if sys.platform != "darwin":
                     raise
                 self._edge_failure = str(exc)
         print(f"{self._edge_failure}；本实例使用 macOS 本机免费语音 Tingting（音色不同，不再重试 Edge）。", file=sys.stderr)
+        fallback_voice = ResolvedVoice(profile="draft", provider="macos_say", voice="Tingting")
         fallback = MacOSSayProvider(
             cache_dir=self.cache_dir,
-            voice=ResolvedVoice(profile="draft", provider="macos_say", voice="Tingting"),
+            voice=fallback_voice,
             speed=self.speed,
         )
         try:
-            return fallback.synthesize(text)
+            out = fallback.synthesize(text)
         except Exception as fallback_exc:
             raise RuntimeError(f"{self._edge_failure}；macOS 本机语音降级也失败：{type(fallback_exc).__name__}") from None
+        self.last_used_voice = (fallback_voice.provider, fallback_voice.voice)
+        self.fallback_events.append(
+            {
+                "requested_provider": self.voice.provider,
+                "requested_voice": self.voice.voice,
+                "actual_provider": fallback_voice.provider,
+                "actual_voice": fallback_voice.voice,
+                "reason": self._edge_failure or "",
+                "text_preview": text.strip()[:40],
+            }
+        )
+        return out
 
     def _synthesize_to_wav(self, text: str, dst_wav: Path) -> None:
         pct = int(round((self.speed - 1.0) * 100))

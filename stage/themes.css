@@ -51,3 +51,27 @@
   --sub-border: rgba(251, 191, 36, 0.25);
   --code-bg: #1c1917;
 }
+
+.theme-editorial-paper {
+  --bg-primary: #f4efe6;
+  --bg-secondary: #eae2d3;
+  --paper-elevated: #faf6ee;
+  --card-bg: transparent;
+  --card-active-bg: rgba(185, 56, 34, 0.055);
+  --card-border: rgba(31, 27, 24, 0.16);
+  --rule-strong: #1f1b18;
+  --rule-subtle: rgba(31, 27, 24, 0.14);
+  --accent: #b93822;
+  --accent-strong: #8e2716;
+  --accent-glow: rgba(185, 56, 34, 0.12);
+  --accent-soft: rgba(185, 56, 34, 0.08);
+  --text-primary: #1f1b18;
+  --text-secondary: #4e463e;
+  --text-muted: #7c7267;
+  --sub-bg: rgba(28, 24, 21, 0.94);
+  --sub-text: #faf6ee;
+  --sub-border: rgba(185, 56, 34, 0.85);
+  --code-bg: #231f1c;
+  --font-serif: "Songti SC", "STSong", "LiSong Pro", "SimSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
+}

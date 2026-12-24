@@ -97,20 +97,72 @@ def _inspect_script(project_dir: Path) -> Tuple[bool, bool, str, str]:
     return True, valid, _sha256_json(script_payload), _sha256_json(voice_payload)
 
 
-def _has_passed_video(project_dir: Path) -> Tuple[bool, float]:
+def _inspect_passed_video(
+    project_dir: Path,
+    *,
+    expected_script_hash: str = "",
+    expected_voice_hash: str = "",
+) -> Dict[str, Any]:
     pdir = Path(project_dir)
     slug = pdir.name
     mp4_path = pdir / "output" / f"{slug}.mp4"
     qa_path = pdir / "output" / "qa_report.json"
     if not mp4_path.is_file() or not qa_path.is_file():
-        return False, 0.0
+        return {
+            "exists": mp4_path.is_file(),
+            "passed": False,
+            "mtime": 0.0,
+            "has_hashes": False,
+            "hash_match": False,
+            "script_hash": "",
+            "voice_hash": "",
+        }
     try:
         qa = json.loads(qa_path.read_text(encoding="utf-8"))
-        if isinstance(qa, dict) and bool(qa.get("passed")):
-            return True, max(mp4_path.stat().st_mtime, qa_path.stat().st_mtime)
-        return False, 0.0
+        if not isinstance(qa, dict) or not bool(qa.get("passed")):
+            return {
+                "exists": True,
+                "passed": False,
+                "mtime": 0.0,
+                "has_hashes": False,
+                "hash_match": False,
+                "script_hash": "",
+                "voice_hash": "",
+            }
+        qa_script_hash = str(qa.get("script_hash") or "")
+        qa_voice_hash = str(qa.get("voice_hash") or "")
+        has_hashes = bool(qa_script_hash or qa_voice_hash)
+        hash_match = bool(
+            has_hashes
+            and expected_script_hash
+            and expected_voice_hash
+            and qa_script_hash == expected_script_hash
+            and qa_voice_hash == expected_voice_hash
+        )
+        return {
+            "exists": True,
+            "passed": True,
+            "mtime": max(mp4_path.stat().st_mtime, qa_path.stat().st_mtime),
+            "has_hashes": has_hashes,
+            "hash_match": hash_match,
+            "script_hash": qa_script_hash,
+            "voice_hash": qa_voice_hash,
+        }
     except (OSError, ValueError):
-        return False, 0.0
+        return {
+            "exists": True,
+            "passed": False,
+            "mtime": 0.0,
+            "has_hashes": False,
+            "hash_match": False,
+            "script_hash": "",
+            "voice_hash": "",
+        }
+
+
+def _has_passed_video(project_dir: Path) -> Tuple[bool, float]:
+    info = _inspect_passed_video(project_dir)
+    return bool(info["passed"]), float(info["mtime"])
 
 
 def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
@@ -123,18 +175,28 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
     build_invalidated_at = float(saved.get("build_invalidated_at") or 0.0) if isinstance(saved, dict) else 0.0
 
     script_exists, script_valid, script_hash, voice_hash = _inspect_script(pdir)
-    has_passed_video, video_mtime = _has_passed_video(pdir)
-    fresh_passed_video = bool(has_passed_video and (build_invalidated_at <= 0.0 or video_mtime > build_invalidated_at))
+    video_info = _inspect_passed_video(
+        pdir,
+        expected_script_hash=script_hash,
+        expected_voice_hash=voice_hash,
+    )
+    fresh_matched_video = bool(
+        video_info["passed"]
+        and video_info["hash_match"]
+        and (build_invalidated_at <= 0.0 or video_info["mtime"] > build_invalidated_at)
+    )
 
     # Legacy project support: existing MP4 + QA passed with no tracked stage state yet
-    # automatically counts all 4 stages as completed so viewing and rebuilding are never blocked.
+    # automatically counts all 4 stages as completed when QA report is hashless (pre-M1.1)
+    # or matches current script/voice hashes. Stale mismatched videos never auto-complete.
     has_tracked_confirmations = any(
         isinstance(saved_stages.get(sid), dict) and bool(saved_stages[sid].get("hash") or saved_stages[sid].get("confirmed"))
         for sid in ("script", "voice", "build")
     )
     legacy_completed = bool(
         script_exists
-        and has_passed_video
+        and video_info["passed"]
+        and (not video_info["has_hashes"] or video_info["hash_match"])
         and not explicit_reset
         and not has_tracked_confirmations
     )
@@ -334,11 +396,14 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
         }
     else:
         combo_hash = f"{script_hash}:{voice_hash}"
-        build_hash_match = bool(
-            build_saved.get("confirmed")
-            and (not build_saved.get("hash") or build_saved.get("hash") == combo_hash)
-        )
-        build_done = bool(build_hash_match or fresh_passed_video)
+        # Actual build completion strictly requires a fresh passing video matching current hashes.
+        build_done = bool(fresh_matched_video)
+        if build_done:
+            build_reason = "成品视频已录制并通过质检"
+        elif video_info["passed"]:
+            build_reason = "现有成品视频已过期或与当前讲稿/配音不匹配，请重新录制"
+        else:
+            build_reason = "所有前置阶段已确认，可以开始录制"
         build_item = {
             "id": "build",
             "order": 4,
@@ -346,11 +411,11 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
             "status": "completed" if build_done else "ready",
             "unlocked": True,
             "completed": build_done,
-            "stale": False,
-            "reason": "成品视频已录制并通过质检" if build_done else "所有前置阶段已确认，可以开始录制",
-            "confirmed_at": build_saved.get("confirmed_at"),
+            "stale": bool(video_info["passed"] and not build_done),
+            "reason": build_reason,
+            "confirmed_at": build_saved.get("confirmed_at") if build_done else None,
             "current_hash": combo_hash,
-            "confirmed_hash": str(build_saved.get("hash") or ""),
+            "confirmed_hash": str(build_saved.get("hash") or "") if build_done else "",
         }
 
     stages: List[Dict[str, Any]] = [ingest_item, script_item, voice_item, build_item]
@@ -415,6 +480,19 @@ def confirm_stage(project_dir: Path | str, stage_id: str) -> Dict[str, Any]:
     elif sid == "build":
         if not current["stage_map"]["voice"]["completed"]:
             raise ValueError("请先确认「3. 配音与试听」阶段后再进入录制交付")
+        video_info = _inspect_passed_video(
+            pdir,
+            expected_script_hash=script_hash,
+            expected_voice_hash=voice_hash,
+        )
+        build_invalidated_at = float(saved.get("build_invalidated_at") or 0.0)
+        fresh_matched_video = bool(
+            video_info["passed"]
+            and video_info["hash_match"]
+            and (build_invalidated_at <= 0.0 or video_info["mtime"] > build_invalidated_at)
+        )
+        if not fresh_matched_video:
+            raise ValueError("尚未检测到与当前讲稿和配音匹配的通过质检成品视频，请先完成录制")
         if not (stages.get("script") or {}).get("confirmed"):
             stages["script"] = {"confirmed": True, "hash": script_hash, "confirmed_at": now_iso}
         if not (stages.get("voice") or {}).get("confirmed"):

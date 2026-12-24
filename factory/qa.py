@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import array
 import json
+import os
 import re
 import subprocess
 import tempfile
-import array
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from PIL import Image, ImageDraw, ImageStat
 
 from factory.project_manifest import load_project_manifest, verify_manifest_integrity
 from factory.schema import TimelineManifest
+from factory.stage_gate import _inspect_script
 
 SRT_BLOCK_RE = re.compile(
     r"(\d+)\s+(\d{2}:\d{2}:\d{2},\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2},\d{3})\s+(.+?)(?=\n\n|\Z)",
@@ -164,48 +166,268 @@ def run_qa_checks(
         "contact_sheet": str(contact_sheet_path),
     }
 
-    # Decode the delivered audio stream, including all scenes, rather than a source WAV.
+    # 4. Single-pass full A/V decode of burned MP4 (plus PCM peak extraction) and optional clean MP4 check
+    burned_decode_errors: List[str] = []
     audio_error = ""
     peak = 0
-    try:
-        with tempfile.TemporaryFile() as pcm:
-            subprocess.run(["ffmpeg", "-v", "error", "-i", str(mp4_path), "-map", "0:a:0",
-                            "-ac", "1", "-ar", "24000", "-f", "s16le", "-acodec", "pcm_s16le", "-"],
-                           stdout=pcm, stderr=subprocess.PIPE, check=True)
-            pcm.seek(0)
-            while chunk := pcm.read(131072):
-                samples = array.array("h")
-                samples.frombytes(chunk)
-                peak = max(peak, max((abs(x) for x in samples), default=0))
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        audio_error = str(exc)
-    checks["audio_non_silent"] = {"passed": peak > 32, "peak": peak, "error": audio_error}
+    if not mp4_path.is_file():
+        burned_decode_errors.append(f"成品视频不存在: {mp4_path.name}")
+        audio_error = f"成品视频不存在: {mp4_path.name}"
+    else:
+        try:
+            with tempfile.TemporaryFile() as pcm:
+                res = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(mp4_path),
+                        "-map",
+                        "0:v:0",
+                        "-f",
+                        "null",
+                        os.devnull,
+                        "-map",
+                        "0:a:0",
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "24000",
+                        "-f",
+                        "s16le",
+                        "-acodec",
+                        "pcm_s16le",
+                        "pipe:1",
+                    ],
+                    stdout=pcm,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                stderr_txt = (res.stderr or b"").decode("utf-8", errors="replace").strip()
+                if res.returncode != 0:
+                    burned_decode_errors.append(f"烧录版全流解码失败（退出码 {res.returncode}）: {stderr_txt or '未知错误'}")
+                    audio_error = stderr_txt or f"ffmpeg 退出码 {res.returncode}"
+                elif stderr_txt:
+                    burned_decode_errors.append(f"烧录版解码产生错误输出: {stderr_txt}")
+                    audio_error = stderr_txt
+                pcm.seek(0)
+                while chunk := pcm.read(131072):
+                    samples = array.array("h")
+                    samples.frombytes(chunk)
+                    peak = max(peak, max((abs(x) for x in samples), default=0))
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            burned_decode_errors.append(str(exc))
+            audio_error = str(exc)
 
-    # 5. Real DOM layout overflow & subtitle-overlap check (captured during browser render)
+    clean_mp4_path = output_dir / f"{project_dir.name}.clean.mp4"
+    clean_checked = False
+    clean_passed = True
+    clean_errors: List[str] = []
+    clean_v_ms = 0
+    clean_a_ms = 0
+    clean_duration_delta = 0
+    if clean_mp4_path.is_file():
+        clean_checked = True
+        try:
+            clean_res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(clean_mp4_path),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-f",
+                    "null",
+                    os.devnull,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            clean_stderr = (clean_res.stderr or b"").decode("utf-8", errors="replace").strip()
+            if clean_res.returncode != 0:
+                clean_errors.append(f"干净版全流解码失败（退出码 {clean_res.returncode}）: {clean_stderr or '未知错误'}")
+            elif clean_stderr:
+                clean_errors.append(f"干净版解码产生错误输出: {clean_stderr}")
+            clean_v_ms, clean_a_ms = _probe_stream_durations_ms(clean_mp4_path)
+            clean_duration_delta = abs(clean_v_ms - v_ms) if v_ms > 0 else abs(clean_v_ms - expected_ms)
+            if clean_v_ms <= 0 or clean_a_ms <= 0:
+                clean_errors.append("干净版缺少有效视频或音频时长")
+            elif abs(clean_v_ms - expected_ms) > 50 or (v_ms > 0 and clean_duration_delta > 50):
+                clean_errors.append(
+                    f"干净版视频时长不一致（clean={clean_v_ms}ms, burned={v_ms}ms, expected={expected_ms}ms）"
+                )
+            elif abs(clean_v_ms - clean_a_ms) > 80:
+                clean_errors.append(
+                    f"干净版音画时长偏差过大（video={clean_v_ms}ms, audio={clean_a_ms}ms）"
+                )
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+            clean_errors.append(str(exc))
+        clean_passed = not clean_errors
+
+    checks["full_decode"] = {
+        "passed": (not burned_decode_errors) and clean_passed,
+        "burned_passed": not burned_decode_errors,
+        "burned_errors": burned_decode_errors,
+        "clean_checked": clean_checked,
+        "clean_passed": clean_passed,
+        "clean_video_ms": clean_v_ms,
+        "clean_audio_ms": clean_a_ms,
+        "clean_duration_delta_ms": clean_duration_delta,
+        "clean_errors": clean_errors,
+    }
+    checks["audio_non_silent"] = {"passed": peak > 32 and not audio_error, "peak": peak, "error": audio_error}
+
+    # 5. Real DOM layout overflow, subtitle-overlap, content coverage & caption metrics check
     layout_issues: List[str] = []
+    layout_warnings: List[str] = []
+    missing_audit_scenes: List[str] = []
+    coverage_issues: List[str] = []
+    coverage_by_scene: Dict[str, Any] = {}
+    coverage_checked = 0
+    caption_metrics_by_scene: Dict[str, Any] = {}
+    caption_warnings: List[str] = []
     audit_file = project_dir / "work" / "layout_audit.json"
     audited_count = 0
+    layout_status = "no_audit_file"
     if audit_file.is_file():
+        layout_status = "audited"
         try:
             audits = json.loads(audit_file.read_text(encoding="utf-8"))
-            if isinstance(audits, dict):
-                for sc in manifest.scenes:
-                    info = audits.get(sc.scene_id)
-                    if not isinstance(info, dict):
-                        continue
-                    audited_count += 1
-                    if not info.get("ok", True):
-                        for msg in info.get("issues") or ["画面布局溢出或与字幕重叠"]:
-                            layout_issues.append(f"{sc.scene_id}: {msg}")
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            layout_status = "corrupt_audit_file"
+            layout_issues.append(f"work/layout_audit.json 损坏或格式无效: {exc}")
+            audits = None
+        if audits is not None and not isinstance(audits, dict):
+            layout_status = "corrupt_audit_file"
+            layout_issues.append("work/layout_audit.json 顶层结构必须为对象")
+        elif isinstance(audits, dict):
+            for sc in manifest.scenes:
+                info = audits.get(sc.scene_id)
+                if not isinstance(info, dict):
+                    missing_audit_scenes.append(sc.scene_id)
+                    layout_issues.append(f"{sc.scene_id}: 缺少布局审计记录")
+                    continue
+                audited_count += 1
+                if not info.get("ok", True):
+                    for msg in info.get("issues") or ["画面布局溢出或与字幕重叠"]:
+                        layout_issues.append(f"{sc.scene_id}: {msg}")
+                cov = info.get("coverage")
+                if isinstance(cov, dict):
+                    coverage_checked += 1
+                    hidden = cov.get("hidden_indices") or []
+                    cov_ok = cov.get("ok", True) is not False and not (isinstance(hidden, list) and len(hidden) > 0)
+                    coverage_by_scene[sc.scene_id] = {
+                        "expected": cov.get("expected"),
+                        "visible": cov.get("visible"),
+                        "hidden_indices": list(hidden) if isinstance(hidden, list) else [],
+                        "ok": cov_ok,
+                    }
+                    if not cov_ok:
+                        coverage_issues.append(
+                            f"{sc.scene_id}: 内容覆盖不全（expected={cov.get('expected')}, "
+                            f"visible={cov.get('visible')}, hidden_indices={list(hidden) if isinstance(hidden, list) else hidden}）"
+                        )
+                c_metrics = info.get("caption_metrics")
+                if isinstance(c_metrics, dict):
+                    caption_metrics_by_scene[sc.scene_id] = c_metrics
+                c_warns = info.get("caption_warnings")
+                if isinstance(c_warns, list):
+                    for w in c_warns:
+                        if w:
+                            caption_warnings.append(f"{sc.scene_id}: {w}")
+    else:
+        layout_warnings.append("未找到 work/layout_audit.json，跳过 DOM 布局审计（兼容无浏览器审计场景）")
+
     checks["layout_integrity"] = {
         "passed": not layout_issues,
+        "status": layout_status,
         "audited_scenes": audited_count,
+        "missing_scenes": missing_audit_scenes,
         "issues": layout_issues,
+        "warnings": layout_warnings,
+        "caption_metrics": caption_metrics_by_scene,
+        "caption_warnings": caption_warnings,
+    }
+    checks["content_coverage"] = {
+        "passed": not coverage_issues,
+        "checked_scenes": coverage_checked,
+        "issues": coverage_issues,
+        "scenes": coverage_by_scene,
     }
 
-    # 6. Source fingerprint, original slide order, and locked narration provenance gate
+    # 6. Voice consistency & fallback provenance check
+    prov_file = project_dir / "work" / "voice_provenance.json"
+    if not prov_file.is_file():
+        checks["voice_consistency"] = {
+            "passed": True,
+            "status": "legacy_no_provenance",
+            "fallback_count": 0,
+            "fallback_events": [],
+            "errors": [],
+        }
+    else:
+        try:
+            voice_prov = json.loads(prov_file.read_text(encoding="utf-8"))
+            if not isinstance(voice_prov, dict):
+                raise ValueError("顶层结构必须为对象")
+        except (OSError, ValueError) as exc:
+            checks["voice_consistency"] = {
+                "passed": False,
+                "status": "corrupt_provenance",
+                "fallback_count": 0,
+                "fallback_events": [],
+                "errors": [f"work/voice_provenance.json 损坏或格式无效: {exc}"],
+            }
+        else:
+            fb_events = voice_prov.get("fallback_events") or []
+            if not isinstance(fb_events, list):
+                checks["voice_consistency"] = {
+                    "passed": False,
+                    "status": "corrupt_provenance",
+                    "fallback_count": 0,
+                    "fallback_events": [],
+                    "errors": ["work/voice_provenance.json 中 fallback_events 字段无效"],
+                }
+            elif fb_events:
+                details = []
+                for ev in fb_events[:5]:
+                    if isinstance(ev, dict):
+                        loc = ev.get("scene_id") or "?"
+                        if ev.get("beat_id"):
+                            loc += f"/{ev['beat_id']}"
+                        if ev.get("line_index") is not None:
+                            loc += f"#L{ev['line_index']}"
+                        req_v = f"{ev.get('requested_provider', '')}/{ev.get('requested_voice', '')}".strip("/")
+                        act_v = f"{ev.get('actual_provider', '')}/{ev.get('actual_voice', '')}".strip("/")
+                        details.append(f"{loc}({req_v}->{act_v})")
+                suffix = f" 等共 {len(fb_events)} 处" if len(fb_events) > 5 else f"（共 {len(fb_events)} 处）"
+                checks["voice_consistency"] = {
+                    "passed": False,
+                    "status": "fallback_detected",
+                    "requested": voice_prov.get("requested"),
+                    "actual_voices": voice_prov.get("actual_voices") or [],
+                    "fallback_count": len(fb_events),
+                    "fallback_events": fb_events,
+                    "errors": [f"检测到未确认的配音降级/切换: {', '.join(details)}{suffix}"],
+                }
+            else:
+                checks["voice_consistency"] = {
+                    "passed": True,
+                    "status": "consistent",
+                    "requested": voice_prov.get("requested"),
+                    "actual_voices": voice_prov.get("actual_voices") or [],
+                    "fallback_count": 0,
+                    "fallback_events": [],
+                    "errors": [],
+                }
+
+    # 7. Source fingerprint, original slide order, and locked narration provenance gate
     manifest_check = verify_manifest_integrity(project_dir)
     checks["source_and_lock_integrity"] = manifest_check
 
@@ -219,10 +441,13 @@ def run_qa_checks(
         "skill_runs": list(manifest_doc.get("skill_runs") or [])[-5:] if manifest_doc else [],
     }
 
+    script_exists, _script_valid, script_hash, voice_hash = _inspect_script(project_dir)
     overall_passed = all(c["passed"] for c in checks.values())
     report = {
         "passed": overall_passed,
         "mp4_path": str(mp4_path),
+        "script_hash": script_hash if script_exists else "",
+        "voice_hash": voice_hash if script_exists else "",
         "provenance": provenance,
         "checks": checks,
     }

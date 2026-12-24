@@ -22,7 +22,7 @@ TemplateType = Literal[
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16"]
-ThemeType = Literal["tech-dark", "biz-light", "warm-paper"]
+ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper"]
 TransitionType = Literal["fade", "push", "cover", "wipe", "zoom", "none"]
 SceneTransitionType = Literal["auto", "fade", "push", "cover", "wipe", "zoom", "none"]
 

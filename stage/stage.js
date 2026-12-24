@@ -4,7 +4,176 @@
     scene: null,
     timeline: null,
     sceneIndex: 0,
+    minCaptionPx: null,
+    captionFloorPx: 20,
+    fullDeckSpotOverlap: false,
+    fullDeckSpotOverlapPx: 0,
+    fullDeckSubOverlap: false,
+    fullDeckSubOverlapPx: 0,
   };
+
+  function getCaptionFloorPx() {
+    return state.cfg.aspect_ratio === "9:16" ? 24 : 20;
+  }
+
+  function computeMaxRevealIndex(beats) {
+    if (!Array.isArray(beats) || beats.length === 0) return -1;
+    let maxIdx = -1;
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i];
+      const rIdx = b && b.reveal_index !== null && b.reveal_index !== undefined ? Number(b.reveal_index) : i;
+      if (Number.isFinite(rIdx) && rIdx > maxIdx) maxIdx = rIdx;
+    }
+    return maxIdx;
+  }
+
+  function rectsIntersect(a, b, pad = 0) {
+    if (!a || !b || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+    return a.right > b.left + pad && a.left < b.right - pad && a.bottom > b.top + pad && a.top < b.bottom - pad;
+  }
+
+  function getFittedMediaRect(mediaEl) {
+    if (!mediaEl) return null;
+    const box = mediaEl.parentElement;
+    if (!box) return null;
+    const bRect = box.getBoundingClientRect();
+    const natW = mediaEl.naturalWidth || mediaEl.videoWidth || bRect.width;
+    const natH = mediaEl.naturalHeight || mediaEl.videoHeight || bRect.height;
+    if (natW <= 0 || natH <= 0 || bRect.width <= 0 || bRect.height <= 0) return null;
+    const scale = Math.min(bRect.width / natW, bRect.height / natH);
+    const width = natW * scale;
+    const height = natH * scale;
+    const left = bRect.left + (bRect.width - width) / 2;
+    const top = bRect.top + (bRect.height - height) / 2;
+    return { left, top, right: left + width, bottom: top + height, width, height };
+  }
+
+  function getActiveSlideMediaEl(canvas) {
+    return (
+      canvas.querySelector("#deck-curr-layer .deck-step-img[style*='z-index: 2']") ||
+      canvas.querySelector("#deck-curr-layer img") ||
+      canvas.querySelector("#deck-curr-layer video") ||
+      canvas.querySelector("#deck-curr-layer iframe.deck-svg-frame") ||
+      canvas.querySelector(".deck-img-box img")
+    );
+  }
+
+  function isBlankBottomMargin(mediaEl, overlapRatio) {
+    // Best-effort check: skip warning when the overlapped bottom strip of an image is uniform blank margin.
+    if (!mediaEl || mediaEl.tagName !== "IMG" || !mediaEl.complete || !mediaEl.naturalWidth || !mediaEl.naturalHeight) {
+      return false;
+    }
+    try {
+      const sw = 64;
+      const sh = Math.max(2, Math.min(24, Math.round(64 * overlapRatio)));
+      const off = document.createElement("canvas");
+      off.width = sw;
+      off.height = sh;
+      const ctx = off.getContext("2d");
+      if (!ctx) return false;
+      const srcH = Math.max(1, Math.round(mediaEl.naturalHeight * overlapRatio));
+      ctx.drawImage(mediaEl, 0, mediaEl.naturalHeight - srcH, mediaEl.naturalWidth, srcH, 0, 0, sw, sh);
+      const data = ctx.getImageData(0, 0, sw, sh).data;
+      let sumR = 0, sumG = 0, sumB = 0;
+      const count = sw * sh;
+      for (let i = 0; i < data.length; i += 4) {
+        sumR += data[i];
+        sumG += data[i + 1];
+        sumB += data[i + 2];
+      }
+      const meanR = sumR / count, meanG = sumG / count, meanB = sumB / count;
+      let variance = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const dr = data[i] - meanR;
+        const dg = data[i + 1] - meanG;
+        const db = data[i + 2] - meanB;
+        variance += (dr * dr + dg * dg + db * db) / 3;
+      }
+      const stddev = Math.sqrt(variance / count);
+      return stddev < 2.0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function applyEditorialHighlights(root) {
+    if (!root || state.cfg.theme !== "editorial-paper") return;
+    const MARK_RE = /\*\*([^*\n]+?)\*\*|\[\[([^\]\n]+?)\]\]/g;
+    const targets = root.querySelectorAll(
+      ".hero-title, .hero-subtitle, .scene-title, .bullet-title, .bullet-detail, .quote-card, .cmp-cell"
+    );
+    targets.forEach((el) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const textNodes = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.nodeValue && (node.nodeValue.includes("**") || node.nodeValue.includes("[["))) {
+          textNodes.push(node);
+        }
+      }
+      textNodes.forEach((tNode) => {
+        const text = tNode.nodeValue || "";
+        MARK_RE.lastIndex = 0;
+        let lastIdx = 0;
+        let match;
+        let changed = false;
+        const frag = document.createDocumentFragment();
+        while ((match = MARK_RE.exec(text)) !== null) {
+          changed = true;
+          if (match.index > lastIdx) {
+            frag.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+          }
+          const span = document.createElement("span");
+          span.className = "ed-accent";
+          span.textContent = match[1] !== undefined ? match[1] : match[2];
+          frag.appendChild(span);
+          lastIdx = MARK_RE.lastIndex;
+        }
+        if (changed) {
+          if (lastIdx < text.length) {
+            frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+          }
+          if (tNode.parentNode) {
+            tNode.parentNode.replaceChild(frag, tNode);
+          }
+        }
+      });
+    });
+  }
+
+  function checkFullDeckOcclusion(canvas, band, sc, tl) {
+    if (!canvas || !band || !sc || sc.template !== "slide_deck" || sc.framing !== "full") return;
+    if (state.cfg.burn_subtitles === false) return;
+    const bRect = band.getBoundingClientRect();
+    if (bRect.height <= 0 || bRect.width <= 0) return;
+
+    const spotEl = document.getElementById("deck-spotlight");
+    if (spotEl && spotEl.style.display !== "none") {
+      const sRect = spotEl.getBoundingClientRect();
+      if (rectsIntersect(sRect, bRect, 2)) {
+        const ovPx = Math.round(Math.min(sRect.bottom, bRect.bottom) - Math.max(sRect.top, bRect.top));
+        state.fullDeckSpotOverlap = true;
+        state.fullDeckSpotOverlapPx = Math.max(state.fullDeckSpotOverlapPx, ovPx);
+      }
+    }
+
+    const pill = document.getElementById("subtitle-pill");
+    const hasSubs = Boolean((tl && Array.isArray(tl.subtitles) && tl.subtitles.length > 0) || (pill && pill.style.display !== "none"));
+    if (!hasSubs) return;
+
+    const mediaEl = getActiveSlideMediaEl(canvas);
+    const mRect = getFittedMediaRect(mediaEl);
+    if (!mRect) return;
+    const targetRect = (pill && pill.style.display !== "none") ? pill.getBoundingClientRect() : bRect;
+    if (rectsIntersect(mRect, targetRect, 2)) {
+      const ovPx = Math.round(Math.min(mRect.bottom, targetRect.bottom) - Math.max(mRect.top, targetRect.top));
+      const overlapRatio = clamp(ovPx / Math.max(1, mRect.height), 0.02, 0.35);
+      if (!isBlankBottomMargin(mediaEl, overlapRatio)) {
+        state.fullDeckSubOverlap = true;
+        state.fullDeckSubOverlapPx = Math.max(state.fullDeckSubOverlapPx, ovPx);
+      }
+    }
+  }
 
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
@@ -258,6 +427,7 @@
 
   window.__setupStage = function (cfg) {
     Object.assign(state.cfg, cfg || {});
+    state.captionFloorPx = getCaptionFloorPx();
     const body = document.body;
     body.className = `theme-${state.cfg.theme || "tech-dark"} ${
       state.cfg.aspect_ratio === "9:16" ? "aspect-9-16" : "aspect-16-9"
@@ -298,8 +468,23 @@
     const canvas = document.getElementById("scene-canvas");
     const band = document.getElementById("subtitle-band");
     const sc = state.scene;
+    const tl = state.timeline;
     const issues = [];
-    if (!canvas || !sc) return { ok: true, overflow_px: 0, subtitle_overlap: false, issues };
+    const captionWarnings = [];
+    const floorPx = getCaptionFloorPx();
+    const framingMode = sc && sc.template === "slide_deck" ? (sc.framing === "full" ? "full" : "safe") : "dynamic";
+    if (!canvas || !sc) {
+      return {
+        ok: true,
+        overflow_px: 0,
+        subtitle_overlap: false,
+        framing_mode: framingMode,
+        coverage: { expected: 0, visible: 0, hidden_indices: [], ok: true },
+        caption_metrics: { min_caption_px: null, floor_px: floorPx, below_floor: false },
+        caption_warnings: captionWarnings,
+        issues,
+      };
+    }
 
     let overflowPx = 0;
     let subtitleOverlap = false;
@@ -331,12 +516,59 @@
         subtitleOverlap = true;
         issues.push(`PPT 安全画布与底部字幕带重叠 ${Math.round(cRect.bottom - bRect.top)}px`);
       }
+    } else if (isFullDeck && state.cfg.burn_subtitles !== false && band) {
+      checkFullDeckOcclusion(canvas, band, sc, tl);
+      if (state.fullDeckSpotOverlap) {
+        subtitleOverlap = true;
+        issues.push(`PPT 全画幅高亮框与底部字幕区重叠 ${state.fullDeckSpotOverlapPx}px，请上移高亮区域或切换 framing="safe"`);
+      }
+      if (state.fullDeckSubOverlap) {
+        captionWarnings.push(`PPT 全画幅（framing="full"）底部字幕覆盖幻灯片画面底部 ${state.fullDeckSubOverlapPx}px，若底部含关键文字建议切换 framing="safe"`);
+      }
+    }
+
+    // Deterministic full-scene content coverage audit based on all beats in timeline
+    const animItems = Array.from(canvas.querySelectorAll(".anim-item"));
+    const maxRevealedAcrossScene = computeMaxRevealIndex((tl && tl.beats) || []);
+    const hiddenIndices = [];
+    animItems.forEach((el) => {
+      const idx = parseInt(el.getAttribute("data-idx") || "0", 10);
+      if (idx > maxRevealedAcrossScene) hiddenIndices.push(idx);
+    });
+    const coverage = {
+      expected: animItems.length,
+      visible: animItems.length - hiddenIndices.length,
+      hidden_indices: hiddenIndices,
+      ok: hiddenIndices.length === 0,
+    };
+    if (!coverage.ok) {
+      issues.push(
+        `内容覆盖不全：共 ${coverage.expected} 个要点，仅展示 ${coverage.visible} 个（未展示索引: ${coverage.hidden_indices.join(", ")}）`
+      );
+    }
+
+    // Minimum readable caption font floor telemetry
+    const minCaptionPx = state.minCaptionPx;
+    const belowFloor = minCaptionPx !== null && minCaptionPx < floorPx;
+    const captionMetrics = {
+      min_caption_px: minCaptionPx,
+      floor_px: floorPx,
+      below_floor: belowFloor,
+    };
+    if (belowFloor) {
+      captionWarnings.push(
+        `字幕最小字号 ${minCaptionPx}px 低于推荐可读下限 ${floorPx}px（建议缩短或拆分长句）`
+      );
     }
 
     return {
       ok: issues.length === 0,
       overflow_px: overflowPx,
       subtitle_overlap: subtitleOverlap,
+      framing_mode: framingMode,
+      coverage,
+      caption_metrics: captionMetrics,
+      caption_warnings: captionWarnings,
       issues,
     };
   };
@@ -345,6 +577,12 @@
     state.scene = sceneData;
     state.timeline = sceneTimeline;
     state.sceneIndex = sceneIndex || 0;
+    state.minCaptionPx = null;
+    state.captionFloorPx = getCaptionFloorPx();
+    state.fullDeckSpotOverlap = false;
+    state.fullDeckSpotOverlapPx = 0;
+    state.fullDeckSubOverlap = false;
+    state.fullDeckSubOverlapPx = 0;
 
     const canvas = document.getElementById("scene-canvas");
     const isSlideDeck = sceneData.template === "slide_deck";
@@ -384,6 +622,7 @@
 
     const html = buildSceneHTML(sceneData);
     canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
+    applyEditorialHighlights(canvas);
     autoFitSceneCanvas(canvas, sceneData);
     window.__seek(0);
   };
@@ -787,9 +1026,16 @@
         pill.style.display = "none";
         throw new Error(`字幕无法完整放入安全区（场景 ${sc.id || sc.template}，字幕 ${activeSub.index ?? "?"}，${activeSub.local_start_ms}ms，最小字号 8px），请缩短或拆分字幕`);
       }
+      const roundedSize = Math.round(size * 10) / 10;
+      if (state.minCaptionPx === null || roundedSize < state.minCaptionPx) {
+        state.minCaptionPx = roundedSize;
+      }
     } else {
       pill.style.display = "none";
       pill.textContent = "";
+    }
+    if (sc.template === "slide_deck" && sc.framing === "full") {
+      checkFullDeckOcclusion(canvas, document.getElementById("subtitle-band"), sc, tl);
     }
   };
 })();

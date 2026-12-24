@@ -65,51 +65,217 @@ def _load_legacy_meta(project_dir: Path) -> Dict[str, str]:
         return {}
 
 
-def _scan_input_sources(project_dir: Path, prev_by_path: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _normalize_rel_paths(paths: List[str]) -> set[str]:
+    norm: set[str] = set()
+    for raw in paths:
+        cleaned = str(raw or "").replace("\\", "/").strip()
+        if cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("/")
+        if cleaned:
+            norm.add(cleaned)
+    return norm
+
+
+def _scan_input_sources(
+    project_dir: Path,
+    prev_by_path: Dict[str, Dict[str, Any]],
+    *,
+    allow_rebaseline: bool = False,
+    rebaseline_paths: Optional[set[str]] = None,
+) -> List[Dict[str, Any]]:
     pdir = Path(project_dir).resolve()
     inputs_dir = pdir / "inputs"
-    if not inputs_dir.is_dir():
-        return []
-
     assets: List[Dict[str, Any]] = []
-    for idx, item in enumerate(sorted(inputs_dir.rglob("*")), start=1):
-        if not item.is_file():
+    seen_paths: set[str] = set()
+
+    if inputs_dir.is_dir():
+        for idx, item in enumerate(sorted(inputs_dir.rglob("*")), start=1):
+            if not item.is_file():
+                continue
+            rel_inside = item.relative_to(inputs_dir)
+            if any(part.startswith(".") for part in rel_inside.parts):
+                continue
+            rel = item.relative_to(pdir).as_posix()
+            ext = item.suffix.lower().lstrip(".")
+            prev = prev_by_path.get(rel)
+
+            # Selective rebaseline must not silently ingest unrelated new files.
+            if prev is None and rebaseline_paths is not None and rel not in rebaseline_paths:
+                continue
+
+            seen_paths.add(rel)
+            sha = _sha256_file(item)
+            size_bytes = item.stat().st_size
+            is_locked = bool((prev or {}).get("locked") or ext == "pptx")
+
+            # Preserve existing locked baseline unless explicit rebaseline is requested for this path.
+            can_update_baseline = (
+                prev is None
+                or not is_locked
+                or (allow_rebaseline and (rebaseline_paths is None or rel in rebaseline_paths))
+            )
+            if prev is not None and rebaseline_paths is not None and rel not in rebaseline_paths:
+                can_update_baseline = False
+
+            if can_update_baseline:
+                assets.append(
+                    {
+                        "id": (prev or {}).get("id") or f"src_{idx:02d}_{sha[:8]}",
+                        "name": item.name,
+                        "path": rel,
+                        "kind": ext or "file",
+                        "size_bytes": size_bytes,
+                        "sha256": sha,
+                        "rights": str((prev or {}).get("rights") or "private_local"),
+                        "locked": is_locked,
+                    }
+                )
+            else:
+                prev_sha = str((prev or {}).get("sha256") or "")
+                entry: Dict[str, Any] = {
+                    "id": (prev or {}).get("id") or f"src_{idx:02d}_{sha[:8]}",
+                    "name": str((prev or {}).get("name") or item.name),
+                    "path": rel,
+                    "kind": str((prev or {}).get("kind") or ext or "file"),
+                    "size_bytes": int((prev or {}).get("size_bytes") if (prev or {}).get("size_bytes") is not None else size_bytes),
+                    "sha256": prev_sha or sha,
+                    "rights": str((prev or {}).get("rights") or "private_local"),
+                    "locked": is_locked,
+                }
+                if prev_sha and sha != prev_sha:
+                    entry["drift_detected"] = True
+                    entry["current_sha256"] = sha
+                assets.append(entry)
+
+    # Preserve missing locked sources (and untouched entries during selective rebaseline)
+    # so routine refreshes never silently drop deleted locked files from QA integrity checks.
+    for rel, prev in prev_by_path.items():
+        if rel in seen_paths:
             continue
-        rel_inside = item.relative_to(inputs_dir)
-        if any(part.startswith(".") for part in rel_inside.parts):
+        if rebaseline_paths is not None and rel in rebaseline_paths:
             continue
-        rel = item.relative_to(pdir).as_posix()
-        ext = item.suffix.lower().lstrip(".")
-        prev = prev_by_path.get(rel, {})
-        sha = _sha256_file(item)
-        assets.append(
-            {
-                "id": prev.get("id") or f"src_{idx:02d}_{sha[:8]}",
-                "name": item.name,
-                "path": rel,
-                "kind": ext or "file",
-                "size_bytes": item.stat().st_size,
-                "sha256": sha,
-                "rights": str(prev.get("rights") or "private_local"),
-                "locked": bool(prev.get("locked") or ext == "pptx"),
-            }
+        should_keep = (
+            rebaseline_paths is not None
+            or (bool(prev.get("locked")) and not allow_rebaseline)
         )
+        if should_keep:
+            kept = dict(prev)
+            kept["missing_detected"] = True
+            assets.append(kept)
+
     return assets
 
 
-def refresh_project_manifest(
-    project_dir: Path | str,
+def _compute_source_status(project_dir: Path, sources: List[Dict[str, Any]]) -> Dict[str, Any]:
+    pdir = Path(project_dir).resolve()
+    matching: List[str] = []
+    modified: List[str] = []
+    missing: List[str] = []
+    new_unbaselined: List[str] = []
+    files: List[Dict[str, Any]] = []
+    has_locked_drift = False
+    recorded_paths: set[str] = set()
+
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        rel = str(src.get("path") or "")
+        if not rel:
+            continue
+        recorded_paths.add(rel)
+        expected_sha = str(src.get("sha256") or "")
+        locked = bool(src.get("locked"))
+        fp = (pdir / rel).resolve()
+        if not fp.is_relative_to(pdir) or not fp.is_file():
+            missing.append(rel)
+            if locked:
+                has_locked_drift = True
+            files.append(
+                {
+                    "path": rel,
+                    "name": str(src.get("name") or Path(rel).name),
+                    "kind": str(src.get("kind") or Path(rel).suffix.lower().lstrip(".") or "file"),
+                    "status": "missing",
+                    "locked": locked,
+                    "expected_sha256": expected_sha,
+                    "current_sha256": "",
+                    "size_bytes": None,
+                }
+            )
+            continue
+
+        actual_sha = _sha256_file(fp)
+        size_bytes = fp.stat().st_size
+        if expected_sha and actual_sha != expected_sha:
+            modified.append(rel)
+            if locked:
+                has_locked_drift = True
+            status = "modified"
+        else:
+            matching.append(rel)
+            status = "matching"
+        files.append(
+            {
+                "path": rel,
+                "name": str(src.get("name") or fp.name),
+                "kind": str(src.get("kind") or fp.suffix.lower().lstrip(".") or "file"),
+                "status": status,
+                "locked": locked,
+                "expected_sha256": expected_sha,
+                "current_sha256": actual_sha,
+                "size_bytes": size_bytes,
+            }
+        )
+
+    inputs_dir = pdir / "inputs"
+    if inputs_dir.is_dir():
+        for item in sorted(inputs_dir.rglob("*")):
+            if not item.is_file():
+                continue
+            rel_inside = item.relative_to(inputs_dir)
+            if any(part.startswith(".") for part in rel_inside.parts):
+                continue
+            rel = item.relative_to(pdir).as_posix()
+            if rel in recorded_paths:
+                continue
+            actual_sha = _sha256_file(item)
+            ext = item.suffix.lower().lstrip(".")
+            new_unbaselined.append(rel)
+            files.append(
+                {
+                    "path": rel,
+                    "name": item.name,
+                    "kind": ext or "file",
+                    "status": "new_unbaselined",
+                    "locked": ext == "pptx",
+                    "expected_sha256": "",
+                    "current_sha256": actual_sha,
+                    "size_bytes": item.stat().st_size,
+                }
+            )
+
+    return {
+        "matching": matching,
+        "modified": modified,
+        "missing": missing,
+        "new_unbaselined": new_unbaselined,
+        "files": files,
+        "has_drift": bool(modified or missing or new_unbaselined),
+        "has_locked_drift": has_locked_drift,
+    }
+
+
+def _resolve_manifest_defaults(
+    pdir: Path,
+    existing: Dict[str, Any],
     *,
     skills_root: Optional[Path | str] = None,
     project_type: str = "",
     skill_id: str = "",
     skill_mode: str = "",
 ) -> Dict[str, Any]:
-    """Scan `inputs/` with SHA-256 fingerprints, sync Skill binding metadata, and persist `work/project_manifest.json`."""
-    pdir = Path(project_dir).resolve()
-    existing = _load_raw_manifest(pdir) or {}
     legacy = _load_legacy_meta(pdir)
-
     eff_type = (
         str(project_type or "").strip().lower()
         or str(legacy.get("project_type") or "").strip().lower()
@@ -132,24 +298,73 @@ def refresh_project_manifest(
         eff_mode = "auto"
 
     skill_obj = get_skill(skills_root, eff_skill)
-    skill_version = str(skill_obj.get("version") or "1.0.0") if isinstance(skill_obj, dict) else str(existing.get("skill_version") or "1.0.0")
-    quality_gates = list(skill_obj.get("quality_gates") or []) if isinstance(skill_obj, dict) else list(existing.get("quality_gates") or [])
+    skill_version = (
+        str(skill_obj.get("version") or "1.0.0")
+        if isinstance(skill_obj, dict)
+        else str(existing.get("skill_version") or "1.0.0")
+    )
+    quality_gates = (
+        list(skill_obj.get("quality_gates") or [])
+        if isinstance(skill_obj, dict)
+        else list(existing.get("quality_gates") or [])
+    )
+    return {
+        "project_type": eff_type,
+        "skill_id": eff_skill,
+        "skill_version": skill_version,
+        "skill_mode": eff_mode,
+        "quality_gates": quality_gates,
+    }
+
+
+def refresh_project_manifest(
+    project_dir: Path | str,
+    *,
+    skills_root: Optional[Path | str] = None,
+    project_type: str = "",
+    skill_id: str = "",
+    skill_mode: str = "",
+    allow_rebaseline: bool = False,
+    rebaseline_paths: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Scan `inputs/` with SHA-256 fingerprints, sync Skill binding metadata, and persist `work/project_manifest.json`.
+
+    Routine refreshes never silently overwrite the recorded SHA-256 baseline of an existing
+    `locked=True` source file; they flag `drift_detected=True` and record `current_sha256`
+    instead unless `allow_rebaseline=True` (explicit user confirmation).
+    """
+    pdir = Path(project_dir).resolve()
+    existing = _load_raw_manifest(pdir) or {}
+    meta = _resolve_manifest_defaults(
+        pdir,
+        existing,
+        skills_root=skills_root,
+        project_type=project_type,
+        skill_id=skill_id,
+        skill_mode=skill_mode,
+    )
 
     prev_sources = {
         str(s.get("path")): s
         for s in (existing.get("sources") or [])
         if isinstance(s, dict) and s.get("path")
     }
-    sources = _scan_input_sources(pdir, prev_sources)
+    norm_paths = _normalize_rel_paths(rebaseline_paths) if rebaseline_paths is not None else None
+    sources = _scan_input_sources(
+        pdir,
+        prev_sources,
+        allow_rebaseline=allow_rebaseline,
+        rebaseline_paths=norm_paths,
+    )
 
     manifest: Dict[str, Any] = {
         "schema_version": 1,
         "project_id": pdir.name,
-        "project_type": eff_type,
-        "skill_id": eff_skill,
-        "skill_version": skill_version,
-        "skill_mode": eff_mode,
-        "quality_gates": quality_gates,
+        "project_type": meta["project_type"],
+        "skill_id": meta["skill_id"],
+        "skill_version": meta["skill_version"],
+        "skill_mode": meta["skill_mode"],
+        "quality_gates": meta["quality_gates"],
         "policy": existing.get("policy")
         or {
             "network": "deny_by_default",
@@ -165,8 +380,111 @@ def refresh_project_manifest(
     return manifest
 
 
+def inspect_project_manifest(
+    project_dir: Path | str,
+    *,
+    skills_root: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Strictly read-only inspection of `work/project_manifest.json` with live drift summary.
+
+    Never writes or modifies `work/project_manifest.json` on disk.
+    """
+    pdir = Path(project_dir).resolve()
+    raw = _load_raw_manifest(pdir)
+    if raw is None:
+        meta = _resolve_manifest_defaults(pdir, {}, skills_root=skills_root)
+        base: Dict[str, Any] = {
+            "schema_version": 1,
+            "project_id": pdir.name,
+            "project_type": meta["project_type"],
+            "skill_id": meta["skill_id"],
+            "skill_version": meta["skill_version"],
+            "skill_mode": meta["skill_mode"],
+            "quality_gates": meta["quality_gates"],
+            "policy": {
+                "network": "deny_by_default",
+                "external_publish": False,
+            },
+            "sources": [],
+            "slide_order_baseline": [],
+            "narration_lock": None,
+            "skill_runs": [],
+            "updated_at": "",
+            "persisted": False,
+        }
+        base["source_status"] = _compute_source_status(pdir, [])
+        return base
+
+    result = dict(raw)
+    sources = list(raw.get("sources") or [])
+    result["sources"] = sources
+    result["persisted"] = True
+    result["source_status"] = _compute_source_status(pdir, sources)
+    return result
+
+
+def rebaseline_project_manifest(
+    project_dir: Path | str,
+    *,
+    skills_root: Optional[Path | str] = None,
+    paths: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Explicitly confirm and update SHA-256 source baselines (all files or specified relative paths)."""
+    pdir = Path(project_dir).resolve()
+    refresh_project_manifest(
+        pdir,
+        skills_root=skills_root,
+        allow_rebaseline=True,
+        rebaseline_paths=paths,
+    )
+    return inspect_project_manifest(pdir, skills_root=skills_root)
+
+
 def load_project_manifest(project_dir: Path | str) -> Optional[Dict[str, Any]]:
     return _load_raw_manifest(Path(project_dir).resolve())
+
+
+def _narration_scenes_payload(script: VideoScript) -> Dict[str, List[Dict[str, Any]]]:
+    return {
+        sc.id: [
+            {
+                "beat_id": b.id,
+                "lines": [{"text": ln.text, "tts_text": ln.tts_text} for ln in b.lines],
+            }
+            for b in sc.beats
+        ]
+        for sc in script.scenes
+    }
+
+
+def script_narration_signature(script: VideoScript) -> str:
+    """Canonical SHA-256 over spoken narration only (`scene.id`, `beat.id`, `text`, `tts_text`, order)."""
+    ordered = [
+        {
+            "scene_id": sc.id,
+            "beats": [
+                {
+                    "beat_id": b.id,
+                    "lines": [{"text": ln.text, "tts_text": ln.tts_text} for ln in b.lines],
+                }
+                for b in sc.beats
+            ],
+        }
+        for sc in script.scenes
+    ]
+    canonical = json.dumps(ordered, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def narration_lines_changed(project_dir: Path | str, script: VideoScript) -> bool:
+    """Return True iff spoken narration lines differ from active `narration_lock`."""
+    pdir = Path(project_dir).resolve()
+    manifest = _load_raw_manifest(pdir)
+    nlock = manifest.get("narration_lock") if isinstance(manifest, dict) else None
+    if not isinstance(nlock, dict) or not nlock.get("active"):
+        return False
+    locked_map = nlock.get("scenes") or {}
+    return _narration_scenes_payload(script) != locked_map
 
 
 def record_ppt_baseline(
@@ -202,20 +520,12 @@ def record_narration_lock(
     """Snapshot verbatim locked spoken lines so QA gate can verify 100% locked narration fidelity."""
     pdir = Path(project_dir).resolve()
     manifest = refresh_project_manifest(pdir, skills_root=skills_root)
-    locked_scenes = {}
-    for sc in script.scenes:
-        locked_scenes[sc.id] = [
-            {
-                "beat_id": b.id,
-                "lines": [{"text": ln.text, "tts_text": ln.tts_text} for ln in b.lines],
-            }
-            for b in sc.beats
-        ]
     manifest["narration_lock"] = {
         "active": True,
         "reason": reason,
         "locked_at": _utc_now_iso(),
-        "scenes": locked_scenes,
+        "signature": script_narration_signature(script),
+        "scenes": _narration_scenes_payload(script),
     }
     manifest["updated_at"] = _utc_now_iso()
     _atomic_write_json(_manifest_path(pdir), manifest)
