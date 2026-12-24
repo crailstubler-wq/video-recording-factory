@@ -1,0 +1,67 @@
+id: knowledge-explainer
+name: 文档知识图解讲解
+version: 1.0.0
+description: 从文章、技术报告、Markdown 或 Word 文档提炼核心机制与事实依据，生成动态图解模板讲解视频。
+inputs:
+  accepted:
+    - md
+    - txt
+    - docx
+    - pdf
+    - html
+  requirements:
+    - audience
+    - language
+    - aspect_ratio
+constraints:
+  source_visual: generated_from_templates
+  narration: creative_with_evidence
+  external_upload: deny_by_default
+tools:
+  allow:
+    - ingest_docs
+    - extract_evidence
+    - direct_script
+    - polish_narration
+    - synthesize_audio
+    - build_timeline
+    - render
+    - qa
+workflow:
+  - id: ingest
+    tool: ingest_docs
+  - id: direct
+    tool: direct_script
+    depends_on:
+      - ingest
+  - id: polish
+    tool: polish_narration
+    depends_on:
+      - direct
+  - id: audio
+    tool: synthesize_audio
+    depends_on:
+      - polish
+  - id: timeline
+    tool: build_timeline
+    depends_on:
+      - audio
+  - id: render
+    tool: render
+    depends_on:
+      - timeline
+  - id: qa
+    tool: qa
+    depends_on:
+      - render
+outputs:
+  - mp4
+  - srt
+  - project
+  - qa_report
+quality_gates:
+  - grounded_facts_with_sources
+  - valid_template_assets
+  - synchronized_cues
+  - layout_integrity
+  - full_decode

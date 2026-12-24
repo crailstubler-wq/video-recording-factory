@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_object
 from factory.config import FactoryConfig
@@ -10,6 +10,7 @@ from factory.preview import render_script_preview
 from factory.schema import Beat, Scene, SpokenLine, SpotlightRect, VideoScript, save_script
 
 NARRATION_BATCH_SIZE = 6
+VALID_NOTES_POLICIES = ("preserve_notes", "rewrite_all", "highlight_only")
 
 
 def load_ppt_structure(project_dir: Path) -> Optional[dict]:
@@ -25,15 +26,46 @@ def load_ppt_structure(project_dir: Path) -> Optional[dict]:
 
 def _padded_spotlight(bbox: dict, pad: float = 1.5) -> Optional[SpotlightRect]:
     try:
-        x = max(0.0, float(bbox["x"]) - pad)
-        y = max(0.0, float(bbox["y"]) - pad)
-        right = min(100.0, float(bbox["x"]) + float(bbox["w"]) + pad)
-        bottom = min(100.0, float(bbox["y"]) + float(bbox["h"]) + pad)
+        bx = float(bbox["x"])
+        by = float(bbox["y"])
+        bw = float(bbox["w"])
+        bh = float(bbox["h"])
+        if bw <= 0.0 or bh <= 0.0:
+            return None
+        x = max(0.0, bx - pad)
+        y = max(0.0, by - pad)
+        right = min(100.0, bx + bw + pad)
+        bottom = min(100.0, by + bh + pad)
         w = max(1.0, round(right - x, 1))
         h = max(1.0, round(bottom - y, 1))
         return SpotlightRect(x=round(x, 1), y=round(y, 1), w=min(100.0, w), h=min(100.0, h))
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _spotlight_from_element(
+    el: dict,
+    *,
+    min_area_pct: float = 2.0,
+    max_area_pct: float = 82.0,
+    skip_title: bool = True,
+) -> Optional[SpotlightRect]:
+    if skip_title and el.get("kind") == "title":
+        return None
+    bbox = el.get("bbox")
+    if not isinstance(bbox, dict):
+        return None
+    try:
+        w = float(bbox.get("w", 0))
+        h = float(bbox.get("h", 0))
+    except (TypeError, ValueError):
+        return None
+    if w <= 0.0 or h <= 0.0:
+        return None
+    area_pct = (w * h) / 100.0
+    if not (min_area_pct <= area_pct <= max_area_pct):
+        return None
+    return _padded_spotlight(bbox)
 
 
 def _build_ppt_narration_prompt(
@@ -62,6 +94,26 @@ def _build_ppt_narration_prompt(
         "5. 只输出严格合法的 JSON，不要输出任何额外说明，格式为：\n"
         '{"scenes": [{"id": "s01", "beats": [{"id": "b01", "focus_element": null, "lines": ["第一句讲解。", "第二句讲解。"]}, {"id": "b02", "focus_element": "el_02", "lines": ["请看右侧这组数据。"]}]}]}\n\n'
         "待生成讲稿的幻灯片结构数据：\n"
+        + json.dumps({"slides": batch_items}, ensure_ascii=False, indent=2)
+    )
+
+
+def _build_ppt_highlight_prompt(
+    *,
+    deck_title: str,
+    batch_items: List[dict],
+) -> str:
+    return (
+        "你是 PPT 课程视觉标注助手。当前课程讲稿已严格锁定，你绝对不能改写、增删或输出任何台词，只负责为已有节拍（beat）匹配同页的重点视觉元素。\n"
+        f"课程主题：{deck_title}\n"
+        "严格要求：\n"
+        "1. 严禁修改、增删或输出任何台词文本，严禁增删或重命名任何 beat_id；\n"
+        "2. 对每页的每个已有 beat，从该页 `elements` 列表中选择最匹配当前口播重点的一个真实 `id` 填入 `focus_element`；\n"
+        "3. 只能使用该页 `elements` 中真实存在的 `id`（优先选择图表、表格、配图或正文要点块，不要选页面主标题或整页背景），严禁跨页引用或编造不存在的 ID 与坐标；\n"
+        "4. 若某段口播属于开场总述、过渡总结，或该页没有明确匹配的元素，请将 `focus_element` 设为 `null`；\n"
+        "5. 只输出严格合法的 JSON，不要输出任何额外说明，格式必须为：\n"
+        '{"scenes": [{"id": "s01", "highlights": [{"beat_id": "b01", "focus_element": "el_02"}]}]}\n\n'
+        "待匹配重点元素的幻灯片已有节拍与元素列表：\n"
         + json.dumps({"slides": batch_items}, ensure_ascii=False, indent=2)
     )
 
@@ -108,12 +160,12 @@ def _parse_narration_batch(
             if auto_spotlight:
                 focus_id = b.get("focus_element")
                 if isinstance(focus_id, str) and focus_id in el_map:
-                    el = el_map[focus_id]
-                    # Skip spotlighting tiny/full-slide titles or boxes covering >85% of the slide
-                    bbox = el.get("bbox") or {}
-                    area_pct = float(bbox.get("w", 0)) * float(bbox.get("h", 0)) / 100.0
-                    if el.get("kind") != "title" and 2.0 <= area_pct <= 82.0:
-                        spotlight = _padded_spotlight(bbox)
+                    spotlight = _spotlight_from_element(
+                        el_map[focus_id],
+                        min_area_pct=2.0,
+                        max_area_pct=82.0,
+                        skip_title=True,
+                    )
 
             beat_id = str(b.get("id") or f"b{bi:02d}").strip() or f"b{bi:02d}"
             built_beats.append(Beat(id=beat_id, spotlight=spotlight, lines=cleaned_lines))
@@ -122,6 +174,73 @@ def _parse_narration_batch(
             raise ValueError(f"AI 返回的分镜 '{sc.id}' 台词内容全部为空")
         result[sc.id] = built_beats
     return result
+
+
+def _parse_highlight_batch(
+    target_scenes: List[Scene],
+    element_maps: Dict[str, Dict[str, dict]],
+    parsed: dict,
+) -> Dict[str, Dict[str, Optional[SpotlightRect]]]:
+    raw_scenes = parsed.get("scenes")
+    if not isinstance(raw_scenes, list):
+        raise ValueError("AI 返回的重点标注缺少 scenes 列表")
+
+    by_id: Dict[str, dict] = {}
+    for item in raw_scenes:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            by_id[item["id"]] = item
+
+    result: Dict[str, Dict[str, Optional[SpotlightRect]]] = {}
+    for sc in target_scenes:
+        valid_beat_ids = {b.id for b in sc.beats}
+        beat_spots: Dict[str, Optional[SpotlightRect]] = {b.id: None for b in sc.beats}
+        el_map = element_maps.get(sc.id, {})
+
+        entry = by_id.get(sc.id)
+        raw_highlights = entry.get("highlights") if isinstance(entry, dict) else None
+        if isinstance(raw_highlights, list):
+            for h in raw_highlights:
+                if not isinstance(h, dict):
+                    continue
+                beat_id = h.get("beat_id")
+                if not isinstance(beat_id, str) or beat_id not in valid_beat_ids:
+                    continue
+                focus_id = h.get("focus_element")
+                if isinstance(focus_id, str) and focus_id in el_map:
+                    beat_spots[beat_id] = _spotlight_from_element(
+                        el_map[focus_id],
+                        min_area_pct=0.5,
+                        max_area_pct=85.0,
+                        skip_title=True,
+                    )
+                else:
+                    beat_spots[beat_id] = None
+
+        result[sc.id] = beat_spots
+    return result
+
+
+def _verify_locked_narration(before: VideoScript, after: VideoScript) -> None:
+    """Hard gate ensuring highlight_only never modifies slide order, beats, or any spoken line."""
+    if len(before.scenes) != len(after.scenes):
+        raise RuntimeError("highlight_only 锁稿校验失败：分镜数量发生变化")
+    for sb, sa in zip(before.scenes, after.scenes):
+        if sb.id != sa.id or sb.template != sa.template:
+            raise RuntimeError(f"highlight_only 锁稿校验失败：分镜顺序或模板被改动 ({sb.id} vs {sa.id})")
+        if sb.slide_image != sa.slide_image or sb.slide_video != sa.slide_video:
+            raise RuntimeError(f"highlight_only 锁稿校验失败：分镜 '{sb.id}' 原画素材路径被改动")
+        if len(sb.beats) != len(sa.beats):
+            raise RuntimeError(f"highlight_only 锁稿校验失败：分镜 '{sb.id}' 节拍数量发生变化")
+        for bb, ba in zip(sb.beats, sa.beats):
+            if bb.id != ba.id:
+                raise RuntimeError(f"highlight_only 锁稿校验失败：分镜 '{sb.id}' 节拍 ID 被改动 ({bb.id} vs {ba.id})")
+            if len(bb.lines) != len(ba.lines):
+                raise RuntimeError(f"highlight_only 锁稿校验失败：分镜 '{sb.id}' 节拍 '{bb.id}' 台词行数发生变化")
+            for lb, la in zip(bb.lines, ba.lines):
+                if lb.text != la.text or lb.tts_text != la.tts_text:
+                    raise RuntimeError(
+                        f"highlight_only 锁稿校验失败：分镜 '{sb.id}' 节拍 '{bb.id}' 台词原文或读音被改动"
+                    )
 
 
 def generate_ppt_course_narration(
@@ -133,8 +252,12 @@ def generate_ppt_course_narration(
     notes_policy: str = "preserve_notes",
     auto_spotlight: bool = True,
     scene_id: str = "",
-) -> Tuple[VideoScript, Dict[str, int]]:
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+) -> Tuple[VideoScript, Dict[str, Any]]:
     """Pure-text LLM course narrator for Mode-A PPT decks with zero-error element spotlight mapping."""
+    if notes_policy not in VALID_NOTES_POLICIES:
+        raise ValueError(f"不支持的 notes_policy: {notes_policy}，仅支持 {', '.join(VALID_NOTES_POLICIES)}")
+
     project_dir = Path(project_dir).resolve()
     structure = load_ppt_structure(project_dir) or {}
     slide_meta_by_id: Dict[str, dict] = {
@@ -162,6 +285,14 @@ def generate_ppt_course_narration(
         raise ValueError(f"未找到分镜 ID: {scene_id}")
 
     if not target_indices:
+        if notes_policy == "highlight_only":
+            return script, {
+                "generated_scenes": 0,
+                "highlighted_scenes": 0,
+                "preserved_notes_scenes": 0,
+                "spotlights_added": 0,
+                "locked_lines_verified": True,
+            }
         return script, {
             "generated_scenes": 0,
             "preserved_notes_scenes": skipped_notes,
@@ -170,6 +301,89 @@ def generate_ppt_course_narration(
 
     element_maps: Dict[str, Dict[str, dict]] = {}
     prompt_items: List[Tuple[int, dict]] = []
+
+    if notes_policy == "highlight_only":
+        for idx in target_indices:
+            sc = all_scenes[idx]
+            meta = slide_meta_by_id.get(sc.id, {})
+            elements = meta.get("elements") or []
+            element_maps[sc.id] = {e["id"]: e for e in elements if isinstance(e, dict) and e.get("id")}
+            prompt_items.append(
+                (
+                    idx,
+                    {
+                        "id": sc.id,
+                        "slide_index": idx + 1,
+                        "title": sc.title,
+                        "beats": [
+                            {"id": b.id, "lines": [ln.text for ln in b.lines]}
+                            for b in sc.beats
+                        ],
+                        "elements": [
+                            {
+                                "id": e["id"],
+                                "kind": e.get("kind", ""),
+                                "text": e.get("text", ""),
+                                "bbox": e.get("bbox") or {},
+                            }
+                            for e in elements
+                            if isinstance(e, dict) and e.get("id")
+                        ],
+                    },
+                )
+            )
+
+        highlight_maps: Dict[str, Dict[str, Optional[SpotlightRect]]] = {}
+        total_targets = len(prompt_items)
+        total_batches = (total_targets + NARRATION_BATCH_SIZE - 1) // NARRATION_BATCH_SIZE
+        for batch_idx, start in enumerate(range(0, total_targets, NARRATION_BATCH_SIZE), start=1):
+            chunk = prompt_items[start : start + NARRATION_BATCH_SIZE]
+            chunk_scenes = [all_scenes[i] for i, _ in chunk]
+            chunk_payload = [item for _, item in chunk]
+            prompt = _build_ppt_highlight_prompt(
+                deck_title=script.meta.title,
+                batch_items=chunk_payload,
+            )
+            raw_reply = _call_llm_text(prompt, config)
+            parsed = _extract_json_object(raw_reply)
+            highlight_maps.update(_parse_highlight_batch(chunk_scenes, element_maps, parsed))
+            if on_progress is not None:
+                done = start + len(chunk)
+                on_progress(
+                    done,
+                    total_targets,
+                    f"重点标注进度 {done}/{total_targets} 页（批次 {batch_idx}/{total_batches}）",
+                )
+
+        cloned = script.model_copy(deep=True)
+        spotlights_added = 0
+        highlighted_scenes = 0
+        for sc in cloned.scenes:
+            if sc.id in highlight_maps:
+                beat_map = highlight_maps[sc.id]
+                scene_spots = 0
+                for beat in sc.beats:
+                    beat.spotlight = beat_map.get(beat.id)
+                    if beat.spotlight is not None:
+                        scene_spots += 1
+                spotlights_added += scene_spots
+                if scene_spots > 0:
+                    highlighted_scenes += 1
+
+        updated = VideoScript.model_validate(cloned.model_dump())
+        _verify_locked_narration(script, updated)
+        save_script(script, project_dir / "work" / "script_backup.yaml")
+        save_script(updated, project_dir / "script.yaml")
+        render_script_preview(updated, project_dir / "script_preview.md")
+
+        return updated, {
+            "generated_scenes": 0,
+            "highlighted_scenes": highlighted_scenes,
+            "preserved_notes_scenes": len(target_indices),
+            "spotlights_added": spotlights_added,
+            "locked_lines_verified": True,
+        }
+
     for idx in target_indices:
         sc = all_scenes[idx]
         meta = slide_meta_by_id.get(sc.id, {})
@@ -198,7 +412,9 @@ def generate_ppt_course_narration(
         )
 
     replacements: Dict[str, List[Beat]] = {}
-    for start in range(0, len(prompt_items), NARRATION_BATCH_SIZE):
+    total_targets = len(prompt_items)
+    total_batches = (total_targets + NARRATION_BATCH_SIZE - 1) // NARRATION_BATCH_SIZE
+    for batch_idx, start in enumerate(range(0, total_targets, NARRATION_BATCH_SIZE), start=1):
         chunk = prompt_items[start : start + NARRATION_BATCH_SIZE]
         chunk_scenes = [all_scenes[i] for i, _ in chunk]
         chunk_payload = [item for _, item in chunk]
@@ -211,6 +427,13 @@ def generate_ppt_course_narration(
         raw_reply = _call_llm_text(prompt, config)
         parsed = _extract_json_object(raw_reply)
         replacements.update(_parse_narration_batch(chunk_scenes, element_maps, parsed, auto_spotlight))
+        if on_progress is not None:
+            done = start + len(chunk)
+            on_progress(
+                done,
+                total_targets,
+                f"课程讲稿生成进度 {done}/{total_targets} 页（批次 {batch_idx}/{total_batches}）",
+            )
 
     cloned = script.model_copy(deep=True)
     spotlights_added = 0

@@ -185,12 +185,24 @@ def _scene_cache_hash(
             "stage_digest": stage_digest,
             "asset_digest": asset_digest,
             "encoder": encoder,
-            "renderer_version": 6,
+            "renderer_version": 7,
         },
         sort_keys=True,
         ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
+
+
+def _build_video_encoder_args(
+    encoder: str,
+    scene_dict: dict,
+    video_frames: Optional[List[Path]] = None,
+) -> List[str]:
+    if encoder == "h264_videotoolbox":
+        if scene_dict.get("template") == "slide_deck" and not video_frames:
+            return ["-c:v", "h264_videotoolbox", "-b:v", "2800k", "-maxrate", "4500k", "-bufsize", "6000k"]
+        return ["-c:v", "h264_videotoolbox", "-b:v", "5M"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
 
 
 def _render_single_scene_slice(
@@ -209,11 +221,7 @@ def _render_single_scene_slice(
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_suffix(".tmp.mp4")
 
-    encoder_args = (
-        ["-c:v", "h264_videotoolbox", "-b:v", "8M"]
-        if encoder == "h264_videotoolbox"
-        else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
-    )
+    encoder_args = _build_video_encoder_args(encoder, scene_dict, video_frames)
     cmd = [
         "ffmpeg",
         "-y",

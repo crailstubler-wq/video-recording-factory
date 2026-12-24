@@ -152,7 +152,7 @@ class FactoryConfig:
         root = (Path(root_dir) if root_dir is not None else Path(__file__).resolve().parent.parent).resolve()
         merged = dict(parse_dotenv(root / ".env"))
         for k, v in os.environ.items():
-            if k.startswith(("VOLC_", "EDGE_", "VIDEO_FACTORY_", "LLM_", "DASHSCOPE_")) and v.strip():
+            if k.startswith(("VOLC_", "EDGE_", "VIDEO_FACTORY_", "LLM_", "DASHSCOPE_", "QWEN_")) and v.strip():
                 merged[k] = v
         return cls(
             root_dir=root,
@@ -244,6 +244,15 @@ class FactoryConfig:
                     voice=voice,
                     resource_id=res_override,
                 )
+            if provider_override == "qwen":
+                voice = voice_override or self.get("QWEN_TTS_VOICE", "Ethan")
+                model = res_override or self.get("QWEN_TTS_MODEL", "qwen3-tts-flash")
+                return ResolvedVoice(
+                    profile=profile,
+                    provider="qwen",
+                    voice=voice,
+                    resource_id=model,
+                )
             if provider_override == "volcengine":
                 entries = self.registry.load_all()
                 profile_entry = self.registry.get(raw_profile, data=entries)
@@ -291,6 +300,15 @@ class FactoryConfig:
                 provider="kokoro",
                 voice=voice_override or self.get("KOKORO_DEFAULT_VOICE", "zm_yunjian"),
             )
+        if norm in ("qwen", "qwen-tts", "bailian", "dashscope"):
+            voice = voice_override or self.get("QWEN_TTS_VOICE", "Ethan")
+            model = res_override or self.get("QWEN_TTS_MODEL", "qwen3-tts-flash")
+            return ResolvedVoice(
+                profile="qwen",
+                provider="qwen",
+                voice=voice,
+                resource_id=model,
+            )
 
         entries = self.registry.load_all()
 
@@ -332,5 +350,5 @@ class FactoryConfig:
             )
 
         raise ValueError(
-            f"未知或未配置的语音档位 '{profile}'。可选: free | draft | pro | my-voice（需先运行 clone-voice 或配置 VOLC_CLONE_SPEAKER_ID）。"
+            f"未知或未配置的语音档位 '{profile}'。可选: free | draft | local-hd | qwen | pro | my-voice（需先运行 clone-voice 或配置 VOLC_CLONE_SPEAKER_ID）。"
         )
