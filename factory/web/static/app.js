@@ -98,7 +98,7 @@ const SKILL_GATE_OPTIONS = [
 ];
 
 const state = {
-  activeView: "chat",
+  activeView: "dashboard",
   sidebarCollapsed: false,
   status: null,
   dashboard: null,
@@ -119,14 +119,6 @@ const state = {
   skills: [],
   selectedSkillId: "",
   selectedSkillDetail: null,
-  // Conversational Video Director (AI Chat Studio)
-  chatSessions: [],
-  activeChatId: "",
-  activeChatSession: null,
-  chatLinkedProject: null,
-  chatPendingFiles: [],
-  chatBusy: false,
-  chatTaskStreams: new Map(),
   // Project-grouped Task Queue & on-demand drill-down drawer
   tasks: [],
   taskGroups: [],
@@ -369,9 +361,7 @@ function switchView(viewName, { skipFetch = false } = {}) {
     panel.classList.toggle("is-active", panel.id === `view-${normalizedView}`);
   });
 
-  if (normalizedView === "chat" && !skipFetch) {
-    loadChatSessions().catch((e) => showToast(e.message, "err"));
-  } else if (normalizedView === "dashboard" && !skipFetch) {
+  if (normalizedView === "dashboard" && !skipFetch) {
     loadDashboard().catch(() => {});
   } else if (normalizedView === "projects") {
     if (state.activeSlug && state.project) {
@@ -862,13 +852,6 @@ function populateSkillSelects() {
     newSel.value = prev === "auto" || skills.some((s) => s.id === prev) ? prev : "auto";
   }
 
-  const chatSel = $("chat-skill-select");
-  if (chatSel) {
-    const prev = chatSel.value || "auto";
-    chatSel.innerHTML = `<option value="auto">Skill：自动匹配</option>${optionsHtml}`;
-    chatSel.value = prev === "auto" || skills.some((s) => s.id === prev) ? prev : "auto";
-  }
-
   const activeSel = $("active-project-skill-select");
   if (activeSel) {
     activeSel.innerHTML = `<option value="auto">Skill：自动匹配</option>${optionsHtml}`;
@@ -1099,19 +1082,10 @@ function renderProjectsListView() {
       <div class="project-stage-dots" aria-label="四阶段进度">${dotsHtml}</div>
       <div class="project-card-foot">
         <button type="button" class="btn btn-ghost btn-sm" data-del-proj="${esc(p.slug)}">删除</button>
-        <div class="btn-group">
-          <button type="button" class="btn btn-secondary btn-sm" data-chat-proj="${esc(p.slug)}">💬 对话</button>
-          <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">工作台 →</button>
-        </div>
+        <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">进入制作 →</button>
       </div>
     `;
     card.querySelector("[data-open-proj]").addEventListener("click", () => openProjectWorkspace(p.slug));
-    card.querySelector("[data-chat-proj]").addEventListener("click", async () => {
-      const existing = state.chatSessions.find((s) => s.project_slug === p.slug);
-      switchView("chat", { skipFetch: true });
-      if (existing) await selectChatSession(existing.id);
-      else await createNewChatSession({ projectSlug: p.slug, title: p.title || p.slug });
-    });
     card.querySelector("[data-del-proj]").addEventListener("click", () => deleteProjectWithConfirm(p.slug));
     grid.appendChild(card);
   }
@@ -2606,477 +2580,6 @@ function renderDeliverySection() {
 }
 
 /* ============================================================
-   VIEW 0: Conversational Video Director (AI 对话制片)
-   ============================================================ */
-function closeAllChatTaskStreams() {
-  for (const es of state.chatTaskStreams.values()) {
-    try {
-      es.close();
-    } catch {}
-  }
-  state.chatTaskStreams.clear();
-}
-
-async function loadChatSessions({ preferSessionId = "" } = {}) {
-  const data = await api("/api/chat/sessions");
-  state.chatSessions = data.sessions || [];
-  renderChatSessionsRail();
-
-  const targetId =
-    (preferSessionId && state.chatSessions.some((s) => s.id === preferSessionId) && preferSessionId) ||
-    (state.activeChatId && state.chatSessions.some((s) => s.id === state.activeChatId) && state.activeChatId) ||
-    (state.chatSessions[0]?.id || "");
-
-  if (targetId) {
-    await selectChatSession(targetId);
-  } else {
-    await createNewChatSession();
-  }
-}
-
-async function createNewChatSession({ projectSlug = "", title = "" } = {}) {
-  const created = await api("/api/chat/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      project_slug: projectSlug,
-      title,
-      skill_id: $("chat-skill-select")?.value || "auto",
-    }),
-  });
-  const listData = await api("/api/chat/sessions");
-  state.chatSessions = listData.sessions || [];
-  await selectChatSession(created.id);
-  return created;
-}
-
-async function selectChatSession(sessionId) {
-  closeAllChatTaskStreams();
-  state.activeChatId = sessionId;
-  const res = await api(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
-  state.activeChatSession = res.session;
-  state.chatLinkedProject = res.linked_project || null;
-  renderChatSessionsRail();
-  renderChatHeader();
-  renderChatMessages();
-}
-
-function renderChatSessionsRail() {
-  const box = $("chat-sessions-list");
-  if (!box) return;
-  if (!state.chatSessions.length) {
-    box.innerHTML = `<div class="dash-empty">暂无对话记录</div>`;
-    return;
-  }
-  box.innerHTML = state.chatSessions
-    .map(
-      (s) => `
-      <div class="chat-session-item ${s.id === state.activeChatId ? "is-active" : ""}" data-chat-session="${esc(s.id)}">
-        <div class="chat-session-meta">
-          <div class="chat-session-title">${esc(s.title || "新视频制片对话")}</div>
-          <div class="chat-session-sub">${s.project_slug ? `📁 ${esc(s.project_slug)}` : "未绑定项目"} · ${s.message_count || 0} 条消息</div>
-        </div>
-        <button type="button" class="chat-session-del" data-del-chat="${esc(s.id)}" title="删除对话" aria-label="删除对话">✕</button>
-      </div>`
-    )
-    .join("");
-
-  box.querySelectorAll("[data-chat-session]").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-del-chat]")) return;
-      selectChatSession(el.dataset.chatSession).catch((err) => showToast(err.message, "err"));
-    });
-  });
-  box.querySelectorAll("[data-del-chat]").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const sid = btn.dataset.delChat;
-      try {
-        await api(`/api/chat/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
-        if (state.activeChatId === sid) {
-          state.activeChatId = "";
-          state.activeChatSession = null;
-        }
-        await loadChatSessions();
-      } catch (err) {
-        showToast(err.message, "err");
-      }
-    });
-  });
-}
-
-function renderChatHeader() {
-  const s = state.activeChatSession;
-  if (!s) return;
-  $("chat-session-title").textContent = s.title || "AI 视频制片导演";
-  const projBadge = $("chat-linked-project-badge");
-  const skillBadge = $("chat-linked-skill-badge");
-  const openBtn = $("btn-chat-open-project");
-
-  if (s.project_slug) {
-    projBadge.textContent = `项目：${s.project_slug}`;
-    projBadge.hidden = false;
-    openBtn.hidden = false;
-  } else {
-    projBadge.hidden = true;
-    openBtn.hidden = true;
-  }
-
-  const sk = s.skill_id && s.skill_id !== "auto" ? s.skill_id : "自动匹配";
-  skillBadge.textContent = `Skill：${sk}${s.skill_mode === "manual" ? "（手动）" : ""}`;
-  skillBadge.hidden = false;
-}
-
-function renderChatAttachmentsBar() {
-  const bar = $("chat-attachments-bar");
-  if (!bar) return;
-  if (!state.chatPendingFiles.length) {
-    bar.hidden = true;
-    bar.innerHTML = "";
-    return;
-  }
-  bar.hidden = false;
-  bar.innerHTML = state.chatPendingFiles
-    .map(
-      (f, idx) => `
-      <span class="chat-attach-chip">
-        <span>📎 ${esc(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span>
-        <button type="button" data-remove-chat-file="${idx}" aria-label="移除附件">×</button>
-      </span>`
-    )
-    .join("");
-  bar.querySelectorAll("[data-remove-chat-file]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const i = Number(btn.dataset.removeChatFile);
-      state.chatPendingFiles.splice(i, 1);
-      renderChatAttachmentsBar();
-    });
-  });
-}
-
-function renderChatCardHTML(card) {
-  if (card.type === "plan_proposal" && card.plan) {
-    const p = card.plan;
-    const rows = (p.storyboard_plan || [])
-      .map(
-        (sc, idx) => `
-        <div class="chat-plan-row">
-          <div class="chat-plan-row-head">
-            <span class="badge mono">P${sc.scene_no || idx + 1}</span>
-            <span class="badge badge-accent mono">${esc(sc.template || "bullets")}</span>
-            <strong>${esc(sc.title || `第 ${idx + 1} 页`)}</strong>
-            ${sc.est_seconds ? `<span class="mono muted" style="margin-left:auto;">约 ${sc.est_seconds}s</span>` : ""}
-          </div>
-          <div class="chat-plan-row-detail">
-            <div><span class="muted">画面规划：</span>${esc(sc.visual_plan || "-")}</div>
-            <div><span class="muted">口播核心：</span>${esc(sc.narration_focus || "-")}</div>
-          </div>
-        </div>`
-      )
-      .join("");
-    return `
-      <div class="chat-card-box chat-plan-card" data-chat-plan-card>
-        <div class="chat-card-head">
-          <strong>🧭 分镜策划方案：${esc(p.title || p.project_slug)}</strong>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="badge ${p.used_llm ? "badge-ok" : "badge-warn"}">${p.used_llm ? "AI 深度策划 ✓" : "规则初稿"}</span>
-            <span class="badge badge-accent">${esc(p.skill_id || "knowledge-explainer")}</span>
-            <span class="badge mono">${esc(p.aspect_ratio || "16:9")} · ~${p.estimated_seconds || 60}s</span>
-          </div>
-        </div>
-        <div class="chat-plan-meta-strip">
-          <span>建议项目：<code class="mono">${esc(p.project_slug || "-")}</code></span>
-          <span>受众：${esc(p.audience || "-")}</span>
-          <span>风格：${esc(p.style || "lecture")} · 音色：${esc(p.tts_profile || "free")}</span>
-        </div>
-        <div class="chat-plan-list">${rows}</div>
-      </div>`;
-  }
-
-  if (card.type === "script_summary") {
-    const rows = (card.scenes || [])
-      .map(
-        (sc) => `
-        <div class="chat-scene-mini-row">
-          <span class="badge mono">P${sc.index}</span>
-          <strong>${esc(sc.title)}</strong>
-          <span class="muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sc.first_line || "")}</span>
-          <span class="mono muted">${sc.line_count}句</span>
-        </div>`
-      )
-      .join("");
-    return `
-      <div class="chat-card-box">
-        <div class="chat-card-head">
-          <strong>📑 分镜摘要：${esc(card.title)}</strong>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="badge badge-accent">${esc(card.skill_id)}</span>
-            <span class="badge">${card.scene_count} 页 · ${card.line_count} 句</span>
-            <span class="badge mono">${esc(card.aspect_ratio)} · ${esc(card.tts_profile)}</span>
-          </div>
-        </div>
-        <div class="chat-scene-mini-list">${rows}</div>
-      </div>`;
-  }
-
-  if (card.type === "task_live") {
-    const sm = TASK_STATUS_META[card.status] || { label: card.status, cls: "badge-accent" };
-    const pct = Math.max(0, Math.min(100, Number(card.progress_pct || 0)));
-    return `
-      <div class="chat-card-box" data-chat-task-card="${esc(card.task_id)}" data-chat-task-slug="${esc(card.slug)}">
-        <div class="chat-card-head">
-          <strong>🎬 ${esc(card.title || "后台录制任务")}</strong>
-          <span class="badge ${sm.cls}" data-ct-status>${esc(sm.label)}</span>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
-          <span data-ct-step>${esc(card.step_label || "等待开始")}</span>
-          <strong class="mono" data-ct-pct>${pct}%</strong>
-        </div>
-        <div class="progress-track"><div class="progress-fill" data-ct-bar style="width:${pct}%"></div></div>
-        <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
-          <button type="button" class="btn btn-ghost btn-sm" data-chat-inspect-task="${esc(card.task_id)}">查看任务日志详情</button>
-        </div>
-        <div data-ct-video-slot></div>
-      </div>`;
-  }
-
-  if (card.type === "video_output") {
-    return `
-      <div class="chat-card-box">
-        <div class="chat-card-head">
-          <strong>✅ 成片已就绪 · ${esc(card.slug)}</strong>
-          <span class="badge ${card.qa_passed ? "badge-ok" : "badge-warn"}">${card.qa_passed ? "QA 质检通过 ✓" : "已生成"}</span>
-        </div>
-        <video class="chat-video-player" controls preload="metadata" src="${esc(card.mp4_url)}"></video>
-        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
-          <a class="btn btn-primary btn-sm" href="${esc(card.mp4_url)}?download=1" download>↓ 下载 MP4 成片</a>
-          <a class="btn btn-secondary btn-sm" href="${esc(card.srt_url)}" download>↓ 下载 SRT 字幕</a>
-        </div>
-      </div>`;
-  }
-  return "";
-}
-
-function attachChatTaskCardLive(cardEl, taskId, slug) {
-  if (!taskId || state.chatTaskStreams.has(taskId)) return;
-  const applyTask = (t) => {
-    const sm = TASK_STATUS_META[t.status] || { label: t.status, cls: "" };
-    const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
-    const stEl = cardEl.querySelector("[data-ct-status]");
-    const stepEl = cardEl.querySelector("[data-ct-step]");
-    const pctEl = cardEl.querySelector("[data-ct-pct]");
-    const barEl = cardEl.querySelector("[data-ct-bar]");
-    if (stEl) {
-      stEl.textContent = sm.label;
-      stEl.className = `badge ${sm.cls}`;
-    }
-    if (stepEl) stepEl.textContent = t.step_label || "-";
-    if (pctEl) pctEl.textContent = `${pct}%`;
-    if (barEl) {
-      barEl.style.width = `${pct}%`;
-      barEl.className = `progress-fill ${t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : ""}`;
-    }
-    if (t.status === "succeeded") {
-      const slot = cardEl.querySelector("[data-ct-video-slot]");
-      if (slot && !slot.dataset.rendered) {
-        slot.dataset.rendered = "1";
-        const mp4Url = `/api/projects/${encodeURIComponent(slug)}/files/output/${encodeURIComponent(slug)}.mp4?v=${Date.now()}`;
-        const srtUrl = `/api/projects/${encodeURIComponent(slug)}/files/output/${encodeURIComponent(slug)}.srt?download=1`;
-        slot.innerHTML = `
-          <video class="chat-video-player" controls preload="metadata" src="${mp4Url}"></video>
-          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
-            <a class="btn btn-primary btn-sm" href="${mp4Url}&download=1" download>↓ 下载 MP4 成片</a>
-            <a class="btn btn-secondary btn-sm" href="${srtUrl}" download>↓ 下载 SRT 字幕</a>
-          </div>`;
-      }
-    }
-  };
-
-  api(`/api/tasks/${encodeURIComponent(taskId)}`)
-    .then((t) => {
-      applyTask(t);
-      if (t.status === "running" || t.status === "queued") {
-        const es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/events`);
-        state.chatTaskStreams.set(taskId, es);
-        es.onmessage = (ev) => {
-          const updated = JSON.parse(ev.data);
-          applyTask(updated);
-          if (updated.status === "succeeded" || updated.status === "failed" || updated.status === "cancelled") {
-            es.close();
-            state.chatTaskStreams.delete(taskId);
-            loadDashboard().catch(() => {});
-          }
-        };
-        es.onerror = () => {
-          es.close();
-          state.chatTaskStreams.delete(taskId);
-        };
-      }
-    })
-    .catch(() => {});
-}
-
-function renderChatMessages() {
-  closeAllChatTaskStreams();
-  const box = $("chat-messages");
-  if (!box) return;
-  const msgs = state.activeChatSession?.messages || [];
-  if (!msgs.length) {
-    box.innerHTML = `
-      <div class="chat-welcome">
-        <h3>AI 视频制片导演 · 先策划、再生成、可精修</h3>
-        <p>告诉我你的视频需求或拖入 PPTX / PDF / Word / Markdown：我会先深度解读需求、匹配 Skill 并输出逐页分镜策划方案，等你确认后再正式创建项目与合成视频。</p>
-        <div class="chat-starter-grid">
-          <button type="button" class="chat-starter-card" data-chat-starter="帮我策划一条 1 分钟的技术科普视频，面向业务同学讲清什么是 RAG 检索增强生成以及它的三大核心步骤，用草稿语音。">
-            <strong>🧠 AI 需求解读与分镜策划</strong>
-            <span>说出主题、受众或拖入文档，AI 先给出结构化逐页分镜规划与模板建议，确认后再生成脚本。</span>
-          </button>
-          <button type="button" class="chat-starter-card" data-chat-starter="我上传了一份 PPT 课件，请先分析每页内容和演讲者备注，规划原画锁定与重点聚光框方案，用免费语音。">
-            <strong>📊 PPT 原画锁稿课程视频</strong>
-            <span>上传 .pptx 或幻灯片 .pdf，保留原版排版与备注讲稿，自动精准聚光标注重点。</span>
-          </button>
-          <button type="button" class="chat-starter-card" data-chat-starter="你好，介绍一下当前已安装的 Skill 工作流包，以及怎么用我的克隆声音录制视频？">
-            <strong>🎙️ 查看 Skill 与个人声音克隆</strong>
-            <span>了解当前已安装的制作 Skill 与免费 / 豆包 / 个人声音克隆配置方式。</span>
-          </button>
-        </div>
-      </div>`;
-    box.querySelectorAll("[data-chat-starter]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        $("chat-input").value = btn.dataset.chatStarter;
-        $("chat-input").focus();
-      });
-    });
-    return;
-  }
-
-  box.innerHTML = msgs
-    .map((m) => {
-      const attHtml = (m.attachments || []).length
-        ? `<div class="chat-msg-attachments">${m.attachments
-            .map((a) => `<span class="badge">📎 ${esc(a.name)}</span>`)
-            .join("")}</div>`
-        : "";
-      const cardsHtml = (m.cards || []).map(renderChatCardHTML).join("");
-      const actsHtml = (m.actions || []).length
-        ? `<div class="chat-actions-row">${m.actions
-            .map(
-              (act, i) =>
-                `<button type="button" class="btn btn-secondary btn-sm" data-chat-act-msg="${esc(m.id)}" data-chat-act-idx="${i}">${esc(act.label)}</button>`
-            )
-            .join("")}</div>`
-        : "";
-      const bubbleContent = m.role === "assistant" ? renderSafeMarkdown(m.content) : esc(m.content).replace(/\n/g, "<br/>");
-      return `
-        <div class="chat-msg is-${esc(m.role)}">
-          ${attHtml}
-          <div class="chat-bubble">${bubbleContent}</div>
-          ${cardsHtml}
-          ${actsHtml}
-        </div>`;
-    })
-    .join("");
-
-  // Wire action chips & live task cards
-  box.querySelectorAll("[data-chat-act-msg]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const msg = msgs.find((x) => x.id === btn.dataset.chatActMsg);
-      const act = msg?.actions?.[Number(btn.dataset.chatActIdx)];
-      if (!act) return;
-      if (act.action === "open_project" && act.slug) {
-        openProjectWorkspace(act.slug).catch((e) => showToast(e.message, "err"));
-      } else if (act.action === "send_prompt" && act.prompt) {
-        $("chat-input").value = act.prompt;
-        submitChatMessage();
-      } else if (act.action === "fill_prompt" && act.prompt) {
-        $("chat-input").value = act.prompt;
-        $("chat-input").focus();
-      } else if (act.action === "goto_view" && act.view) {
-        switchView(act.view);
-      }
-    });
-  });
-
-  box.querySelectorAll("[data-chat-inspect-task]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tid = btn.dataset.chatInspectTask;
-      switchView("tasks", { skipFetch: true });
-      loadTasks().then(() => openTaskDetailDrawer(tid)).catch(() => {});
-    });
-  });
-
-  box.querySelectorAll("[data-chat-task-card]").forEach((el) => {
-    attachChatTaskCardLive(el, el.dataset.chatTaskCard, el.dataset.chatTaskSlug);
-  });
-
-  box.scrollTop = box.scrollHeight;
-}
-
-async function submitChatMessage(e = null) {
-  if (e) e.preventDefault();
-  if (state.chatBusy) return;
-  const input = $("chat-input");
-  const text = input.value.trim();
-  const files = [...state.chatPendingFiles];
-  if (!text && !files.length) return;
-
-  if (!state.activeChatId) {
-    await createNewChatSession();
-  }
-
-  state.chatBusy = true;
-  const sendBtn = $("btn-chat-send");
-  sendBtn.disabled = true;
-  sendBtn.textContent = "制片执行中...";
-  try {
-    let res;
-    const chosenSkill = $("chat-skill-select")?.value || "auto";
-    if (files.length) {
-      const fd = new FormData();
-      fd.append("message", text);
-      fd.append("skill_id", chosenSkill);
-      if (state.activeChatSession?.project_slug) {
-        fd.append("project_slug", state.activeChatSession.project_slug);
-      }
-      for (const f of files) fd.append("files", f);
-      res = await api(`/api/chat/sessions/${encodeURIComponent(state.activeChatId)}/messages`, {
-        method: "POST",
-        body: fd,
-      });
-    } else {
-      res = await api(`/api/chat/sessions/${encodeURIComponent(state.activeChatId)}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: text,
-          skill_id: chosenSkill,
-          project_slug: state.activeChatSession?.project_slug || "",
-        }),
-      });
-    }
-    input.value = "";
-    state.chatPendingFiles = [];
-    renderChatAttachmentsBar();
-    state.activeChatSession = res.session;
-    state.chatLinkedProject = res.linked_project || null;
-
-    const [sessList, projData] = await Promise.all([api("/api/chat/sessions"), api("/api/projects")]);
-    state.chatSessions = sessList.sessions || [];
-    state.projects = projData.projects || [];
-    renderChatSessionsRail();
-    renderChatHeader();
-    renderChatMessages();
-    loadDashboard().catch(() => {});
-  } catch (err) {
-    showToast(err.message, "err");
-  } finally {
-    state.chatBusy = false;
-    sendBtn.disabled = false;
-    sendBtn.textContent = "发送指令 ↑";
-  }
-}
-
-/* ============================================================
    VIEW 3: Task Queue (Project-Grouped + On-Demand Drill-Down Drawer)
    ============================================================ */
 async function loadTasks() {
@@ -4024,7 +3527,7 @@ async function loadBootstrap() {
   renderProjectQuickSelect();
   renderVoicesView();
   renderModelsView();
-  await Promise.all([loadDashboard(), loadChatSessions()]);
+  await loadDashboard();
 }
 
 /* ============================================================
@@ -4152,12 +3655,7 @@ function bindEvents() {
     $("btn-toggle-sidebar").setAttribute("aria-expanded", String(!state.sidebarCollapsed));
   });
 
-  // Unified Sidebar CTA ("+ 新建制片对话") + Manual Project Creation ("+ 手动建项目" in Projects view)
-  $("btn-new-chat-global")?.addEventListener("click", async () => {
-    switchView("chat", { skipFetch: true });
-    await createNewChatSession();
-    $("chat-input")?.focus();
-  });
+  // Single persistent "+ 新建项目" entry
   $("btn-open-new-project")?.addEventListener("click", openNewProjectModal);
   $("btn-cancel-new-project").addEventListener("click", () => $("new-project-dialog").close());
 
@@ -4208,56 +3706,6 @@ function bindEvents() {
       showToast(`已更新项目关联 Skill：${detail.skill_id}（${detail.skill_mode === "manual" ? "手动指定" : "自动匹配"}）`, "ok");
     } catch (err) {
       showToast(err.message, "err");
-    }
-  });
-
-  $("btn-open-project-chat")?.addEventListener("click", async () => {
-    if (!state.activeSlug) return;
-    const existing = state.chatSessions.find((s) => s.project_slug === state.activeSlug);
-    switchView("chat", { skipFetch: true });
-    if (existing) {
-      await selectChatSession(existing.id);
-    } else {
-      await createNewChatSession({ projectSlug: state.activeSlug, title: state.activeSlug });
-    }
-  });
-
-  // View 0: AI Conversational Video Director bindings
-  $("btn-new-chat")?.addEventListener("click", () =>
-    createNewChatSession().catch((err) => showToast(err.message, "err"))
-  );
-  $("btn-chat-open-project")?.addEventListener("click", () => {
-    const slug = state.activeChatSession?.project_slug;
-    if (slug) openProjectWorkspace(slug).catch((err) => showToast(err.message, "err"));
-  });
-  $("chat-file-input")?.addEventListener("change", (e) => {
-    const picked = [...(e.target.files || [])];
-    if (picked.length) {
-      state.chatPendingFiles.push(...picked);
-      renderChatAttachmentsBar();
-    }
-    e.target.value = "";
-  });
-  const chatForm = $("chat-composer-form");
-  chatForm?.addEventListener("submit", submitChatMessage);
-  chatForm?.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    chatForm.classList.add("is-dragover");
-  });
-  chatForm?.addEventListener("dragleave", () => chatForm.classList.remove("is-dragover"));
-  chatForm?.addEventListener("drop", (e) => {
-    e.preventDefault();
-    chatForm.classList.remove("is-dragover");
-    const dropped = [...(e.dataTransfer?.files || [])];
-    if (dropped.length) {
-      state.chatPendingFiles.push(...dropped);
-      renderChatAttachmentsBar();
-    }
-  });
-  $("chat-input")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      submitChatMessage();
     }
   });
 

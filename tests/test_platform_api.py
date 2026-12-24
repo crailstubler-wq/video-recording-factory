@@ -828,7 +828,7 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertGreaterEqual(tts_err_logs["total"], 1)
             self.assertIn("音色试听失败", tts_err_logs["items"][0]["message"])
 
-    def test_skill_upload_zip_and_files_project_grouping_and_chat_agent(self):
+    def test_skill_upload_zip_and_files_and_project_grouped_tasks(self):
         import zipfile
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -878,7 +878,7 @@ class TestPlatformAPI(unittest.TestCase):
             )
             self.assertEqual(slip_res.status_code, 400)
 
-            # 2. Associate uploaded custom Skill explicitly with a project
+            # 2. Associate uploaded custom Skill explicitly with a project, generate script, and build
             p_res = client.post(
                 "/api/projects",
                 json={"slug": "pitch-demo", "project_type": "markdown", "skill_id": "short-pitch"},
@@ -887,129 +887,26 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertEqual(p_res.get_json()["skill_id"], "short-pitch")
             self.assertEqual(p_res.get_json()["skill_mode"], "manual")
 
-            # 3. Conversational Video Director Agent: Stage A (AI Plan Analysis) -> Stage B (Confirm & Build Script) -> Polish -> Build
-            s_res = client.post("/api/chat/sessions", json={})
-            self.assertEqual(s_res.status_code, 201)
-            sid = s_res.get_json()["id"]
-
-            fake_plan_json = json.dumps(
-                {
-                    "project_slug": "rag-intro-60s",
-                    "title": "60秒看懂 RAG 检索增强生成",
-                    "audience": "业务与产品同学",
-                    "estimated_seconds": 60,
-                    "aspect_ratio": "16:9",
-                    "theme": "tech-dark",
-                    "style": "lecture",
-                    "tts_profile": "draft",
-                    "skill_id": "knowledge-explainer",
-                    "notes_policy": "preserve_notes",
-                    "analysis": "围绕减少大模型幻觉痛点，采用封面-核心概念-三步链路-总结的紧凑四段式节奏。",
-                    "storyboard_plan": [
-                        {"scene_no": 1, "template": "hero", "title": "什么是 RAG？", "visual_plan": "封面钩子", "narration_focus": "提出大模型幻觉问题", "est_seconds": 12},
-                        {"scene_no": 2, "template": "bullets", "title": "核心价值", "visual_plan": "3张要点卡片", "narration_focus": "讲清外挂知识库优势", "est_seconds": 24},
-                    ],
-                    "suggestions": ["可确认后直接生成分镜"],
-                },
-                ensure_ascii=False,
+            save_md = client.post(
+                "/api/projects/pitch-demo/save-markdown",
+                json={"filename": "rag.md", "content": "# RAG 简介\n\n- 检索外部知识减少幻觉。\n"},
             )
-            fake_polish_json = json.dumps(
-                {
-                    "scenes": [
-                        {"id": "s01", "beats": [{"id": "b01", "lines": ["润色后的自然口语开场白！"]}]},
-                    ]
-                },
-                ensure_ascii=False,
+            self.assertEqual(save_md.status_code, 200)
+            gen_res = client.post(
+                "/api/projects/pitch-demo/generate-draft",
+                json={"tts_profile": "draft", "aspect_ratio": "16:9"},
             )
+            self.assertEqual(gen_res.status_code, 200)
+            self.assertEqual(client.post("/api/projects/pitch-demo/stages/confirm", json={"stage": "script"}).status_code, 200)
+            self.assertEqual(client.post("/api/projects/pitch-demo/stages/confirm", json={"stage": "voice"}).status_code, 200)
 
-            md_bytes = io.BytesIO("# 什么是 RAG\n\n## 核心价值\n- 检索外部知识库减少幻觉。\n".encode("utf-8"))
-            with patch("factory.web.agent.detect_polish_backend", return_value={"backend": "openai_compat", "model": "mock"}), \
-                 patch("factory.web.agent._call_llm_text", return_value=fake_plan_json):
-                turn1 = client.post(
-                    f"/api/chat/sessions/{sid}/messages",
-                    data={
-                        "message": "帮我把这份文档做成 1 分钟知识科普视频，用草稿语音",
-                        "skill_id": "auto",
-                        "files": (md_bytes, "rag-intro.md"),
-                    },
-                    content_type="multipart/form-data",
-                )
-            self.assertEqual(turn1.status_code, 200, turn1.get_data(as_text=True))
-            t1_data = turn1.get_json()
-            # Stage A must produce a real AI plan_proposal card BEFORE creating the project!
-            self.assertEqual(t1_data["session"]["project_slug"], "")
-            plan_cards = [c for c in t1_data["assistant_message"]["cards"] if c["type"] == "plan_proposal"]
-            self.assertEqual(len(plan_cards), 1)
-            self.assertTrue(plan_cards[0]["plan"]["used_llm"])
-            self.assertEqual(plan_cards[0]["plan"]["project_slug"], "rag-intro-60s")
-            self.assertEqual(t1_data["session"]["skill_id"], "knowledge-explainer")
-
-            # Stage B: Confirm plan -> materializes clean slug & calls AI Director with exact signature (fallback rule draft tested offline)
-            with patch("factory.web.agent.detect_polish_backend", return_value={"backend": "none"}):
-                turn_confirm = client.post(
-                    f"/api/chat/sessions/{sid}/messages",
-                    json={"message": "确认方案，生成完整分镜脚本"},
-                )
-            self.assertEqual(turn_confirm.status_code, 200, turn_confirm.get_data(as_text=True))
-            tc_data = turn_confirm.get_json()
-            created_slug = tc_data["session"]["project_slug"]
-            self.assertEqual(created_slug, "rag-intro-60s")
-            self.assertTrue(any(c["type"] == "script_summary" for c in tc_data["assistant_message"]["cards"]))
-
-            # Verify polish_script & polish_scene work cleanly via chat (regression for polish_script signature bug!)
-            sc_before = client.get(f"/api/projects/{created_slug}").get_json()["script"]
-            full_polish_payload = json.dumps(
-                {
-                    "scenes": [
-                        {
-                            "id": s["id"],
-                            "beats": [{"id": b["id"], "lines": [f"润色口语：{b['lines'][0]['text']}"]} for b in s["beats"]],
-                        }
-                        for s in sc_before["scenes"]
-                    ]
-                },
-                ensure_ascii=False,
+            build_res = client.post(
+                "/api/projects/pitch-demo/build",
+                json={"tts": "draft", "skip_clean": True},
             )
-            with patch("factory.ai_polish._call_llm_text", return_value=full_polish_payload):
-                turn_polish = client.post(
-                    f"/api/chat/sessions/{sid}/messages",
-                    json={"message": "帮我把全片讲稿润色得更自然口语化"},
-                )
-            self.assertEqual(turn_polish.status_code, 200)
-            self.assertIn("完成全片", turn_polish.get_json()["assistant_message"]["content"])
-            sc_polished = client.get(f"/api/projects/{created_slug}").get_json()["script"]
-            self.assertTrue(sc_polished["scenes"][0]["beats"][0]["lines"][0]["text"].startswith("润色口语："))
+            self.assertEqual(build_res.status_code, 202)
+            task_id = build_res.get_json()["id"]
 
-            with patch("factory.ai_polish._call_llm_text", return_value=fake_polish_json):
-                turn_polish_one = client.post(
-                    f"/api/chat/sessions/{sid}/messages",
-                    json={"message": "帮我把第 1 页讲稿润色一下"},
-                )
-            self.assertEqual(turn_polish_one.status_code, 200)
-            self.assertIn("第 **1** 页", turn_polish_one.get_json()["assistant_message"]["content"])
-
-            # Multi-turn natural-language config update (aspect ratio -> 9:16, skill -> short-pitch)
-            turn2 = client.post(
-                f"/api/chat/sessions/{sid}/messages",
-                json={"message": "帮我换成竖屏 9:16，并切换 Skill 为 short-pitch"},
-            )
-            self.assertEqual(turn2.status_code, 200)
-            proj_after = client.get(f"/api/projects/{created_slug}").get_json()
-            self.assertEqual(proj_after["script"]["meta"]["aspect_ratio"], "9:16")
-            self.assertEqual(proj_after["skill_id"], "short-pitch")
-
-            # 4. Task Queue project-grouped API & drill-down ops_logs
-            # Trigger a real fast draft build via chat!
-            turn3 = client.post(
-                f"/api/chat/sessions/{sid}/messages",
-                json={"message": "开始录制视频，用草稿语音"},
-            )
-            self.assertEqual(turn3.status_code, 200)
-            live_cards = [c for c in turn3.get_json()["assistant_message"]["cards"] if c["type"] == "task_live"]
-            self.assertEqual(len(live_cards), 1)
-            task_id = live_cards[0]["task_id"]
-
-            # Wait for fast draft build to finish
             for _ in range(240):
                 t_info = client.get(f"/api/tasks/{task_id}").get_json()
                 if t_info["status"] in ("succeeded", "failed", "cancelled"):
@@ -1018,9 +915,10 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertEqual(t_info["status"], "succeeded", t_info)
             self.assertIn("ops_logs", t_info)
 
-            grouped = client.get(f"/api/tasks?q={created_slug}&kind=video_build").get_json()
+            # 3. Verify GET /api/tasks returns project-grouped tasks filtered by project name q & kind
+            grouped = client.get("/api/tasks?q=pitch-demo&kind=video_build").get_json()
             self.assertEqual(len(grouped["groups"]), 1)
-            self.assertEqual(grouped["groups"][0]["slug"], created_slug)
+            self.assertEqual(grouped["groups"][0]["slug"], "pitch-demo")
             self.assertEqual(grouped["groups"][0]["skill_id"], "short-pitch")
             self.assertEqual(grouped["groups"][0]["counts"]["succeeded"], 1)
 

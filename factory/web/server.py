@@ -48,7 +48,6 @@ from factory.tts.qwen import (
     test_qwen_tts_key,
 )
 from factory.tts.volc_clone import clone_personal_voice
-from factory.web.agent import ChatSessionStore, handle_agent_turn
 from factory.web.jobs import BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
@@ -161,7 +160,6 @@ def create_app(
     if job_manager is not None and getattr(jobs, "_root_dir", None) is None:
         jobs._ensure_infra(root)
     ops_logger = jobs.get_logger()
-    chat_store = ChatSessionStore(root_dir=root)
 
     app = Flask(__name__, static_folder=str(static_dir), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
@@ -1613,91 +1611,6 @@ def create_app(
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
         return jsonify(recommend_skill(body, root_dir=_skills_root()))
-
-    # ------------------------------------------------------------------
-    # Conversational Video Director Agent API (/api/chat/*)
-    # ------------------------------------------------------------------
-    @app.get("/api/chat/sessions")
-    def api_list_chat_sessions():
-        return jsonify({"sessions": chat_store.list_sessions()})
-
-    @app.post("/api/chat/sessions")
-    def api_create_chat_session():
-        body = request.get_json(silent=True) or {}
-        if not isinstance(body, dict):
-            raise ValueError("请求体必须为 JSON 对象")
-        session = chat_store.create_session(
-            title=str(body.get("title") or "").strip(),
-            project_slug=str(body.get("project_slug") or "").strip(),
-            skill_id=str(body.get("skill_id") or "auto").strip() or "auto",
-        )
-        return jsonify(session), 201
-
-    @app.get("/api/chat/sessions/<session_id>")
-    def api_get_chat_session(session_id: str):
-        session = chat_store.get_session(session_id)
-        if session is None:
-            return jsonify({"error": f"未找到对话会话: {session_id}"}), 404
-        linked_project = None
-        if session.get("project_slug"):
-            try:
-                pdir = _project_dir(session["project_slug"], must_exist=True)
-                linked_project = _list_project_summary(pdir)
-            except Exception:
-                linked_project = None
-        return jsonify({"session": session, "linked_project": linked_project})
-
-    @app.delete("/api/chat/sessions/<session_id>")
-    def api_delete_chat_session(session_id: str):
-        chat_store.delete_session(session_id)
-        return jsonify({"deleted": session_id})
-
-    @app.post("/api/chat/sessions/<session_id>/messages")
-    def api_post_chat_message(session_id: str):
-        if request.content_type and "multipart/form-data" in request.content_type.lower():
-            message = str(request.form.get("message") or "").strip()
-            project_slug = str(request.form.get("project_slug") or "").strip()
-            skill_id = str(request.form.get("skill_id") or "").strip()
-            raw_files = request.files.getlist("files") or request.files.getlist("file")
-            uploaded = [
-                (f.filename or "upload", f.read())
-                for f in raw_files
-                if f and (f.filename or "").strip()
-            ]
-        else:
-            body = request.get_json(silent=True) or {}
-            if not isinstance(body, dict):
-                raise ValueError("请求体必须为 JSON 对象")
-            message = str(body.get("message") or "").strip()
-            project_slug = str(body.get("project_slug") or "").strip()
-            skill_id = str(body.get("skill_id") or "").strip()
-            uploaded = []
-
-        result = handle_agent_turn(
-            root_dir=root,
-            skills_root=_skills_root(),
-            stage_dir=stage_dir,
-            store=chat_store,
-            jobs=jobs,
-            session_id=session_id,
-            message=message,
-            uploaded_files=uploaded,
-            explicit_project_slug=project_slug,
-            explicit_skill_id=skill_id,
-            save_project_meta_fn=_save_project_meta,
-            load_project_meta_fn=_load_project_meta,
-            sanitize_filename_fn=_sanitize_filename,
-            log_api_fn=_log_api,
-        )
-        linked_project = None
-        if result["session"].get("project_slug"):
-            try:
-                pdir = _project_dir(result["session"]["project_slug"], must_exist=True)
-                linked_project = _list_project_summary(pdir)
-            except Exception:
-                linked_project = None
-        result["linked_project"] = linked_project
-        return jsonify(result)
 
     @app.get("/api/projects/<slug>/files/<path:subpath>")
     def api_project_file(slug: str, subpath: str):

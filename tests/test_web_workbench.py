@@ -355,29 +355,19 @@ class TestWebWorkbench(unittest.TestCase):
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
                     page.goto(base_url, wait_until="networkidle")
-                    # Verify RayAssure-style icy-blue canvas & default AI Chat Studio landing view (Plan A)
+                    # Verify RayAssure-style icy-blue canvas & clean Dashboard landing view (AI chat & standalone logs removed)
                     body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
                     self.assertEqual(body_bg, "rgb(238, 244, 252)")
-                    page.wait_for_selector("#view-chat.is-active")
-                    # Verify standalone "运行日志" menu has been merged & removed
+                    page.wait_for_selector("#view-dashboard.is-active")
+                    self.assertEqual(page.locator("#nav-chat").count(), 0)
+                    self.assertEqual(page.locator("#view-chat").count(), 0)
                     self.assertEqual(page.locator("#nav-logs").count(), 0)
                     self.assertEqual(page.locator("#view-logs").count(), 0)
 
-                    # Verify two-stage conversational planning: submit request -> plan_proposal card -> confirm -> script_summary
-                    page.fill("#chat-input", "帮我策划一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成，用草稿语音。")
-                    page.click("#btn-chat-send")
-                    page.wait_for_selector("[data-chat-plan-card]", timeout=20000)
-                    self.assertIn("分镜策划方案", page.locator("#chat-messages").inner_text())
-                    # Click "✅ 确认方案，生成完整分镜" action chip -> creates project & script
-                    page.locator("#chat-messages button:has-text('确认方案')").first.click()
-                    page.wait_for_selector("#chat-messages:has-text('分镜摘要')", timeout=30000)
-
-                    # Navigate to Dashboard and verify unified sidebar CTA "+ 新建制片对话" & Projects manual button
-                    page.click("#nav-dashboard")
-                    page.wait_for_selector("#view-dashboard.is-active")
-                    self.assertEqual(page.locator("#btn-new-chat-global").count(), 1)
+                    # 1. Verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
                     self.assertEqual(page.locator("#btn-open-new-project").count(), 1)
                     self.assertEqual(page.locator("#btn-dash-new-project").count(), 0)
+                    self.assertEqual(page.locator("#btn-projects-new").count(), 0)
                     self.assertIn("任务队列", page.locator("#nav-tasks").inner_text())
 
                     # Verify sidebar collapse & expand
@@ -386,9 +376,7 @@ class TestWebWorkbench(unittest.TestCase):
                     page.click("#btn-toggle-sidebar")
                     self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 0)
 
-                    # 2. Navigate to Video Projects -> Create Markdown project via Manual Modal -> Stage 1 shows ONLY Markdown card
-                    page.click("#nav-projects")
-                    page.wait_for_selector("#projects-list-view:not([hidden])")
+                    # 2. Create Markdown project via Type-First Modal -> Stage 1 shows ONLY Markdown card
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
                     self.assertEqual(page.locator("#new-project-type-cards .type-select-card").count(), 3)
@@ -413,9 +401,7 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#stage-panel-script.is-active")
                     self.assertIn("Markdown 专栏测试", page.locator("#active-project-title").inner_text())
 
-                    # 3. Back to Projects List -> Create PPT project via Manual Modal -> Stage 1 shows ONLY PPT card
-                    page.click("#btn-back-project-list")
-                    page.wait_for_selector("#projects-list-view:not([hidden])")
+                    # 3. Create PPT project via Type-First Modal -> Stage 1 shows ONLY PPT card
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
                     page.click("#new-project-type-cards [data-project-type='ppt']")
@@ -527,15 +513,15 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
                     srt_res.close()
 
-                    # Verify Projects List Type Filter pills (3 projects: chat-created + md-clean-demo + ui-live-demo)
+                    # Verify Projects List Type Filter pills (2 projects: md-clean-demo + ui-live-demo)
                     page.click("#btn-back-project-list")
                     page.wait_for_selector("#projects-list-view:not([hidden])")
-                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 3)
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
                     page.locator("#ctrl-project-type-filter [data-value='ppt']").click()
                     self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 1)
                     self.assertIn("ui-live-demo", page.locator("#projects-cards-grid").inner_text())
                     page.locator("#ctrl-project-type-filter [data-value='']").click()
-                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 3)
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
 
                     # Verify Project-Grouped Task Queue: grouped by project, detail drawer HIDDEN by default until "详情" clicked
                     page.click("#nav-tasks")
@@ -620,11 +606,11 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#model-pane-volc.is-active")
                     self.assertTrue(page.locator("#btn-test-volc-key").is_visible())
 
-                    # Verify Dashboard KPIs reflect the 3 projects & 1 delivered
+                    # Verify Dashboard KPIs reflect the 2 projects & 1 delivered
                     page.click("#nav-dashboard")
                     page.wait_for_selector("#view-dashboard.is-active")
                     page.wait_for_function("() => document.getElementById('kpi-delivered-projects')?.textContent === '1'")
-                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "3")
+                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "2")
 
                     # Delete ui-live-demo via project list card delete button & confirm modal
                     page.click("#nav-projects")

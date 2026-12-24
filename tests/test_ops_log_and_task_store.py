@@ -305,7 +305,7 @@ class TestBuildJobManagerUpgrade(unittest.TestCase):
             self.assertFalse(mgr.is_slug_active("demo-task"))
 
     def test_default_build_runner_progress_milestones_and_lazy_init(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             pdir = root / "projects" / "prog-demo"
             pdir.mkdir(parents=True, exist_ok=True)
