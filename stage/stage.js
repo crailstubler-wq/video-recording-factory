@@ -347,9 +347,11 @@
     state.sceneIndex = sceneIndex || 0;
 
     const canvas = document.getElementById("scene-canvas");
-    const isFullDeck = sceneData.template === "slide_deck" && sceneData.framing === "full";
-    canvas.className = sceneData.template === "slide_deck" ? (isFullDeck ? "deck-full" : "deck-safe") : "";
-    document.body.classList.toggle("safe-deck", sceneData.template === "slide_deck" && !isFullDeck);
+    const isSlideDeck = sceneData.template === "slide_deck";
+    const isFullDeck = isSlideDeck && sceneData.framing === "full";
+    canvas.className = isSlideDeck ? (isFullDeck ? "deck-full" : "deck-safe") : "";
+    document.body.classList.toggle("is-slide-deck", isSlideDeck);
+    document.body.classList.toggle("safe-deck", isSlideDeck && !isFullDeck);
 
     // Keep persistent SVG+SMIL iframe mounted across consecutive slides in the same deck
     const existingSvg = document.getElementById("deck-svg-frame");

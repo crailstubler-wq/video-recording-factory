@@ -305,6 +305,40 @@ class TestPptTransitionsAndAnimations(unittest.TestCase):
             # Verify slide 3 video rendered valid MP4
             self.assertGreater(slices["burned"][2].stat().st_size, 5000)
 
+    def test_dangling_svg_bitmap_refs_guard_and_hidden_progress_bar_on_slide_deck(self):
+        from factory.ppt_ingest import _find_dangling_svg_bitmap_refs
+
+        broken_svg = '<svg><use xlink:href="#bitmap(1175449107)"/><use href="#bitmap(2558209667)"/></svg>'
+        self.assertEqual(
+            _find_dangling_svg_bitmap_refs(broken_svg),
+            ["bitmap(1175449107)", "bitmap(2558209667)"],
+        )
+        valid_svg = '<svg><defs><image id="bitmap(1175449107)"/></defs><use xlink:href="#bitmap(1175449107)"/></svg>'
+        self.assertEqual(_find_dangling_svg_bitmap_refs(valid_svg), [])
+
+        # Confirm #top-progress-track is hidden on slide_deck in real browser stage
+        from playwright.sync_api import sync_playwright
+
+        stage_index = (Path(__file__).resolve().parent.parent / "stage" / "index.html").resolve()
+        chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
+            img = Path(tmp) / "s.png"
+            Image.new("RGB", (640, 360), (255, 255, 255)).save(img)
+            kw = {"headless": True}
+            if chrome.exists():
+                kw["executable_path"] = str(chrome)
+            browser = pw.chromium.launch(**kw)
+            page = browser.new_page(viewport={"width": 1280, "height": 720})
+            page.goto(stage_index.as_uri(), wait_until="load")
+            page.evaluate("() => window.__setupStage({width:1280,height:720,aspect_ratio:'16:9',theme:'tech-dark',burn_subtitles:true,total_scenes:5})")
+            page.evaluate(
+                "u => window.__loadScene({template:'slide_deck',slide_image:u,framing:'full',beats:[{id:'b01',lines:[{text:'测试'}]}]},{duration_ms:2000,beats:[],subtitles:[]},2)",
+                img.as_uri(),
+            )
+            page.evaluate("() => window.__seek(500)")
+            self.assertFalse(page.locator("#top-progress-track").is_visible())
+            browser.close()
+
     def test_svg_smil_native_animation_ingest_and_real_mp4_render(self):
         import shutil
 

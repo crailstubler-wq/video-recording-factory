@@ -1217,6 +1217,15 @@ def _convert_pptx_via_libreoffice(soffice: str, pptx_path: Path, out_dir: Path) 
     return converted if converted.is_file() else None
 
 
+def _find_dangling_svg_bitmap_refs(svg_text: str) -> List[str]:
+    """Detect upstream LibreOffice SVG export bug where <use xlink:href='#bitmap(...)'> omits the target id."""
+    uses = set(re.findall(r'(?:xlink:)?href="#(bitmap\([^"]+\))"', svg_text))
+    if not uses:
+        return []
+    defined = set(re.findall(r'id="(bitmap\([^"]+\))"', svg_text))
+    return sorted(uses - defined)
+
+
 def _export_pptx_svg_smil(
     soffice: str,
     pptx_path: Path,
@@ -1250,6 +1259,9 @@ def _export_pptx_svg_smil(
         return None
     head_check = exported.read_text(encoding="utf-8", errors="replace")
     if "function SlideShow(" not in head_check or head_check.count('class="Slide"') < expected_slides:
+        return None
+    # Reject SVGs with LibreOffice's dangling #bitmap(...) dedup bug so backgrounds/logos never vanish
+    if _find_dangling_svg_bitmap_refs(head_check):
         return None
     dst_svg.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(exported, dst_svg)
@@ -1418,8 +1430,9 @@ def ingest_ppt_preserve(
                 has_any_xml_anim = True
 
         has_click_animations = any(len(states) > 1 for states in slide_step_hidden_sets)
-        has_native_transitions = any(t != "auto" for t, _ in slide_transitions)
-        has_any_svg_motion = has_any_xml_anim or has_click_animations or has_native_transitions
+        # Only activate SVG+SMIL engine when slides actually contain element animations.
+        # Transition-only decks stay on 100%-fidelity PDF PNGs + zero-black dual-layer stage transitions.
+        has_any_svg_motion = has_any_xml_anim or has_click_animations
         companion_pdf = deck_path.with_suffix(".pdf")
         soffice = shutil.which("soffice") or shutil.which("libreoffice")
         if companion_pdf.exists():

@@ -51,6 +51,9 @@ body.aspect-9-16 #stage-root {
   background: rgba(148, 163, 184, 0.14);
   z-index: 30;
 }
+body.is-slide-deck #top-progress-track {
+  display: none !important;
+}
 #top-progress-bar {
   height: 100%;
   width: 0%;
