@@ -1627,4 +1627,10 @@ def ingest_ppt_preserve(
     )
     (project_dir / "ingested_context.md").write_text("\n".join(context_md_lines), encoding="utf-8")
     save_script(script, project_dir / "script.yaml")
+    try:
+        from factory.project_manifest import record_ppt_baseline
+
+        record_ppt_baseline(project_dir, script)
+    except Exception:
+        pass
     return script

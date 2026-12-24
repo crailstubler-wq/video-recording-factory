@@ -2550,6 +2550,7 @@ function renderDeliverySection() {
       visual_frames: "分镜画面非黑屏",
       audio_non_silent: "音频有效非静音",
       layout_integrity: "画面防溢字与防遮挡",
+      source_and_lock_integrity: "素材指纹与原稿保护",
     };
     $("qa-checks-grid").innerHTML = Object.entries(qa.checks || {})
       .map(([k, v]) => {
@@ -2559,6 +2560,18 @@ function renderDeliverySection() {
         else if (k === "visual_frames") detail = v.passed ? "抽帧全部正常" : (v.blank_scenes?.join(", ") || v.errors?.[0] || "异常");
         else if (k === "audio_non_silent") detail = `峰值电平 ${v.peak ?? 0}`;
         else if (k === "layout_integrity") detail = v.passed ? `已检测 ${v.audited_scenes ?? 0} 页，无溢出或遮挡` : (v.issues?.[0] || "存在溢字或遮挡");
+        else if (k === "source_and_lock_integrity") {
+          if (v.passed) {
+            const parts = [];
+            if (v.skill_id) parts.push(`Skill ${v.skill_id}@${v.skill_version || "1.0.0"}`);
+            if (v.sources_verified) parts.push(`源文件指纹 ${v.sources_verified}/${v.sources_total}`);
+            if (v.slide_order_verified) parts.push("PPT页序一致");
+            if (v.narration_lock_verified) parts.push("锁稿逐字一致");
+            detail = parts.join(" · ") || "校验通过";
+          } else {
+            detail = v.errors?.[0] || "原稿或源文件完整性校验未通过";
+          }
+        }
         return `
           <div class="qa-card ${v.passed ? "is-pass" : "is-fail"}">
             <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;">

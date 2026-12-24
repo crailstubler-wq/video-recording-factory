@@ -27,6 +27,11 @@ from factory.ingest import DOC_EXTS, IMG_EXTS, ingest_project_inputs
 from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
 from factory.ppt_narrator import VALID_NOTES_POLICIES, generate_ppt_course_narration, load_ppt_structure
 from factory.preview import render_script_preview
+from factory.project_manifest import (
+    clear_narration_lock,
+    load_project_manifest,
+    refresh_project_manifest,
+)
 from factory.schema import VideoScript, load_script, save_script
 from factory.skill_registry import (
     DEFAULT_ROOT_DIR,
@@ -256,6 +261,13 @@ def create_app(
             tmp_path.replace(meta_path)
         finally:
             tmp_path.unlink(missing_ok=True)
+        refresh_project_manifest(
+            pdir,
+            skills_root=_skills_root(),
+            project_type=pt,
+            skill_id=sid,
+            skill_mode=smode,
+        )
         return {"project_type": pt, "skill_id": sid, "skill_mode": smode}
 
     def _log_api(
@@ -480,12 +492,25 @@ def create_app(
             }
 
         proj_meta = _load_project_meta(pdir, is_ppt_deck=is_ppt_deck)
+        manifest_doc = load_project_manifest(pdir)
+        manifest_summary = (
+            {
+                "skill_id": manifest_doc.get("skill_id", proj_meta["skill_id"]),
+                "skill_version": manifest_doc.get("skill_version", "1.0.0"),
+                "sources_count": len(manifest_doc.get("sources") or []),
+                "narration_locked": bool((manifest_doc.get("narration_lock") or {}).get("active")),
+                "skill_runs_count": len(manifest_doc.get("skill_runs") or []),
+            }
+            if manifest_doc
+            else None
+        )
 
         return {
             "slug": slug,
             "project_type": proj_meta["project_type"],
             "skill_id": proj_meta["skill_id"],
             "skill_mode": proj_meta["skill_mode"],
+            "manifest_summary": manifest_summary,
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
             "asset_version": asset_version,
@@ -678,6 +703,7 @@ def create_app(
             raise ValueError("保存文件名非法")
         dst.write_text(content, encoding="utf-8")
         ingest_project_inputs(pdir)
+        refresh_project_manifest(pdir, skills_root=_skills_root())
         rel_path = dst.relative_to(pdir).as_posix()
         _log_api(
             "INFO",
@@ -695,6 +721,12 @@ def create_app(
     def api_get_project(slug: str):
         pdir = _project_dir(slug, must_exist=True)
         return jsonify(_project_detail(pdir))
+
+    @app.get("/api/projects/<slug>/manifest")
+    def api_get_project_manifest(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        manifest = refresh_project_manifest(pdir, skills_root=_skills_root())
+        return jsonify(manifest)
 
     @app.delete("/api/projects/<slug>")
     def api_delete_project(slug: str):
@@ -1040,6 +1072,7 @@ def create_app(
 
         save_script(script, pdir / "script.yaml")
         render_script_preview(script, pdir / "script_preview.md")
+        clear_narration_lock(pdir)
         _log_api(
             "INFO",
             "system",

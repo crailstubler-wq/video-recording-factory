@@ -5,13 +5,15 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
 from factory.config import FactoryConfig
 from factory.preview import render_script_preview
+from factory.project_manifest import clear_narration_lock, record_skill_execution
 from factory.schema import Scene, SpokenLine, VideoScript, load_script, save_script
+from factory.skill_registry import build_skill_runtime_context
 
 DEFAULT_LLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_LLM_MODEL = "qwen-plus"
@@ -92,7 +94,12 @@ def _extract_json_object(raw_text: str) -> dict:
     return parsed
 
 
-def _build_polish_prompt(script_title: str, scenes: List[Scene], style: str) -> str:
+def _build_polish_prompt(
+    script_title: str,
+    scenes: List[Scene],
+    style: str,
+    skill_context: Optional[Dict[str, Any]] = None,
+) -> str:
     style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
     compact_scenes = []
     for sc in scenes:
@@ -123,10 +130,12 @@ def _build_polish_prompt(script_title: str, scenes: List[Scene], style: str) -> 
             }
         )
 
+    skill_block = f"\n{skill_context['prompt_block']}\n" if skill_context and skill_context.get("prompt_block") else ""
     return (
         "你是中文视频讲解撰稿专家。请将下方视频分镜中的口播台词润色为更自然、顺口的中文口播稿。\n"
         f"视频主题：{script_title}\n"
         f"目标口吻：{style_desc}\n"
+        f"{skill_block}"
         "严格要求：\n"
         "1. 保留原有事实与专业术语，不要胡编未出现的数据；\n"
         "2. 每条字幕短句控制在 10~24 个汉字以内，适合底部单行字幕和语音自然停顿；\n"
@@ -283,11 +292,17 @@ def polish_scene(
     style: str = "lecture",
     config: FactoryConfig,
     project_dir: Optional[Path] = None,
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> VideoScript:
     target = next((s for s in script.scenes if s.id == scene_id), None)
     if target is None:
         raise ValueError(f"未找到分镜 ID: {scene_id}")
-    prompt = _build_polish_prompt(script.meta.title, [target], style)
+    eff_skill_ctx = (
+        skill_context
+        if skill_context is not None
+        else (build_skill_runtime_context(project_dir, root_dir=config.root_dir) if project_dir is not None else None)
+    )
+    prompt = _build_polish_prompt(script.meta.title, [target], style, skill_context=eff_skill_ctx)
     raw_reply = _call_llm_text(prompt, config)
     parsed = _extract_json_object(raw_reply)
     replacements = _apply_polished_batch([target], parsed)
@@ -296,6 +311,16 @@ def polish_scene(
     if project_dir is not None:
         save_script(updated, Path(project_dir) / "script.yaml")
         render_script_preview(updated, Path(project_dir) / "script_preview.md")
+        clear_narration_lock(project_dir)
+        if eff_skill_ctx is not None:
+            record_skill_execution(
+                project_dir,
+                action="polish_scene",
+                skill_id=eff_skill_ctx["skill_id"],
+                skill_version=eff_skill_ctx["version"],
+                skills_root=config.root_dir,
+                detail={"scene_id": scene_id, "style": style},
+            )
     return updated
 
 
@@ -305,12 +330,18 @@ def polish_script(
     style: str = "lecture",
     config: FactoryConfig,
     project_dir: Optional[Path] = None,
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> VideoScript:
+    eff_skill_ctx = (
+        skill_context
+        if skill_context is not None
+        else (build_skill_runtime_context(project_dir, root_dir=config.root_dir) if project_dir is not None else None)
+    )
     all_replacements: Dict[str, Dict[str, List[str]]] = {}
     scenes = script.scenes
     for start in range(0, len(scenes), POLISH_BATCH_SIZE):
         batch = scenes[start : start + POLISH_BATCH_SIZE]
-        prompt = _build_polish_prompt(script.meta.title, batch, style)
+        prompt = _build_polish_prompt(script.meta.title, batch, style, skill_context=eff_skill_ctx)
         raw_reply = _call_llm_text(prompt, config)
         parsed = _extract_json_object(raw_reply)
         all_replacements.update(_apply_polished_batch(batch, parsed))
@@ -319,4 +350,14 @@ def polish_script(
     if project_dir is not None:
         save_script(updated, Path(project_dir) / "script.yaml")
         render_script_preview(updated, Path(project_dir) / "script_preview.md")
+        clear_narration_lock(project_dir)
+        if eff_skill_ctx is not None:
+            record_skill_execution(
+                project_dir,
+                action="polish_script",
+                skill_id=eff_skill_ctx["skill_id"],
+                skill_version=eff_skill_ctx["version"],
+                skills_root=config.root_dir,
+                detail={"scene_count": len(scenes), "style": style},
+            )
     return updated

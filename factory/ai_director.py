@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image
 
@@ -10,6 +10,7 @@ from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_objec
 from factory.config import FactoryConfig
 from factory.ingest import DOC_EXTS, IMG_EXTS, extract_text_from_file, ingest_project_inputs
 from factory.preview import render_script_preview
+from factory.project_manifest import clear_narration_lock, record_skill_execution, refresh_project_manifest
 from factory.schema import (
     AspectRatioType,
     ThemeType,
@@ -17,6 +18,7 @@ from factory.schema import (
     load_script,
     save_script,
 )
+from factory.skill_registry import build_skill_runtime_context
 
 MAX_SOURCE_CHARS = 18000
 ALLOWED_DIRECTOR_TEMPLATES = {
@@ -71,6 +73,7 @@ def _build_director_prompt(
     aspect_ratio: str,
     docs: List[Tuple[str, str]],
     images: List[Dict[str, str]],
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
     merged_docs = []
@@ -88,13 +91,14 @@ def _build_director_prompt(
         else "（无独立图片素材，请勿使用 split_media 模板）"
     )
     user_brief = brief.strip() or "提炼文档核心价值，做成逻辑清晰、节奏流畅的高质量中文讲解视频。"
+    skill_section = f"\n\n{skill_context['prompt_block']}\n" if skill_context and skill_context.get("prompt_block") else ""
 
     return f"""你是顶级中文知识讲解视频编导。请通读用户提供的素材文档与图片清单，结合用户的录制需求，编排一份完整的结构化视频分镜脚本 JSON。
 
 项目名称：{project_name}
 画幅比例：{aspect_ratio}
 用户录制需求：{user_brief}
-口播口吻：{style_desc}
+口播口吻：{style_desc}{skill_section}
 
 可用配图清单（只有清单中存在的 path 才能填进 split_media.media_path）：
 {img_block}
@@ -208,6 +212,7 @@ def generate_ai_script_from_inputs(
     aspect_ratio: AspectRatioType = "16:9",
     theme: ThemeType = "tech-dark",
     style: str = "lecture",
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> VideoScript:
     """AI Smart Director: analyzes inputs/ docs & images and crafts a multi-template VideoScript."""
     project_dir = Path(project_dir).resolve()
@@ -216,6 +221,11 @@ def generate_ai_script_from_inputs(
     if not docs:
         raise ValueError("inputs/ 目录下未找到可解析的文档素材（支持 .md / .txt / .pdf / .docx）")
 
+    eff_skill_ctx = (
+        skill_context
+        if skill_context is not None
+        else build_skill_runtime_context(project_dir, root_dir=config.root_dir)
+    )
     prompt = _build_director_prompt(
         project_name=project_dir.name,
         brief=brief,
@@ -223,6 +233,7 @@ def generate_ai_script_from_inputs(
         aspect_ratio=aspect_ratio,
         docs=docs,
         images=images,
+        skill_context=eff_skill_ctx,
     )
     raw_reply = _call_llm_text(prompt, config)
     parsed = _extract_json_object(raw_reply)
@@ -256,4 +267,16 @@ def generate_ai_script_from_inputs(
 
     save_script(script, script_path)
     render_script_preview(script, project_dir / "script_preview.md")
+    clear_narration_lock(project_dir)
+    if eff_skill_ctx is not None:
+        record_skill_execution(
+            project_dir,
+            action="ai_director",
+            skill_id=eff_skill_ctx["skill_id"],
+            skill_version=eff_skill_ctx["version"],
+            skills_root=config.root_dir,
+            detail={"scene_count": len(script.scenes), "style": style},
+        )
+    else:
+        refresh_project_manifest(project_dir, skills_root=config.root_dir)
     return script

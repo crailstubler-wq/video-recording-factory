@@ -7,7 +7,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_object
 from factory.config import FactoryConfig
 from factory.preview import render_script_preview
+from factory.project_manifest import clear_narration_lock, record_narration_lock, record_skill_execution
 from factory.schema import Beat, Scene, SpokenLine, SpotlightRect, VideoScript, save_script
+from factory.skill_registry import build_skill_runtime_context
 
 NARRATION_BATCH_SIZE = 6
 VALID_NOTES_POLICIES = ("preserve_notes", "rewrite_all", "highlight_only")
@@ -74,6 +76,7 @@ def _build_ppt_narration_prompt(
     batch_items: List[dict],
     style: str,
     auto_spotlight: bool,
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
     spot_rule = (
@@ -82,10 +85,12 @@ def _build_ppt_narration_prompt(
         if auto_spotlight
         else "4. 每页拆分为 1~2 个讲解节拍（beats），`focus_element` 固定为 `null`；"
     )
+    skill_block = f"\n{skill_context['prompt_block']}\n" if skill_context and skill_context.get("prompt_block") else ""
     return (
         "你是经验丰富的中文课程讲师。现在你正在对着一套原版 PPT 课件录制课程讲解视频（PPT 画面保持不变，你只需输出自然流畅的课程口播讲稿）。\n"
         f"课程主题：{deck_title}\n"
         f"讲解口吻：{style_desc}\n"
+        f"{skill_block}"
         "严格要求：\n"
         "1. 像真人老师讲课一样有逻辑、有过渡、通俗易懂，绝不能干巴巴地照念标题和要点列表；\n"
         "2. 紧扣每页 `elements` 里的文字、表格和图表真实数值进行解读，绝不编造未出现的数据；若某页带 `existing_notes`，可保留其核心观点并润色为自然口语；\n"
@@ -102,10 +107,13 @@ def _build_ppt_highlight_prompt(
     *,
     deck_title: str,
     batch_items: List[dict],
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> str:
+    skill_block = f"\n{skill_context['prompt_block']}\n" if skill_context and skill_context.get("prompt_block") else ""
     return (
         "你是 PPT 课程视觉标注助手。当前课程讲稿已严格锁定，你绝对不能改写、增删或输出任何台词，只负责为已有节拍（beat）匹配同页的重点视觉元素。\n"
         f"课程主题：{deck_title}\n"
+        f"{skill_block}"
         "严格要求：\n"
         "1. 严禁修改、增删或输出任何台词文本，严禁增删或重命名任何 beat_id；\n"
         "2. 对每页的每个已有 beat，从该页 `elements` 列表中选择最匹配当前口播重点的一个真实 `id` 填入 `focus_element`；\n"
@@ -253,12 +261,18 @@ def generate_ppt_course_narration(
     auto_spotlight: bool = True,
     scene_id: str = "",
     on_progress: Optional[Callable[[int, int, str], None]] = None,
+    skill_context: Optional[Dict[str, Any]] = None,
 ) -> Tuple[VideoScript, Dict[str, Any]]:
     """Pure-text LLM course narrator for Mode-A PPT decks with zero-error element spotlight mapping."""
     if notes_policy not in VALID_NOTES_POLICIES:
         raise ValueError(f"不支持的 notes_policy: {notes_policy}，仅支持 {', '.join(VALID_NOTES_POLICIES)}")
 
     project_dir = Path(project_dir).resolve()
+    eff_skill_ctx = (
+        skill_context
+        if skill_context is not None
+        else build_skill_runtime_context(project_dir, root_dir=config.root_dir)
+    )
     structure = load_ppt_structure(project_dir) or {}
     slide_meta_by_id: Dict[str, dict] = {
         s["scene_id"]: s for s in (structure.get("slides") or []) if isinstance(s, dict) and s.get("scene_id")
@@ -343,6 +357,7 @@ def generate_ppt_course_narration(
             prompt = _build_ppt_highlight_prompt(
                 deck_title=script.meta.title,
                 batch_items=chunk_payload,
+                skill_context=eff_skill_ctx,
             )
             raw_reply = _call_llm_text(prompt, config)
             parsed = _extract_json_object(raw_reply)
@@ -375,6 +390,16 @@ def generate_ppt_course_narration(
         save_script(script, project_dir / "work" / "script_backup.yaml")
         save_script(updated, project_dir / "script.yaml")
         render_script_preview(updated, project_dir / "script_preview.md")
+        record_narration_lock(project_dir, updated, reason="highlight_only", skills_root=config.root_dir)
+        if eff_skill_ctx is not None:
+            record_skill_execution(
+                project_dir,
+                action="ppt_highlight_only",
+                skill_id=eff_skill_ctx["skill_id"],
+                skill_version=eff_skill_ctx["version"],
+                skills_root=config.root_dir,
+                detail={"highlighted_scenes": highlighted_scenes, "spotlights_added": spotlights_added},
+            )
 
         return updated, {
             "generated_scenes": 0,
@@ -382,6 +407,7 @@ def generate_ppt_course_narration(
             "preserved_notes_scenes": len(target_indices),
             "spotlights_added": spotlights_added,
             "locked_lines_verified": True,
+            "skill_applied": eff_skill_ctx["skill_id"] if eff_skill_ctx else "",
         }
 
     for idx in target_indices:
@@ -423,6 +449,7 @@ def generate_ppt_course_narration(
             batch_items=chunk_payload,
             style=style,
             auto_spotlight=auto_spotlight,
+            skill_context=eff_skill_ctx,
         )
         raw_reply = _call_llm_text(prompt, config)
         parsed = _extract_json_object(raw_reply)
@@ -446,9 +473,20 @@ def generate_ppt_course_narration(
     save_script(script, project_dir / "work" / "script_backup.yaml")
     save_script(updated, project_dir / "script.yaml")
     render_script_preview(updated, project_dir / "script_preview.md")
+    clear_narration_lock(project_dir)
+    if eff_skill_ctx is not None:
+        record_skill_execution(
+            project_dir,
+            action=f"ppt_narrate:{notes_policy}",
+            skill_id=eff_skill_ctx["skill_id"],
+            skill_version=eff_skill_ctx["version"],
+            skills_root=config.root_dir,
+            detail={"generated_scenes": len(replacements), "spotlights_added": spotlights_added},
+        )
 
     return updated, {
         "generated_scenes": len(replacements),
         "preserved_notes_scenes": skipped_notes,
         "spotlights_added": spotlights_added,
+        "skill_applied": eff_skill_ctx["skill_id"] if eff_skill_ctx else "",
     }

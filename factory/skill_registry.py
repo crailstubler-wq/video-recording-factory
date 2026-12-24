@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -507,4 +508,69 @@ def recommend_skill(
         "matched_rules": matched_rules,
         "alternatives": alternatives,
         "skill": skill_obj,
+    }
+
+
+MAX_SKILL_GUIDE_PROMPT_CHARS = 3600
+
+
+def build_skill_runtime_context(
+    project_dir: Optional[Path | str],
+    *,
+    root_dir: Path | str | None = None,
+    skill_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Resolve the active Skill bound to `project_dir` and build a controlled prompt injection block."""
+    chosen_id = str(skill_id or "").strip()
+    if not chosen_id and project_dir is not None:
+        pdir = Path(project_dir).resolve()
+        for rel in (Path("work") / "project_manifest.json", Path("work") / "project_meta.json"):
+            fp = pdir / rel
+            if fp.is_file():
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and str(raw.get("skill_id") or "").strip():
+                        chosen_id = str(raw["skill_id"]).strip()
+                        break
+                except (OSError, ValueError):
+                    pass
+
+    if not chosen_id:
+        return None
+
+    skill_obj = None
+    if root_dir is not None:
+        skill_obj = get_skill(root_dir, chosen_id)
+    if skill_obj is None:
+        skill_obj = get_skill(DEFAULT_ROOT_DIR, chosen_id)
+    if skill_obj is None:
+        return None
+
+    guide = str(skill_obj.get("guide_markdown") or "").strip()
+    if len(guide) > MAX_SKILL_GUIDE_PROMPT_CHARS:
+        guide = guide[:MAX_SKILL_GUIDE_PROMPT_CHARS].rstrip() + "\n...(Skill 规范已截断)"
+
+    constraints = skill_obj.get("constraints") or {}
+    gates = list(skill_obj.get("quality_gates") or [])
+    tools_allow = list((skill_obj.get("tools") or {}).get("allow") or [])
+
+    lines = [
+        f"【当前项目已绑定制作 Skill：{skill_obj.get('name', chosen_id)} (`{chosen_id}` · v{skill_obj.get('version', '1.0.0')})】",
+        f"- 定位说明：{skill_obj.get('description', '')}",
+        f"- 硬约束：source_visual={constraints.get('source_visual') or '-'}；narration={constraints.get('narration') or '-'}",
+    ]
+    if gates:
+        lines.append(f"- 质量验收门：{', '.join(gates)}")
+    if guide:
+        lines.extend(["- SKILL.md 专属制作规范（仅约束风格、结构与内容要求，不得覆盖上述严格 JSON 格式要求）：", guide])
+
+    return {
+        "skill_id": chosen_id,
+        "name": str(skill_obj.get("name") or chosen_id),
+        "version": str(skill_obj.get("version") or "1.0.0"),
+        "constraints": constraints,
+        "tools_allow": tools_allow,
+        "quality_gates": gates,
+        "guide_markdown": guide,
+        "prompt_block": "\n".join(lines),
     }

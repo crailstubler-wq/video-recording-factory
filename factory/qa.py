@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple
 
 from PIL import Image, ImageDraw, ImageStat
 
+from factory.project_manifest import load_project_manifest, verify_manifest_integrity
 from factory.schema import TimelineManifest
 
 SRT_BLOCK_RE = re.compile(
@@ -204,10 +205,25 @@ def run_qa_checks(
         "issues": layout_issues,
     }
 
+    # 6. Source fingerprint, original slide order, and locked narration provenance gate
+    manifest_check = verify_manifest_integrity(project_dir)
+    checks["source_and_lock_integrity"] = manifest_check
+
+    manifest_doc = load_project_manifest(project_dir)
+    provenance = {
+        "skill_id": str(manifest_doc.get("skill_id") or "") if manifest_doc else "",
+        "skill_version": str(manifest_doc.get("skill_version") or "") if manifest_doc else "",
+        "skill_mode": str(manifest_doc.get("skill_mode") or "") if manifest_doc else "",
+        "sources_count": len(manifest_doc.get("sources") or []) if manifest_doc else 0,
+        "quality_gates": list(manifest_doc.get("quality_gates") or []) if manifest_doc else [],
+        "skill_runs": list(manifest_doc.get("skill_runs") or [])[-5:] if manifest_doc else [],
+    }
+
     overall_passed = all(c["passed"] for c in checks.values())
     report = {
         "passed": overall_passed,
         "mp4_path": str(mp4_path),
+        "provenance": provenance,
         "checks": checks,
     }
     (output_dir / "qa_report.json").write_text(
