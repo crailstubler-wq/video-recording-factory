@@ -26,13 +26,13 @@
         </button>
       </div>
 
-      <!-- Global Single "+ 新建项目" Entry -->
+      <!-- Global Single "+ 新建制片对话" Primary Entry (Unified Agent Flow) -->
       <div class="sidebar-cta-wrap">
-        <button id="btn-open-new-project" type="button" class="sidebar-cta-btn">
+        <button id="btn-new-chat-global" type="button" class="sidebar-cta-btn">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M8 3v10M3 8h10" />
           </svg>
-          <span class="nav-label">新建项目</span>
+          <span class="nav-label">新建制片对话</span>
         </button>
       </div>
 
@@ -145,7 +145,7 @@
                   id="chat-input"
                   class="chat-textarea"
                   rows="2"
-                  placeholder="拖入 PPT / PDF / Word / Markdown，或直接用自然语言说需求（例如：把这份 PPT 录成 5 分钟讲课视频，保留备注只补聚光框，用免费语音）..."
+                  placeholder="告诉我你想做什么视频，或拖入 PPT / PDF / Word / Markdown：AI 导演会先解读需求并给出逐页分镜策划，等你确认后再自动建项目与生成脚本..."
                 ></textarea>
                 <div class="chat-composer-bar">
                   <div class="chat-composer-left">
@@ -287,6 +287,7 @@
               <div class="view-header-actions">
                 <span id="project-list-count" class="badge">0 个项目</span>
                 <button id="btn-refresh-projects" type="button" class="btn btn-ghost btn-sm">刷新</button>
+                <button id="btn-open-new-project" type="button" class="btn btn-secondary btn-sm">+ 手动建项目</button>
               </div>
             </div>
 

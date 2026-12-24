@@ -1099,10 +1099,19 @@ function renderProjectsListView() {
       <div class="project-stage-dots" aria-label="四阶段进度">${dotsHtml}</div>
       <div class="project-card-foot">
         <button type="button" class="btn btn-ghost btn-sm" data-del-proj="${esc(p.slug)}">删除</button>
-        <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">进入制作 →</button>
+        <div class="btn-group">
+          <button type="button" class="btn btn-secondary btn-sm" data-chat-proj="${esc(p.slug)}">💬 对话</button>
+          <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">工作台 →</button>
+        </div>
       </div>
     `;
     card.querySelector("[data-open-proj]").addEventListener("click", () => openProjectWorkspace(p.slug));
+    card.querySelector("[data-chat-proj]").addEventListener("click", async () => {
+      const existing = state.chatSessions.find((s) => s.project_slug === p.slug);
+      switchView("chat", { skipFetch: true });
+      if (existing) await selectChatSession(existing.id);
+      else await createNewChatSession({ projectSlug: p.slug, title: p.title || p.slug });
+    });
     card.querySelector("[data-del-proj]").addEventListener("click", () => deleteProjectWithConfirm(p.slug));
     grid.appendChild(card);
   }
@@ -2746,6 +2755,44 @@ function renderChatAttachmentsBar() {
 }
 
 function renderChatCardHTML(card) {
+  if (card.type === "plan_proposal" && card.plan) {
+    const p = card.plan;
+    const rows = (p.storyboard_plan || [])
+      .map(
+        (sc, idx) => `
+        <div class="chat-plan-row">
+          <div class="chat-plan-row-head">
+            <span class="badge mono">P${sc.scene_no || idx + 1}</span>
+            <span class="badge badge-accent mono">${esc(sc.template || "bullets")}</span>
+            <strong>${esc(sc.title || `第 ${idx + 1} 页`)}</strong>
+            ${sc.est_seconds ? `<span class="mono muted" style="margin-left:auto;">约 ${sc.est_seconds}s</span>` : ""}
+          </div>
+          <div class="chat-plan-row-detail">
+            <div><span class="muted">画面规划：</span>${esc(sc.visual_plan || "-")}</div>
+            <div><span class="muted">口播核心：</span>${esc(sc.narration_focus || "-")}</div>
+          </div>
+        </div>`
+      )
+      .join("");
+    return `
+      <div class="chat-card-box chat-plan-card" data-chat-plan-card>
+        <div class="chat-card-head">
+          <strong>🧭 分镜策划方案：${esc(p.title || p.project_slug)}</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="badge ${p.used_llm ? "badge-ok" : "badge-warn"}">${p.used_llm ? "AI 深度策划 ✓" : "规则初稿"}</span>
+            <span class="badge badge-accent">${esc(p.skill_id || "knowledge-explainer")}</span>
+            <span class="badge mono">${esc(p.aspect_ratio || "16:9")} · ~${p.estimated_seconds || 60}s</span>
+          </div>
+        </div>
+        <div class="chat-plan-meta-strip">
+          <span>建议项目：<code class="mono">${esc(p.project_slug || "-")}</code></span>
+          <span>受众：${esc(p.audience || "-")}</span>
+          <span>风格：${esc(p.style || "lecture")} · 音色：${esc(p.tts_profile || "free")}</span>
+        </div>
+        <div class="chat-plan-list">${rows}</div>
+      </div>`;
+  }
+
   if (card.type === "script_summary") {
     const rows = (card.scenes || [])
       .map(
@@ -2877,18 +2924,18 @@ function renderChatMessages() {
   if (!msgs.length) {
     box.innerHTML = `
       <div class="chat-welcome">
-        <h3>用自然语言，一键把文档与 PPT 制作成讲解视频</h3>
-        <p>拖入 PPTX / PDF / Word / Markdown 素材，或直接输入制作需求。AI 导演自动匹配 Skill、编排分镜、合成配音并完成质检。</p>
+        <h3>AI 视频制片导演 · 先策划、再生成、可精修</h3>
+        <p>告诉我你的视频需求或拖入 PPTX / PDF / Word / Markdown：我会先深度解读需求、匹配 Skill 并输出逐页分镜策划方案，等你确认后再正式创建项目与合成视频。</p>
         <div class="chat-starter-grid">
-          <button type="button" class="chat-starter-card" data-chat-starter="帮我制作一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成以及它的三大核心步骤，用草稿语音先编排分镜。">
-            <strong>⚡ 文档 / 主题转动态视频</strong>
-            <span>一句话描述主题或拖入 Markdown/Word，自动选用动态图文模板编排分镜与字幕。</span>
+          <button type="button" class="chat-starter-card" data-chat-starter="帮我策划一条 1 分钟的技术科普视频，面向业务同学讲清什么是 RAG 检索增强生成以及它的三大核心步骤，用草稿语音。">
+            <strong>🧠 AI 需求解读与分镜策划</strong>
+            <span>说出主题、受众或拖入文档，AI 先给出结构化逐页分镜规划与模板建议，确认后再生成脚本。</span>
           </button>
-          <button type="button" class="chat-starter-card" data-chat-starter="我已经准备好了 PPT 课件，请用原画锁定模式导入，保留我的演讲者备注并自动补全重点聚光框，先用免费语音试听。">
+          <button type="button" class="chat-starter-card" data-chat-starter="我上传了一份 PPT 课件，请先分析每页内容和演讲者备注，规划原画锁定与重点聚光框方案，用免费语音。">
             <strong>📊 PPT 原画锁稿课程视频</strong>
             <span>上传 .pptx 或幻灯片 .pdf，保留原版排版与备注讲稿，自动精准聚光标注重点。</span>
           </button>
-          <button type="button" class="chat-starter-card" data-chat-starter="你好，介绍一下你现在支持哪些 Skill 工作流包，以及怎么用我的克隆声音录制视频？">
+          <button type="button" class="chat-starter-card" data-chat-starter="你好，介绍一下当前已安装的 Skill 工作流包，以及怎么用我的克隆声音录制视频？">
             <strong>🎙️ 查看 Skill 与个人声音克隆</strong>
             <span>了解当前已安装的制作 Skill 与免费 / 豆包 / 个人声音克隆配置方式。</span>
           </button>
@@ -4105,8 +4152,13 @@ function bindEvents() {
     $("btn-toggle-sidebar").setAttribute("aria-expanded", String(!state.sidebarCollapsed));
   });
 
-  // Single persistent "+ 新建项目" entry
-  $("btn-open-new-project").addEventListener("click", openNewProjectModal);
+  // Unified Sidebar CTA ("+ 新建制片对话") + Manual Project Creation ("+ 手动建项目" in Projects view)
+  $("btn-new-chat-global")?.addEventListener("click", async () => {
+    switchView("chat", { skipFetch: true });
+    await createNewChatSession();
+    $("chat-input")?.focus();
+  });
+  $("btn-open-new-project")?.addEventListener("click", openNewProjectModal);
   $("btn-cancel-new-project").addEventListener("click", () => $("new-project-dialog").close());
 
   document.querySelectorAll("#new-project-type-cards .type-select-card").forEach((card) => {

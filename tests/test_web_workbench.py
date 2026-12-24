@@ -363,18 +363,21 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertEqual(page.locator("#nav-logs").count(), 0)
                     self.assertEqual(page.locator("#view-logs").count(), 0)
 
-                    # Verify conversational creation works directly from landing chat view
-                    page.fill("#chat-input", "帮我制作一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成，用草稿语音直接编排分镜。")
+                    # Verify two-stage conversational planning: submit request -> plan_proposal card -> confirm -> script_summary
+                    page.fill("#chat-input", "帮我策划一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成，用草稿语音。")
                     page.click("#btn-chat-send")
-                    page.wait_for_selector(".chat-card-box", timeout=20000)
-                    self.assertIn("分镜摘要", page.locator("#chat-messages").inner_text())
+                    page.wait_for_selector("[data-chat-plan-card]", timeout=20000)
+                    self.assertIn("分镜策划方案", page.locator("#chat-messages").inner_text())
+                    # Click "✅ 确认方案，生成完整分镜" action chip -> creates project & script
+                    page.locator("#chat-messages button:has-text('确认方案')").first.click()
+                    page.wait_for_selector("#chat-messages:has-text('分镜摘要')", timeout=30000)
 
-                    # Navigate to Dashboard and verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
+                    # Navigate to Dashboard and verify unified sidebar CTA "+ 新建制片对话" & Projects manual button
                     page.click("#nav-dashboard")
                     page.wait_for_selector("#view-dashboard.is-active")
+                    self.assertEqual(page.locator("#btn-new-chat-global").count(), 1)
                     self.assertEqual(page.locator("#btn-open-new-project").count(), 1)
                     self.assertEqual(page.locator("#btn-dash-new-project").count(), 0)
-                    self.assertEqual(page.locator("#btn-projects-new").count(), 0)
                     self.assertIn("任务队列", page.locator("#nav-tasks").inner_text())
 
                     # Verify sidebar collapse & expand
@@ -383,7 +386,9 @@ class TestWebWorkbench(unittest.TestCase):
                     page.click("#btn-toggle-sidebar")
                     self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 0)
 
-                    # 2. Create Markdown project via Type-First Modal -> Stage 1 shows ONLY Markdown card
+                    # 2. Navigate to Video Projects -> Create Markdown project via Manual Modal -> Stage 1 shows ONLY Markdown card
+                    page.click("#nav-projects")
+                    page.wait_for_selector("#projects-list-view:not([hidden])")
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
                     self.assertEqual(page.locator("#new-project-type-cards .type-select-card").count(), 3)
@@ -408,7 +413,9 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#stage-panel-script.is-active")
                     self.assertIn("Markdown 专栏测试", page.locator("#active-project-title").inner_text())
 
-                    # 3. Create PPT project via Type-First Modal -> Stage 1 shows ONLY PPT card
+                    # 3. Back to Projects List -> Create PPT project via Manual Modal -> Stage 1 shows ONLY PPT card
+                    page.click("#btn-back-project-list")
+                    page.wait_for_selector("#projects-list-view:not([hidden])")
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
                     page.click("#new-project-type-cards [data-project-type='ppt']")
