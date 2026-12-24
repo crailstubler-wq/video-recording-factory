@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from urllib.parse import unquote, urlparse
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from playwright.sync_api import Page, sync_playwright
 
@@ -450,6 +450,8 @@ def render_all_scenes(
     include_clean: bool = True,
     *,
     _force_software: bool = False,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Dict[str, List[Path]]:
     project_dir, stage_dir = Path(project_dir), Path(stage_dir)
     width, height = script.meta.dimensions
@@ -526,7 +528,11 @@ def render_all_scenes(
             };
         }""")
 
+        total_slices = len(variants) * total_scenes
+        done_slices = 0
+
         for tag, burn_flag, target_list in variants:
+            tag_label = "带字幕版" if burn_flag else "纯净版"
             page.evaluate(
                 "cfg => window.__setupStage(cfg)",
                 {
@@ -542,6 +548,8 @@ def render_all_scenes(
             prev_svg_deck_uri: str = ""
             prev_svg_slide_idx: Optional[int] = None
             for scene, scene_tl in zip(script.scenes, manifest.scenes):
+                if check_cancelled is not None:
+                    check_cancelled()
                 scene_dict = _resolve_scene_asset_uris(scene, project_dir)
                 video_frames: List[Path] = []
                 use_svg_deck = (
@@ -583,7 +591,8 @@ def render_all_scenes(
                 asset_digest = _asset_digest(scene_dict)
                 digest = _scene_cache_hash(scene_dict, scene_tl, meta_dict, burn_flag, total_scenes, stage_digest, asset_digest or "remote", encoder)
                 slice_mp4 = slices_dir / f"{scene.id}_{tag}_{digest}.mp4"
-                if asset_digest is None or not _cached_slice_valid(slice_mp4, scene_tl.frame_count, width, height, fps):
+                cache_hit = asset_digest is not None and _cached_slice_valid(slice_mp4, scene_tl.frame_count, width, height, fps)
+                if not cache_hit:
                     try:
                         audit = _render_single_scene_slice(
                             page=page,
@@ -604,7 +613,24 @@ def render_all_scenes(
                         if encoder != "h264_videotoolbox":
                             raise
                         browser.close()
-                        return render_all_scenes(script, manifest, project_dir, stage_dir, include_clean, _force_software=True)
+                        return render_all_scenes(
+                            script,
+                            manifest,
+                            project_dir,
+                            stage_dir,
+                            include_clean,
+                            _force_software=True,
+                            on_progress=on_progress,
+                            check_cancelled=check_cancelled,
+                        )
+                done_slices += 1
+                if on_progress is not None:
+                    status_tag = "命中缓存" if cache_hit else "已渲染"
+                    on_progress(
+                        done_slices,
+                        total_slices,
+                        f"[2/4] 渲染进度 {done_slices}/{total_slices} · {scene.id}（{tag_label} · {status_tag}）",
+                    )
                 target_list.append(slice_mp4)
 
                 # Track final visible slide frame for the next slide's zero-black dual-layer transition

@@ -1490,9 +1490,22 @@ function attachJobStream(jobId) {
       else showToast(`录制失败：${job.error}`, "err");
     }
   };
-  es.onerror = () => {
+  es.onerror = async () => {
     es.close();
     state.eventSource = null;
+    try {
+      const latest = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      renderJobState(latest);
+      if (latest.status === "running" || latest.status === "queued") {
+        setTimeout(() => attachJobStream(jobId), 1500);
+      }
+    } catch {
+      $("job-status-badge").textContent = "连接已断开";
+      $("job-status-badge").className = "badge badge-warn";
+      $("btn-start-build").disabled = false;
+      $("btn-cancel-build").hidden = true;
+      showToast("后台服务连接已断开（已完成的分镜已自动缓存，刷新或重启后重新点击录制可秒级续传）。", "warn");
+    }
   };
 }
 

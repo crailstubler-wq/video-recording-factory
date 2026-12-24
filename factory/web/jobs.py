@@ -144,10 +144,11 @@ def _default_build_runner(
         tts.close()
 
     _check_cancelled(job)
+    total_slice_count = len(script.scenes) * (1 if skip_clean else 2)
     emit(
         2,
         "渲染分镜切片",
-        f"[2/4] 正在渲染 {len(script.scenes)} 个分镜切片（{manifest.width}x{manifest.height} @ {manifest.fps}fps, 总时长 {manifest.total_duration_ms / 1000:.1f}s）...",
+        f"[2/4] 正在渲染 {len(script.scenes)} 个分镜切片（共 {total_slice_count} 个片段，{manifest.width}x{manifest.height} @ {manifest.fps}fps, 总时长 {manifest.total_duration_ms / 1000:.1f}s）...",
     )
     slices = render_all_scenes(
         script=script,
@@ -155,6 +156,8 @@ def _default_build_runner(
         project_dir=project_dir,
         stage_dir=config.root_dir / "stage",
         include_clean=(not skip_clean),
+        on_progress=lambda done, total, msg: emit(2, f"渲染分镜切片 ({done}/{total})", msg),
+        check_cancelled=lambda: _check_cancelled(job),
     )
 
     _check_cancelled(job)
