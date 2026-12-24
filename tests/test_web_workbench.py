@@ -355,12 +355,23 @@ class TestWebWorkbench(unittest.TestCase):
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
                     page.goto(base_url, wait_until="networkidle")
-                    # Verify RayAssure-style icy-blue canvas & dashboard landing view
+                    # Verify RayAssure-style icy-blue canvas & default AI Chat Studio landing view (Plan A)
                     body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
                     self.assertEqual(body_bg, "rgb(238, 244, 252)")
-                    page.wait_for_selector("#view-dashboard.is-active")
+                    page.wait_for_selector("#view-chat.is-active")
+                    # Verify standalone "运行日志" menu has been merged & removed
+                    self.assertEqual(page.locator("#nav-logs").count(), 0)
+                    self.assertEqual(page.locator("#view-logs").count(), 0)
 
-                    # 1. Verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
+                    # Verify conversational creation works directly from landing chat view
+                    page.fill("#chat-input", "帮我制作一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成，用草稿语音直接编排分镜。")
+                    page.click("#btn-chat-send")
+                    page.wait_for_selector(".chat-card-box", timeout=20000)
+                    self.assertIn("分镜摘要", page.locator("#chat-messages").inner_text())
+
+                    # Navigate to Dashboard and verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
+                    page.click("#nav-dashboard")
+                    page.wait_for_selector("#view-dashboard.is-active")
                     self.assertEqual(page.locator("#btn-open-new-project").count(), 1)
                     self.assertEqual(page.locator("#btn-dash-new-project").count(), 0)
                     self.assertEqual(page.locator("#btn-projects-new").count(), 0)
@@ -509,22 +520,33 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
                     srt_res.close()
 
-                    # Verify Projects List Type Filter pills
+                    # Verify Projects List Type Filter pills (3 projects: chat-created + md-clean-demo + ui-live-demo)
                     page.click("#btn-back-project-list")
                     page.wait_for_selector("#projects-list-view:not([hidden])")
-                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
-                    page.locator("#ctrl-project-type-filter [data-value='markdown']").click()
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 3)
+                    page.locator("#ctrl-project-type-filter [data-value='ppt']").click()
                     self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 1)
-                    self.assertIn("md-clean-demo", page.locator("#projects-cards-grid").inner_text())
+                    self.assertIn("ui-live-demo", page.locator("#projects-cards-grid").inner_text())
                     page.locator("#ctrl-project-type-filter [data-value='']").click()
-                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 3)
 
-                    # Verify Task Queue shows the completed build task & detail drawer
+                    # Verify Project-Grouped Task Queue: grouped by project, detail drawer HIDDEN by default until "详情" clicked
                     page.click("#nav-tasks")
                     page.wait_for_selector("#view-tasks.is-active")
-                    page.wait_for_selector("#tasks-table-body tr[data-task-row]")
-                    self.assertIn("ui-live-demo", page.locator("#tasks-table-body").inner_text())
-                    page.wait_for_selector("#task-detail-body:not([hidden])")
+                    page.wait_for_selector("#tasks-project-groups [data-task-project-group='ui-live-demo']")
+                    self.assertFalse(page.locator("#task-detail-drawer").is_visible())
+                    # Filter by project name search & kind
+                    page.fill("#task-project-search", "ui-live-demo")
+                    page.select_option("#task-kind-filter", "video_build")
+                    page.wait_for_selector("#tasks-project-groups [data-task-project-group='ui-live-demo']")
+                    # Click "详情" -> slide-over drill-down drawer opens with logs & ops_logs
+                    page.locator("[data-task-project-group='ui-live-demo'] [data-task-view]").first.click()
+                    page.wait_for_selector("#task-detail-drawer:not([hidden])")
+                    self.assertTrue(page.locator("#task-detail-drawer").is_visible())
+                    page.click("#btn-close-task-drawer")
+                    self.assertFalse(page.locator("#task-detail-drawer").is_visible())
+                    page.fill("#task-project-search", "")
+                    page.select_option("#task-kind-filter", "")
 
                     # 4. Verify Voices Library 3-col card grid, filter pills, clone modal & real sample audition
                     page.click("#nav-voices")
@@ -543,36 +565,39 @@ class TestWebWorkbench(unittest.TestCase):
                     with page.expect_response(lambda r: r.url.endswith("/api/voices/preview-sample") and r.status == 200):
                         draft_sample_btn.click()
 
-                    # 5. Verify Skills Online Editor: create custom skill, edit it, and delete it
+                    # 5. Verify Skills Upload-Only (NO online editor): upload custom skill.yaml + SKILL.md, inspect read-only, delete it
                     page.click("#nav-skills")
                     page.wait_for_selector("#view-skills.is-active")
                     page.wait_for_selector("#skills-card-list .skill-card")
                     self.assertIn("ppt-lecture", page.locator("#skills-card-list").inner_text())
                     page.wait_for_selector("#skill-detail-body:not([hidden])")
-
-                    # Builtin skill edit mode shows builtin notice and hides delete button
-                    page.locator("#ctrl-skill-mode [data-value='edit']").click()
-                    page.wait_for_selector("#skill-editor-pane:not([hidden])")
+                    self.assertEqual(page.locator("#skill-editor-pane").count(), 0)
+                    self.assertEqual(page.locator("#ctrl-skill-mode").count(), 0)
                     self.assertTrue(page.locator("#skill-builtin-notice").is_visible())
                     self.assertFalse(page.locator("#btn-delete-skill").is_visible())
 
-                    # Create a new custom skill online
-                    page.click("#btn-new-skill")
-                    page.fill("#skill-edit-id", "ui-custom-skill")
-                    page.fill("#skill-edit-name", "产品发布解读")
-                    page.fill("#skill-edit-desc", "面向新品发布会的 2 分钟亮点视频")
-                    page.fill("#skill-edit-exts", "md, pdf")
-                    page.fill("#skill-edit-markdown", "# 产品发布规范\n\n- 开场 15 秒给出核心价值主张")
-                    page.click("#btn-save-skill")
-                    page.wait_for_selector("#skills-card-list [data-skill-id='ui-custom-skill']")
+                    # Upload a custom Skill via Upload Modal
+                    skill_yaml_file = root / "skill.yaml"
+                    skill_md_file = root / "SKILL.md"
+                    skill_yaml_file.write_text(
+                        "id: ui-uploaded-skill\nname: 产品发布解读\nversion: 1.0.0\ndescription: 上传安装的自定义工作流包\n"
+                        "inputs:\n  accepted: [md, pdf]\nconstraints:\n  source_visual: generated_from_templates\n"
+                        "  narration: creative_with_evidence\ntools:\n  allow: [ingest_docs, direct_script, render, qa]\n",
+                        encoding="utf-8",
+                    )
+                    skill_md_file.write_text("# 产品发布规范\n\n- 开场 15 秒给出核心价值主张\n", encoding="utf-8")
+                    page.click("#btn-open-upload-skill")
+                    page.wait_for_selector("#upload-skill-dialog[open]")
+                    page.set_input_files("#upload-skill-files", [str(skill_yaml_file), str(skill_md_file)])
+                    page.click("#btn-submit-upload-skill")
+                    page.wait_for_selector("#skills-card-list [data-skill-id='ui-uploaded-skill']")
                     self.assertIn("产品发布解读", page.locator("#skills-card-list").inner_text())
 
-                    # Delete the custom skill via edit mode
-                    page.locator("#ctrl-skill-mode [data-value='edit']").click()
+                    # Uninstall the uploaded custom skill cleanly
                     page.wait_for_selector("#btn-delete-skill:not([hidden])")
                     page.click("#btn-delete-skill")
                     page.locator("#confirm-dialog-ok").click()
-                    page.wait_for_function("() => !document.querySelector(\"#skills-card-list [data-skill-id='ui-custom-skill']\")")
+                    page.wait_for_function("() => !document.querySelector(\"#skills-card-list [data-skill-id='ui-uploaded-skill']\")")
 
                     # 6. Verify Master-Detail Model Config (4 left provider cards + focused right pane)
                     page.click("#nav-models")
@@ -588,17 +613,11 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#model-pane-volc.is-active")
                     self.assertTrue(page.locator("#btn-test-volc-key").is_visible())
 
-                    # Verify Run Logs view & detail drawer
-                    page.click("#nav-logs")
-                    page.wait_for_selector("#view-logs.is-active")
-                    page.wait_for_selector("#logs-table-body tr[data-log-id]")
-                    page.wait_for_selector("#log-detail-body:not([hidden])")
-
-                    # Verify Dashboard KPIs reflect the 2 projects & 1 delivered
+                    # Verify Dashboard KPIs reflect the 3 projects & 1 delivered
                     page.click("#nav-dashboard")
                     page.wait_for_selector("#view-dashboard.is-active")
                     page.wait_for_function("() => document.getElementById('kpi-delivered-projects')?.textContent === '1'")
-                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "2")
+                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "3")
 
                     # Delete ui-live-demo via project list card delete button & confirm modal
                     page.click("#nav-projects")

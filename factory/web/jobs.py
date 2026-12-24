@@ -424,10 +424,11 @@ class BuildJobManager:
         slug: str = "",
         kind: str = "",
         status: str = "",
+        q: str = "",
         limit: int = 100,
     ) -> List[dict]:
         if self._store is not None:
-            return self._store.list_tasks(slug=slug, kind=kind, status=status, limit=limit)
+            return self._store.list_tasks(slug=slug, kind=kind, status=status, q=q, limit=limit)
         with self._cond:
             items = [j.to_dict() for j in self._jobs.values()]
         if slug:
@@ -436,6 +437,15 @@ class BuildJobManager:
             items = [i for i in items if i["kind"] == kind]
         if status:
             items = [i for i in items if i["status"] == status]
+        if q:
+            needle = str(q).strip().lower()
+            items = [
+                i
+                for i in items
+                if needle in str(i.get("slug") or "").lower()
+                or needle in str(i.get("title") or "").lower()
+                or needle in str(i.get("step_label") or "").lower()
+            ]
         items.sort(key=lambda i: i["created_at"], reverse=True)
         return items[: max(0, int(limit))]
 

@@ -32,6 +32,8 @@ from factory.skill_registry import (
     DEFAULT_ROOT_DIR,
     delete_skill,
     get_skill,
+    install_skill_from_files,
+    install_skill_from_zip,
     list_skills,
     recommend_skill,
     save_skill,
@@ -46,6 +48,7 @@ from factory.tts.qwen import (
     test_qwen_tts_key,
 )
 from factory.tts.volc_clone import clone_personal_voice
+from factory.web.agent import ChatSessionStore, handle_agent_turn
 from factory.web.jobs import BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
@@ -158,6 +161,7 @@ def create_app(
     if job_manager is not None and getattr(jobs, "_root_dir", None) is None:
         jobs._ensure_infra(root)
     ops_logger = jobs.get_logger()
+    chat_store = ChatSessionStore(root_dir=root)
 
     app = Flask(__name__, static_folder=str(static_dir), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
@@ -217,14 +221,35 @@ def create_app(
         if pt not in PROJECT_TYPE_DEFAULT_SKILL:
             pt = _infer_project_type(pdir, is_ppt_deck=is_ppt_deck)
         sid = str(raw.get("skill_id") or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[pt]
-        return {"project_type": pt, "skill_id": sid}
+        smode = str(raw.get("skill_mode") or "").strip().lower()
+        if smode not in ("auto", "manual"):
+            smode = "auto"
+        return {"project_type": pt, "skill_id": sid, "skill_mode": smode}
 
-    def _save_project_meta(pdir: Path, project_type: str, skill_id: str = "") -> Dict[str, str]:
+    def _save_project_meta(
+        pdir: Path,
+        project_type: str,
+        skill_id: str = "",
+        *,
+        skill_mode: str = "",
+    ) -> Dict[str, str]:
         pt = str(project_type or "ppt").strip().lower()
         if pt not in PROJECT_TYPE_DEFAULT_SKILL:
             raise ValueError("project_type 仅支持 ppt、markdown 或 document")
-        sid = str(skill_id or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[pt]
-        meta = {"project_type": pt, "skill_id": sid}
+        raw_sid = str(skill_id or "").strip()
+        if not raw_sid or raw_sid.lower() == "auto":
+            sid = PROJECT_TYPE_DEFAULT_SKILL[pt]
+            smode = skill_mode or "auto"
+        else:
+            if "/" in raw_sid or "\\" in raw_sid or ".." in raw_sid:
+                raise ValueError(f"非法的 Skill ID: '{raw_sid}'")
+            sid = raw_sid
+            smode = skill_mode or "manual"
+        if smode not in ("auto", "manual"):
+            smode = "auto"
+        meta: Dict[str, str] = {"project_type": pt, "skill_id": sid}
+        if smode == "manual":
+            meta["skill_mode"] = "manual"
         meta_path = pdir / "work" / "project_meta.json"
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = meta_path.with_name(f".{meta_path.name}.tmp")
@@ -233,7 +258,7 @@ def create_app(
             tmp_path.replace(meta_path)
         finally:
             tmp_path.unlink(missing_ok=True)
-        return meta
+        return {"project_type": pt, "skill_id": sid, "skill_mode": smode}
 
     def _log_api(
         level: str,
@@ -338,6 +363,7 @@ def create_app(
             "title": title,
             "project_type": proj_meta["project_type"],
             "skill_id": proj_meta["skill_id"],
+            "skill_mode": proj_meta["skill_mode"],
             "has_script": script_path.is_file(),
             "scene_count": scene_count,
             "aspect_ratio": aspect_ratio,
@@ -461,6 +487,7 @@ def create_app(
             "slug": slug,
             "project_type": proj_meta["project_type"],
             "skill_id": proj_meta["skill_id"],
+            "skill_mode": proj_meta["skill_mode"],
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
             "asset_version": asset_version,
@@ -585,21 +612,22 @@ def create_app(
         project_type = str(body.get("project_type") or "ppt").strip().lower()
         if project_type not in PROJECT_TYPE_DEFAULT_SKILL:
             raise ValueError("project_type 仅支持 ppt、markdown 或 document")
-        skill_id = str(body.get("skill_id") or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[project_type]
+        raw_skill = str(body.get("skill_id") or "").strip()
+        skill_mode = "auto" if (not raw_skill or raw_skill.lower() == "auto") else "manual"
         pdir = _project_dir(slug, must_exist=False)
         if pdir.exists():
             _log_api("WARN", "system", f"创建项目失败：项目 '{slug}' 已存在", project=slug, t0=t0)
             return jsonify({"error": f"项目 '{slug}' 已存在"}), 409
         (pdir / "inputs").mkdir(parents=True, exist_ok=True)
-        _save_project_meta(pdir, project_type, skill_id)
+        meta = _save_project_meta(pdir, project_type, raw_skill, skill_mode=skill_mode)
         ingest_project_inputs(pdir)
         _log_api(
             "INFO",
             "system",
-            f"创建视频项目: {slug}（type={project_type}, skill={skill_id}）",
+            f"创建视频项目: {slug}（type={project_type}, skill={meta['skill_id']}）",
             project=slug,
             t0=t0,
-            detail={"project_type": project_type, "skill_id": skill_id},
+            detail=meta,
         )
         return jsonify(_project_detail(pdir)), 201
 
@@ -614,11 +642,14 @@ def create_app(
         project_type = str(body.get("project_type") or current["project_type"]).strip().lower()
         if project_type not in PROJECT_TYPE_DEFAULT_SKILL:
             raise ValueError("project_type 仅支持 ppt、markdown 或 document")
-        if "skill_id" in body and str(body.get("skill_id") or "").strip():
-            skill_id = str(body.get("skill_id") or "").strip()
+        if "skill_id" in body:
+            raw_sid = str(body.get("skill_id") or "").strip()
+            skill_mode = "auto" if (not raw_sid or raw_sid.lower() == "auto") else "manual"
+            skill_id = raw_sid
         else:
             skill_id = PROJECT_TYPE_DEFAULT_SKILL[project_type]
-        meta = _save_project_meta(pdir, project_type, skill_id)
+            skill_mode = "auto"
+        meta = _save_project_meta(pdir, project_type, skill_id, skill_mode=skill_mode)
         _log_api("INFO", "system", f"更新项目类型配置: {slug}", project=slug, t0=t0, detail=meta)
         return jsonify(_project_detail(pdir))
 
@@ -1311,15 +1342,65 @@ def create_app(
         slug_filter = request.args.get("slug", "").strip()
         kind_filter = request.args.get("kind", "").strip()
         status_filter = request.args.get("status", "").strip()
-        limit = _parse_int_arg("limit", 100, minimum=1, maximum=1000)
+        q_filter = request.args.get("q", "").strip()
+        limit = _parse_int_arg("limit", 150, minimum=1, maximum=1000)
+        tasks_list = jobs.list_tasks(
+            slug=slug_filter,
+            kind=kind_filter,
+            status=status_filter,
+            q=q_filter,
+            limit=limit,
+        )
+
+        # Build project-grouped view for Task Center
+        project_map = {p["slug"]: p for p in _collect_project_summaries()}
+        grouped_map: Dict[str, Dict[str, Any]] = {}
+        for t in tasks_list:
+            p_slug = str(t.get("slug") or "").strip() or "_system"
+            if p_slug not in grouped_map:
+                p_info = project_map.get(p_slug)
+                grouped_map[p_slug] = {
+                    "slug": p_slug,
+                    "project_exists": bool(p_info),
+                    "project_title": (p_info["title"] if p_info else (t.get("slug") or "系统任务")),
+                    "project_type": p_info["project_type"] if p_info else "",
+                    "skill_id": p_info["skill_id"] if p_info else "",
+                    "stage_state": p_info["stage_state"] if p_info else None,
+                    "latest_status": t.get("status", "queued"),
+                    "latest_updated_at": float(t.get("updated_at") or t.get("created_at") or 0),
+                    "counts": {"total": 0, "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0},
+                    "tasks": [],
+                }
+            grp = grouped_map[p_slug]
+            grp["tasks"].append(t)
+            st = str(t.get("status") or "")
+            grp["counts"]["total"] += 1
+            if st in ("queued", "running"):
+                grp["counts"]["active"] += 1
+            elif st in grp["counts"]:
+                grp["counts"][st] += 1
+            upd = float(t.get("updated_at") or t.get("created_at") or 0)
+            if upd > grp["latest_updated_at"]:
+                grp["latest_updated_at"] = upd
+                grp["latest_status"] = st
+
+        # Status summary per project: if any task active -> running, else latest task status
+        groups = []
+        for grp in grouped_map.values():
+            if grp["counts"]["active"] > 0:
+                grp["overall_status"] = "running"
+            elif grp["counts"]["failed"] > 0 and grp["latest_status"] == "failed":
+                grp["overall_status"] = "failed"
+            else:
+                grp["overall_status"] = grp["latest_status"]
+            groups.append(grp)
+        groups.sort(key=lambda g: (0 if g["counts"]["active"] > 0 else 1, -g["latest_updated_at"]))
+
         return jsonify(
             {
-                "tasks": jobs.list_tasks(
-                    slug=slug_filter,
-                    kind=kind_filter,
-                    status=status_filter,
-                    limit=limit,
-                ),
+                "tasks": tasks_list,
+                "groups": groups,
+                "projects": sorted(project_map.keys()),
                 "stats": jobs.task_stats(),
             }
         )
@@ -1329,7 +1410,14 @@ def create_app(
         task = jobs.get_job(task_id)
         if not task:
             return jsonify({"error": "未找到任务"}), 404
-        return jsonify(task)
+        enriched = dict(task)
+        direct_logs = ops_logger.query(job_id=task_id, limit=100).get("entries", [])
+        enriched["ops_logs"] = direct_logs
+        if not direct_logs and task.get("slug"):
+            enriched["project_ops_logs"] = ops_logger.query(project=str(task["slug"]), limit=20).get("entries", [])
+        else:
+            enriched["project_ops_logs"] = []
+        return jsonify(enriched)
 
     @app.post("/api/tasks/<task_id>/cancel")
     def api_cancel_task(task_id: str):
@@ -1469,12 +1557,147 @@ def create_app(
         _log_api("INFO", "system", f"删除自定义 Skill: {skill_id}", t0=t0, detail={"id": skill_id})
         return jsonify({"deleted": skill_id})
 
+    @app.post("/api/skills/upload")
+    def api_upload_skill():
+        t0 = time.monotonic()
+        skills_base = _ensure_writable_skills_root()
+        overwrite = _is_truthy(request.form.get("overwrite", "true"))
+
+        uploaded_files = []
+        for key in ("archive", "file", "manifest", "guide", "files"):
+            uploaded_files.extend(request.files.getlist(key))
+        uploaded_files = [f for f in uploaded_files if f and (f.filename or "").strip()]
+        if not uploaded_files:
+            raise ValueError("请上传 Skill 压缩包（.zip）或 skill.yaml（可同时附带 SKILL.md）")
+
+        zip_file = next((f for f in uploaded_files if Path(f.filename or "").suffix.lower() == ".zip"), None)
+        try:
+            if zip_file is not None:
+                skill = install_skill_from_zip(skills_base, zip_file.read(), overwrite=overwrite)
+            else:
+                manifest_f = next(
+                    (f for f in uploaded_files if Path(f.filename or "").name.lower() in ("skill.yaml", "skill.yml") or Path(f.filename or "").suffix.lower() in (".yaml", ".yml")),
+                    None,
+                )
+                if manifest_f is None:
+                    raise ValueError("请上传 .zip 压缩包或包含 skill.yaml 的文件")
+                guide_f = next(
+                    (f for f in uploaded_files if Path(f.filename or "").suffix.lower() == ".md"),
+                    None,
+                )
+                skill = install_skill_from_files(
+                    skills_base,
+                    manifest_f.read(),
+                    guide_f.read() if guide_f is not None else b"",
+                    overwrite=overwrite,
+                )
+        except FileExistsError as exc:
+            _log_api("WARN", "system", f"上传 Skill 冲突: {exc}", t0=t0)
+            return jsonify({"error": str(exc)}), 409
+        except (ValidationError, ValueError) as exc:
+            _log_api("WARN", "system", f"上传 Skill 校验失败: {exc}", t0=t0)
+            return jsonify({"error": str(exc)}), 400
+
+        _log_api(
+            "INFO",
+            "system",
+            f"上传安装 Skill: {skill['id']} (v{skill['version']})",
+            t0=t0,
+            detail={"id": skill["id"], "name": skill["name"], "version": skill["version"]},
+        )
+        return jsonify(skill), 201
+
     @app.post("/api/skills/recommend")
     def api_recommend_skill():
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
         return jsonify(recommend_skill(body, root_dir=_skills_root()))
+
+    # ------------------------------------------------------------------
+    # Conversational Video Director Agent API (/api/chat/*)
+    # ------------------------------------------------------------------
+    @app.get("/api/chat/sessions")
+    def api_list_chat_sessions():
+        return jsonify({"sessions": chat_store.list_sessions()})
+
+    @app.post("/api/chat/sessions")
+    def api_create_chat_session():
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        session = chat_store.create_session(
+            title=str(body.get("title") or "").strip(),
+            project_slug=str(body.get("project_slug") or "").strip(),
+            skill_id=str(body.get("skill_id") or "auto").strip() or "auto",
+        )
+        return jsonify(session), 201
+
+    @app.get("/api/chat/sessions/<session_id>")
+    def api_get_chat_session(session_id: str):
+        session = chat_store.get_session(session_id)
+        if session is None:
+            return jsonify({"error": f"未找到对话会话: {session_id}"}), 404
+        linked_project = None
+        if session.get("project_slug"):
+            try:
+                pdir = _project_dir(session["project_slug"], must_exist=True)
+                linked_project = _list_project_summary(pdir)
+            except Exception:
+                linked_project = None
+        return jsonify({"session": session, "linked_project": linked_project})
+
+    @app.delete("/api/chat/sessions/<session_id>")
+    def api_delete_chat_session(session_id: str):
+        chat_store.delete_session(session_id)
+        return jsonify({"deleted": session_id})
+
+    @app.post("/api/chat/sessions/<session_id>/messages")
+    def api_post_chat_message(session_id: str):
+        if request.content_type and "multipart/form-data" in request.content_type.lower():
+            message = str(request.form.get("message") or "").strip()
+            project_slug = str(request.form.get("project_slug") or "").strip()
+            skill_id = str(request.form.get("skill_id") or "").strip()
+            raw_files = request.files.getlist("files") or request.files.getlist("file")
+            uploaded = [
+                (f.filename or "upload", f.read())
+                for f in raw_files
+                if f and (f.filename or "").strip()
+            ]
+        else:
+            body = request.get_json(silent=True) or {}
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须为 JSON 对象")
+            message = str(body.get("message") or "").strip()
+            project_slug = str(body.get("project_slug") or "").strip()
+            skill_id = str(body.get("skill_id") or "").strip()
+            uploaded = []
+
+        result = handle_agent_turn(
+            root_dir=root,
+            skills_root=_skills_root(),
+            stage_dir=stage_dir,
+            store=chat_store,
+            jobs=jobs,
+            session_id=session_id,
+            message=message,
+            uploaded_files=uploaded,
+            explicit_project_slug=project_slug,
+            explicit_skill_id=skill_id,
+            save_project_meta_fn=_save_project_meta,
+            load_project_meta_fn=_load_project_meta,
+            sanitize_filename_fn=_sanitize_filename,
+            log_api_fn=_log_api,
+        )
+        linked_project = None
+        if result["session"].get("project_slug"):
+            try:
+                pdir = _project_dir(result["session"]["project_slug"], must_exist=True)
+                linked_project = _list_project_summary(pdir)
+            except Exception:
+                linked_project = None
+        result["linked_project"] = linked_project
+        return jsonify(result)
 
     @app.get("/api/projects/<slug>/files/<path:subpath>")
     def api_project_file(slug: str, subpath: str):

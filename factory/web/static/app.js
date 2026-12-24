@@ -98,7 +98,7 @@ const SKILL_GATE_OPTIONS = [
 ];
 
 const state = {
-  activeView: "dashboard",
+  activeView: "chat",
   sidebarCollapsed: false,
   status: null,
   dashboard: null,
@@ -119,21 +119,27 @@ const state = {
   skills: [],
   selectedSkillId: "",
   selectedSkillDetail: null,
-  skillMode: "preview",
-  skillCreateMode: false,
+  // Conversational Video Director (AI Chat Studio)
+  chatSessions: [],
+  activeChatId: "",
+  activeChatSession: null,
+  chatLinkedProject: null,
+  chatPendingFiles: [],
+  chatBusy: false,
+  chatTaskStreams: new Map(),
+  // Project-grouped Task Queue & on-demand drill-down drawer
   tasks: [],
+  taskGroups: [],
+  taskProjectsList: [],
   taskStats: {},
   taskStatusFilter: "",
   taskKindFilter: "",
+  taskProjectFilter: "",
+  taskProjectSearch: "",
   selectedTaskId: "",
+  taskDrawerOpen: false,
   taskDetailES: null,
-  logs: [],
   logStats: { INFO: 0, WARN: 0, ERROR: 0 },
-  logLevelFilter: "",
-  logModuleFilter: "",
-  logSearch: "",
-  selectedLogId: "",
-  selectedLogDetail: null,
   // Project workspace & 4-stage pipeline
   activeSlug: null,
   project: null,
@@ -350,21 +356,24 @@ function stopAllAudioPreviews() {
    Navigation & View Switching
    ============================================================ */
 function switchView(viewName, { skipFetch = false } = {}) {
+  const normalizedView = viewName === "logs" ? "tasks" : viewName;
   stopAllAudioPreviews();
-  state.activeView = viewName;
+  state.activeView = normalizedView;
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
-    const active = btn.dataset.view === viewName;
+    const active = btn.dataset.view === normalizedView;
     btn.classList.toggle("is-active", active);
     if (active) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   });
   document.querySelectorAll(".view-panel").forEach((panel) => {
-    panel.classList.toggle("is-active", panel.id === `view-${viewName}`);
+    panel.classList.toggle("is-active", panel.id === `view-${normalizedView}`);
   });
 
-  if (viewName === "dashboard" && !skipFetch) {
+  if (normalizedView === "chat" && !skipFetch) {
+    loadChatSessions().catch((e) => showToast(e.message, "err"));
+  } else if (normalizedView === "dashboard" && !skipFetch) {
     loadDashboard().catch(() => {});
-  } else if (viewName === "projects") {
+  } else if (normalizedView === "projects") {
     if (state.activeSlug && state.project) {
       renderProjectWorkspace();
       if (state.activeStage === "script") requestAnimationFrame(() => refreshPreview());
@@ -372,16 +381,14 @@ function switchView(viewName, { skipFetch = false } = {}) {
     } else {
       renderProjectsListView();
     }
-  } else if (viewName === "tasks" && !skipFetch) {
+  } else if (normalizedView === "tasks" && !skipFetch) {
     loadTasks().catch((e) => showToast(e.message, "err"));
-  } else if (viewName === "voices" && !skipFetch) {
+  } else if (normalizedView === "voices" && !skipFetch) {
     loadVoicesAndSettings().catch((e) => showToast(e.message, "err"));
-  } else if (viewName === "skills" && !skipFetch) {
+  } else if (normalizedView === "skills" && !skipFetch) {
     loadSkills().catch((e) => showToast(e.message, "err"));
-  } else if (viewName === "models" && !skipFetch) {
+  } else if (normalizedView === "models" && !skipFetch) {
     loadVoicesAndSettings().catch((e) => showToast(e.message, "err"));
-  } else if (viewName === "logs" && !skipFetch) {
-    loadLogs().catch((e) => showToast(e.message, "err"));
   }
 }
 
@@ -761,31 +768,6 @@ function initStaticControls() {
     },
   });
 
-  // View 5: Skills Preview / Online Edit toggle
-  ctrls.skillMode = createSegmentedControl($("ctrl-skill-mode"), {
-    label: "Skill 浏览或编辑模式",
-    value: "preview",
-    compact: true,
-    options: [
-      { value: "preview", label: "规范预览" },
-      { value: "edit", label: "在线编辑" },
-    ],
-    onChange(val) {
-      if (state.skillCreateMode && val === "preview") {
-        state.skillCreateMode = false;
-        if (state.selectedSkillDetail) {
-          state.skillMode = "preview";
-          renderSkillDetailPanel();
-        } else if (state.skills.length) {
-          selectSkillCard(state.skills[0].id);
-        }
-        return;
-      }
-      state.skillMode = val;
-      renderSkillDetailPanel();
-    },
-  });
-
   // View 6: Volc Resource toggle
   ctrls.volcResource = createSegmentedControl($("ctrl-volc-resource"), {
     label: "豆包官方合成版本",
@@ -806,23 +788,6 @@ function initStaticControls() {
         presetSel.value = "zh_male_m191_uranus_bigtts";
         $("set-volc-speaker").value = presetSel.value;
       }
-    },
-  });
-
-  // View 7: Log Level Filter
-  ctrls.logLevel = createSegmentedControl($("ctrl-log-level"), {
-    label: "日志级别筛选",
-    value: "",
-    compact: true,
-    options: [
-      { value: "", label: "全部" },
-      { value: "INFO", label: "INFO" },
-      { value: "WARN", label: "WARN" },
-      { value: "ERROR", label: "ERROR" },
-    ],
-    onChange(val) {
-      state.logLevelFilter = val;
-      loadLogs().catch((e) => showToast(e.message, "err"));
     },
   });
 }
@@ -867,21 +832,49 @@ function renderEnvStatus() {
   syncIngestGenUI();
 }
 
-function updateSidebarBadges({ projectCount, runningTasks, errorLogs } = {}) {
+function updateSidebarBadges({ projectCount, runningTasks } = {}) {
   if (typeof projectCount === "number") {
     const el = $("badge-project-count");
-    el.textContent = String(projectCount);
-    el.hidden = projectCount <= 0;
+    if (el) {
+      el.textContent = String(projectCount);
+      el.hidden = projectCount <= 0;
+    }
   }
   if (typeof runningTasks === "number") {
     const el = $("badge-running-tasks");
-    el.textContent = String(runningTasks);
-    el.hidden = runningTasks <= 0;
+    if (el) {
+      el.textContent = String(runningTasks);
+      el.hidden = runningTasks <= 0;
+    }
   }
-  if (typeof errorLogs === "number") {
-    const el = $("badge-error-logs");
-    el.textContent = String(errorLogs);
-    el.hidden = errorLogs <= 0;
+}
+
+function populateSkillSelects() {
+  const skills = state.skills || [];
+  const optionsHtml = skills
+    .map((sk) => `<option value="${esc(sk.id)}">${esc(sk.name || sk.id)} (${esc(sk.id)})${sk.is_builtin ? "" : " · 自定义"}</option>`)
+    .join("");
+
+  const newSel = $("new-project-skill-select");
+  if (newSel) {
+    const prev = newSel.value || "auto";
+    newSel.innerHTML = `<option value="auto">智能自动推荐（按素材类型自动匹配）</option>${optionsHtml}`;
+    newSel.value = prev === "auto" || skills.some((s) => s.id === prev) ? prev : "auto";
+  }
+
+  const chatSel = $("chat-skill-select");
+  if (chatSel) {
+    const prev = chatSel.value || "auto";
+    chatSel.innerHTML = `<option value="auto">Skill：自动匹配</option>${optionsHtml}`;
+    chatSel.value = prev === "auto" || skills.some((s) => s.id === prev) ? prev : "auto";
+  }
+
+  const activeSel = $("active-project-skill-select");
+  if (activeSel) {
+    activeSel.innerHTML = `<option value="auto">Skill：自动匹配</option>${optionsHtml}`;
+    if (state.project?.skill_id) {
+      activeSel.value = skills.some((s) => s.id === state.project.skill_id) ? state.project.skill_id : "auto";
+    }
   }
 }
 
@@ -983,8 +976,11 @@ function renderDashboard() {
       .join("");
     taskBox.querySelectorAll("[data-dash-open-task]").forEach((row) => {
       row.addEventListener("click", () => {
-        state.selectedTaskId = row.dataset.dashOpenTask;
-        switchView("tasks");
+        const tid = row.dataset.dashOpenTask;
+        switchView("tasks", { skipFetch: true });
+        loadTasks().then(() => {
+          if (tid) openTaskDetailDrawer(tid);
+        }).catch(() => {});
       });
     });
   }
@@ -1096,7 +1092,7 @@ function renderProjectsListView() {
             <h4 class="project-card-title">${esc(p.title || p.slug)}</h4>
             <span class="badge ${tm.cls}">${esc(tm.label)}</span>
           </div>
-          <div class="project-card-slug">${esc(p.slug)} · ${p.scene_count || 0} 页 · ${esc(p.aspect_ratio || "16:9")}</div>
+          <div class="project-card-slug">${esc(p.slug)} · ${p.scene_count || 0} 页 · ${esc(p.aspect_ratio || "16:9")} · Skill: ${esc(p.skill_id || tm.skill)}</div>
         </div>
         <span class="badge ${badge.cls}">${esc(badge.text)}</span>
       </div>
@@ -1243,7 +1239,18 @@ function renderProjectWorkspace() {
   const badgeEl = $("active-project-type-badge");
   badgeEl.textContent = tm.label;
   badgeEl.className = `badge ${tm.cls}`;
-  $("active-project-meta").textContent = `projects/${p.slug} · ${state.script ? `${state.script.scenes.length} 页分镜 · ${state.script.meta.aspect_ratio || "16:9"}` : "待导入素材"}`;
+  populateSkillSelects();
+  const activeSkillSel = $("active-project-skill-select");
+  if (activeSkillSel && p.skill_id) {
+    if (![...activeSkillSel.options].some((o) => o.value === p.skill_id)) {
+      const opt = document.createElement("option");
+      opt.value = p.skill_id;
+      opt.textContent = p.skill_id;
+      activeSkillSel.appendChild(opt);
+    }
+    activeSkillSel.value = p.skill_id;
+  }
+  $("active-project-meta").textContent = `projects/${p.slug} · Skill: ${p.skill_id || tm.skill}（${p.skill_mode === "manual" ? "手动指定" : "自动匹配"}） · ${state.script ? `${state.script.scenes.length} 页分镜 · ${state.script.meta.aspect_ratio || "16:9"}` : "待导入素材"}`;
 
   const ss = getStageState(p);
   if (state.activeStage !== "ingest" && !ss.stage_map?.[state.activeStage]?.unlocked) {
@@ -2590,103 +2597,601 @@ function renderDeliverySection() {
 }
 
 /* ============================================================
-   VIEW 3: Task Queue (Pure System Async Job Monitor)
+   VIEW 0: Conversational Video Director (AI 对话制片)
+   ============================================================ */
+function closeAllChatTaskStreams() {
+  for (const es of state.chatTaskStreams.values()) {
+    try {
+      es.close();
+    } catch {}
+  }
+  state.chatTaskStreams.clear();
+}
+
+async function loadChatSessions({ preferSessionId = "" } = {}) {
+  const data = await api("/api/chat/sessions");
+  state.chatSessions = data.sessions || [];
+  renderChatSessionsRail();
+
+  const targetId =
+    (preferSessionId && state.chatSessions.some((s) => s.id === preferSessionId) && preferSessionId) ||
+    (state.activeChatId && state.chatSessions.some((s) => s.id === state.activeChatId) && state.activeChatId) ||
+    (state.chatSessions[0]?.id || "");
+
+  if (targetId) {
+    await selectChatSession(targetId);
+  } else {
+    await createNewChatSession();
+  }
+}
+
+async function createNewChatSession({ projectSlug = "", title = "" } = {}) {
+  const created = await api("/api/chat/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project_slug: projectSlug,
+      title,
+      skill_id: $("chat-skill-select")?.value || "auto",
+    }),
+  });
+  const listData = await api("/api/chat/sessions");
+  state.chatSessions = listData.sessions || [];
+  await selectChatSession(created.id);
+  return created;
+}
+
+async function selectChatSession(sessionId) {
+  closeAllChatTaskStreams();
+  state.activeChatId = sessionId;
+  const res = await api(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
+  state.activeChatSession = res.session;
+  state.chatLinkedProject = res.linked_project || null;
+  renderChatSessionsRail();
+  renderChatHeader();
+  renderChatMessages();
+}
+
+function renderChatSessionsRail() {
+  const box = $("chat-sessions-list");
+  if (!box) return;
+  if (!state.chatSessions.length) {
+    box.innerHTML = `<div class="dash-empty">暂无对话记录</div>`;
+    return;
+  }
+  box.innerHTML = state.chatSessions
+    .map(
+      (s) => `
+      <div class="chat-session-item ${s.id === state.activeChatId ? "is-active" : ""}" data-chat-session="${esc(s.id)}">
+        <div class="chat-session-meta">
+          <div class="chat-session-title">${esc(s.title || "新视频制片对话")}</div>
+          <div class="chat-session-sub">${s.project_slug ? `📁 ${esc(s.project_slug)}` : "未绑定项目"} · ${s.message_count || 0} 条消息</div>
+        </div>
+        <button type="button" class="chat-session-del" data-del-chat="${esc(s.id)}" title="删除对话" aria-label="删除对话">✕</button>
+      </div>`
+    )
+    .join("");
+
+  box.querySelectorAll("[data-chat-session]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-del-chat]")) return;
+      selectChatSession(el.dataset.chatSession).catch((err) => showToast(err.message, "err"));
+    });
+  });
+  box.querySelectorAll("[data-del-chat]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const sid = btn.dataset.delChat;
+      try {
+        await api(`/api/chat/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+        if (state.activeChatId === sid) {
+          state.activeChatId = "";
+          state.activeChatSession = null;
+        }
+        await loadChatSessions();
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
+  });
+}
+
+function renderChatHeader() {
+  const s = state.activeChatSession;
+  if (!s) return;
+  $("chat-session-title").textContent = s.title || "AI 视频制片导演";
+  const projBadge = $("chat-linked-project-badge");
+  const skillBadge = $("chat-linked-skill-badge");
+  const openBtn = $("btn-chat-open-project");
+
+  if (s.project_slug) {
+    projBadge.textContent = `项目：${s.project_slug}`;
+    projBadge.hidden = false;
+    openBtn.hidden = false;
+  } else {
+    projBadge.hidden = true;
+    openBtn.hidden = true;
+  }
+
+  const sk = s.skill_id && s.skill_id !== "auto" ? s.skill_id : "自动匹配";
+  skillBadge.textContent = `Skill：${sk}${s.skill_mode === "manual" ? "（手动）" : ""}`;
+  skillBadge.hidden = false;
+}
+
+function renderChatAttachmentsBar() {
+  const bar = $("chat-attachments-bar");
+  if (!bar) return;
+  if (!state.chatPendingFiles.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = state.chatPendingFiles
+    .map(
+      (f, idx) => `
+      <span class="chat-attach-chip">
+        <span>📎 ${esc(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span>
+        <button type="button" data-remove-chat-file="${idx}" aria-label="移除附件">×</button>
+      </span>`
+    )
+    .join("");
+  bar.querySelectorAll("[data-remove-chat-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const i = Number(btn.dataset.removeChatFile);
+      state.chatPendingFiles.splice(i, 1);
+      renderChatAttachmentsBar();
+    });
+  });
+}
+
+function renderChatCardHTML(card) {
+  if (card.type === "script_summary") {
+    const rows = (card.scenes || [])
+      .map(
+        (sc) => `
+        <div class="chat-scene-mini-row">
+          <span class="badge mono">P${sc.index}</span>
+          <strong>${esc(sc.title)}</strong>
+          <span class="muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sc.first_line || "")}</span>
+          <span class="mono muted">${sc.line_count}句</span>
+        </div>`
+      )
+      .join("");
+    return `
+      <div class="chat-card-box">
+        <div class="chat-card-head">
+          <strong>📑 分镜摘要：${esc(card.title)}</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="badge badge-accent">${esc(card.skill_id)}</span>
+            <span class="badge">${card.scene_count} 页 · ${card.line_count} 句</span>
+            <span class="badge mono">${esc(card.aspect_ratio)} · ${esc(card.tts_profile)}</span>
+          </div>
+        </div>
+        <div class="chat-scene-mini-list">${rows}</div>
+      </div>`;
+  }
+
+  if (card.type === "task_live") {
+    const sm = TASK_STATUS_META[card.status] || { label: card.status, cls: "badge-accent" };
+    const pct = Math.max(0, Math.min(100, Number(card.progress_pct || 0)));
+    return `
+      <div class="chat-card-box" data-chat-task-card="${esc(card.task_id)}" data-chat-task-slug="${esc(card.slug)}">
+        <div class="chat-card-head">
+          <strong>🎬 ${esc(card.title || "后台录制任务")}</strong>
+          <span class="badge ${sm.cls}" data-ct-status>${esc(sm.label)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
+          <span data-ct-step>${esc(card.step_label || "等待开始")}</span>
+          <strong class="mono" data-ct-pct>${pct}%</strong>
+        </div>
+        <div class="progress-track"><div class="progress-fill" data-ct-bar style="width:${pct}%"></div></div>
+        <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-chat-inspect-task="${esc(card.task_id)}">查看任务日志详情</button>
+        </div>
+        <div data-ct-video-slot></div>
+      </div>`;
+  }
+
+  if (card.type === "video_output") {
+    return `
+      <div class="chat-card-box">
+        <div class="chat-card-head">
+          <strong>✅ 成片已就绪 · ${esc(card.slug)}</strong>
+          <span class="badge ${card.qa_passed ? "badge-ok" : "badge-warn"}">${card.qa_passed ? "QA 质检通过 ✓" : "已生成"}</span>
+        </div>
+        <video class="chat-video-player" controls preload="metadata" src="${esc(card.mp4_url)}"></video>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="btn btn-primary btn-sm" href="${esc(card.mp4_url)}?download=1" download>↓ 下载 MP4 成片</a>
+          <a class="btn btn-secondary btn-sm" href="${esc(card.srt_url)}" download>↓ 下载 SRT 字幕</a>
+        </div>
+      </div>`;
+  }
+  return "";
+}
+
+function attachChatTaskCardLive(cardEl, taskId, slug) {
+  if (!taskId || state.chatTaskStreams.has(taskId)) return;
+  const applyTask = (t) => {
+    const sm = TASK_STATUS_META[t.status] || { label: t.status, cls: "" };
+    const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
+    const stEl = cardEl.querySelector("[data-ct-status]");
+    const stepEl = cardEl.querySelector("[data-ct-step]");
+    const pctEl = cardEl.querySelector("[data-ct-pct]");
+    const barEl = cardEl.querySelector("[data-ct-bar]");
+    if (stEl) {
+      stEl.textContent = sm.label;
+      stEl.className = `badge ${sm.cls}`;
+    }
+    if (stepEl) stepEl.textContent = t.step_label || "-";
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) {
+      barEl.style.width = `${pct}%`;
+      barEl.className = `progress-fill ${t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : ""}`;
+    }
+    if (t.status === "succeeded") {
+      const slot = cardEl.querySelector("[data-ct-video-slot]");
+      if (slot && !slot.dataset.rendered) {
+        slot.dataset.rendered = "1";
+        const mp4Url = `/api/projects/${encodeURIComponent(slug)}/files/output/${encodeURIComponent(slug)}.mp4?v=${Date.now()}`;
+        const srtUrl = `/api/projects/${encodeURIComponent(slug)}/files/output/${encodeURIComponent(slug)}.srt?download=1`;
+        slot.innerHTML = `
+          <video class="chat-video-player" controls preload="metadata" src="${mp4Url}"></video>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn btn-primary btn-sm" href="${mp4Url}&download=1" download>↓ 下载 MP4 成片</a>
+            <a class="btn btn-secondary btn-sm" href="${srtUrl}" download>↓ 下载 SRT 字幕</a>
+          </div>`;
+      }
+    }
+  };
+
+  api(`/api/tasks/${encodeURIComponent(taskId)}`)
+    .then((t) => {
+      applyTask(t);
+      if (t.status === "running" || t.status === "queued") {
+        const es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/events`);
+        state.chatTaskStreams.set(taskId, es);
+        es.onmessage = (ev) => {
+          const updated = JSON.parse(ev.data);
+          applyTask(updated);
+          if (updated.status === "succeeded" || updated.status === "failed" || updated.status === "cancelled") {
+            es.close();
+            state.chatTaskStreams.delete(taskId);
+            loadDashboard().catch(() => {});
+          }
+        };
+        es.onerror = () => {
+          es.close();
+          state.chatTaskStreams.delete(taskId);
+        };
+      }
+    })
+    .catch(() => {});
+}
+
+function renderChatMessages() {
+  closeAllChatTaskStreams();
+  const box = $("chat-messages");
+  if (!box) return;
+  const msgs = state.activeChatSession?.messages || [];
+  if (!msgs.length) {
+    box.innerHTML = `
+      <div class="chat-welcome">
+        <h3>用自然语言，一键把文档与 PPT 制作成讲解视频</h3>
+        <p>拖入 PPTX / PDF / Word / Markdown 素材，或直接输入制作需求。AI 导演自动匹配 Skill、编排分镜、合成配音并完成质检。</p>
+        <div class="chat-starter-grid">
+          <button type="button" class="chat-starter-card" data-chat-starter="帮我制作一条 1 分钟的技术科普视频，介绍什么是 RAG 检索增强生成以及它的三大核心步骤，用草稿语音先编排分镜。">
+            <strong>⚡ 文档 / 主题转动态视频</strong>
+            <span>一句话描述主题或拖入 Markdown/Word，自动选用动态图文模板编排分镜与字幕。</span>
+          </button>
+          <button type="button" class="chat-starter-card" data-chat-starter="我已经准备好了 PPT 课件，请用原画锁定模式导入，保留我的演讲者备注并自动补全重点聚光框，先用免费语音试听。">
+            <strong>📊 PPT 原画锁稿课程视频</strong>
+            <span>上传 .pptx 或幻灯片 .pdf，保留原版排版与备注讲稿，自动精准聚光标注重点。</span>
+          </button>
+          <button type="button" class="chat-starter-card" data-chat-starter="你好，介绍一下你现在支持哪些 Skill 工作流包，以及怎么用我的克隆声音录制视频？">
+            <strong>🎙️ 查看 Skill 与个人声音克隆</strong>
+            <span>了解当前已安装的制作 Skill 与免费 / 豆包 / 个人声音克隆配置方式。</span>
+          </button>
+        </div>
+      </div>`;
+    box.querySelectorAll("[data-chat-starter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("chat-input").value = btn.dataset.chatStarter;
+        $("chat-input").focus();
+      });
+    });
+    return;
+  }
+
+  box.innerHTML = msgs
+    .map((m) => {
+      const attHtml = (m.attachments || []).length
+        ? `<div class="chat-msg-attachments">${m.attachments
+            .map((a) => `<span class="badge">📎 ${esc(a.name)}</span>`)
+            .join("")}</div>`
+        : "";
+      const cardsHtml = (m.cards || []).map(renderChatCardHTML).join("");
+      const actsHtml = (m.actions || []).length
+        ? `<div class="chat-actions-row">${m.actions
+            .map(
+              (act, i) =>
+                `<button type="button" class="btn btn-secondary btn-sm" data-chat-act-msg="${esc(m.id)}" data-chat-act-idx="${i}">${esc(act.label)}</button>`
+            )
+            .join("")}</div>`
+        : "";
+      const bubbleContent = m.role === "assistant" ? renderSafeMarkdown(m.content) : esc(m.content).replace(/\n/g, "<br/>");
+      return `
+        <div class="chat-msg is-${esc(m.role)}">
+          ${attHtml}
+          <div class="chat-bubble">${bubbleContent}</div>
+          ${cardsHtml}
+          ${actsHtml}
+        </div>`;
+    })
+    .join("");
+
+  // Wire action chips & live task cards
+  box.querySelectorAll("[data-chat-act-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msg = msgs.find((x) => x.id === btn.dataset.chatActMsg);
+      const act = msg?.actions?.[Number(btn.dataset.chatActIdx)];
+      if (!act) return;
+      if (act.action === "open_project" && act.slug) {
+        openProjectWorkspace(act.slug).catch((e) => showToast(e.message, "err"));
+      } else if (act.action === "send_prompt" && act.prompt) {
+        $("chat-input").value = act.prompt;
+        submitChatMessage();
+      } else if (act.action === "fill_prompt" && act.prompt) {
+        $("chat-input").value = act.prompt;
+        $("chat-input").focus();
+      } else if (act.action === "goto_view" && act.view) {
+        switchView(act.view);
+      }
+    });
+  });
+
+  box.querySelectorAll("[data-chat-inspect-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tid = btn.dataset.chatInspectTask;
+      switchView("tasks", { skipFetch: true });
+      loadTasks().then(() => openTaskDetailDrawer(tid)).catch(() => {});
+    });
+  });
+
+  box.querySelectorAll("[data-chat-task-card]").forEach((el) => {
+    attachChatTaskCardLive(el, el.dataset.chatTaskCard, el.dataset.chatTaskSlug);
+  });
+
+  box.scrollTop = box.scrollHeight;
+}
+
+async function submitChatMessage(e = null) {
+  if (e) e.preventDefault();
+  if (state.chatBusy) return;
+  const input = $("chat-input");
+  const text = input.value.trim();
+  const files = [...state.chatPendingFiles];
+  if (!text && !files.length) return;
+
+  if (!state.activeChatId) {
+    await createNewChatSession();
+  }
+
+  state.chatBusy = true;
+  const sendBtn = $("btn-chat-send");
+  sendBtn.disabled = true;
+  sendBtn.textContent = "制片执行中...";
+  try {
+    let res;
+    const chosenSkill = $("chat-skill-select")?.value || "auto";
+    if (files.length) {
+      const fd = new FormData();
+      fd.append("message", text);
+      fd.append("skill_id", chosenSkill);
+      if (state.activeChatSession?.project_slug) {
+        fd.append("project_slug", state.activeChatSession.project_slug);
+      }
+      for (const f of files) fd.append("files", f);
+      res = await api(`/api/chat/sessions/${encodeURIComponent(state.activeChatId)}/messages`, {
+        method: "POST",
+        body: fd,
+      });
+    } else {
+      res = await api(`/api/chat/sessions/${encodeURIComponent(state.activeChatId)}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: text,
+          skill_id: chosenSkill,
+          project_slug: state.activeChatSession?.project_slug || "",
+        }),
+      });
+    }
+    input.value = "";
+    state.chatPendingFiles = [];
+    renderChatAttachmentsBar();
+    state.activeChatSession = res.session;
+    state.chatLinkedProject = res.linked_project || null;
+
+    const [sessList, projData] = await Promise.all([api("/api/chat/sessions"), api("/api/projects")]);
+    state.chatSessions = sessList.sessions || [];
+    state.projects = projData.projects || [];
+    renderChatSessionsRail();
+    renderChatHeader();
+    renderChatMessages();
+    loadDashboard().catch(() => {});
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    state.chatBusy = false;
+    sendBtn.disabled = false;
+    sendBtn.textContent = "发送指令 ↑";
+  }
+}
+
+/* ============================================================
+   VIEW 3: Task Queue (Project-Grouped + On-Demand Drill-Down Drawer)
    ============================================================ */
 async function loadTasks() {
   const qs = new URLSearchParams();
   if (state.taskStatusFilter) qs.set("status", state.taskStatusFilter);
   if (state.taskKindFilter) qs.set("kind", state.taskKindFilter);
-  qs.set("limit", "100");
+  if (state.taskProjectFilter) qs.set("slug", state.taskProjectFilter);
+  if (state.taskProjectSearch.trim()) qs.set("q", state.taskProjectSearch.trim());
+  qs.set("limit", "150");
   const data = await api(`/api/tasks?${qs.toString()}`);
   state.tasks = data.tasks || [];
+  state.taskGroups = data.groups || [];
+  state.taskProjectsList = data.projects || [];
   state.taskStats = data.stats || {};
   updateSidebarBadges({ runningTasks: state.taskStats.active || 0 });
-  renderTasksTable();
+  populateTaskProjectSelect();
+  renderTaskProjectGroups();
 
-  if (state.selectedTaskId) {
-    const match = state.tasks.find((t) => t.id === state.selectedTaskId);
-    if (match) selectTaskRow(match);
-    else {
-      try {
-        const fetched = await api(`/api/tasks/${encodeURIComponent(state.selectedTaskId)}`);
-        selectTaskRow(fetched);
-      } catch {
-        clearTaskDetail();
-      }
-    }
-  } else if (state.tasks.length) {
-    selectTaskRow(state.tasks[0]);
-  } else {
-    clearTaskDetail();
+  // Keep drill-down drawer closed unless explicitly opened by user clicking "详情"
+  if (!state.taskDrawerOpen) {
+    closeTaskDetailDrawer();
   }
 }
 
-function renderTasksTable() {
-  const tbody = $("tasks-table-body");
-  $("tasks-total-badge").textContent = `${state.tasks.length} 条作业`;
-  if (!state.tasks.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="data-table-empty">暂无匹配的后台作业记录</td></tr>`;
+function populateTaskProjectSelect() {
+  const sel = $("task-project-filter");
+  if (!sel) return;
+  const slugs = new Set([...state.taskProjectsList, ...state.taskGroups.map((g) => g.slug).filter((s) => s && s !== "_system")]);
+  const prev = state.taskProjectFilter || "";
+  sel.innerHTML =
+    `<option value="">全部项目</option>` +
+    [...slugs]
+      .sort()
+      .map((slug) => `<option value="${esc(slug)}">${esc(slug)}</option>`)
+      .join("");
+  sel.value = slugs.has(prev) ? prev : "";
+}
+
+function renderTaskProjectGroups() {
+  const container = $("tasks-project-groups");
+  if (!container) return;
+  $("tasks-total-badge").textContent = `${state.taskGroups.length} 个项目 · ${state.tasks.length} 条作业`;
+
+  if (!state.taskGroups.length) {
+    container.innerHTML = `<div class="dash-empty" style="padding:36px 20px;">暂无匹配的项目后台作业记录</div>`;
     return;
   }
-  tbody.innerHTML = state.tasks
-    .map((t) => {
-      const km = TASK_KIND_META[t.kind] || { label: t.kind, cls: "" };
-      const sm = TASK_STATUS_META[t.status] || { label: t.status, cls: "" };
-      const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
-      const fillCls = t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : t.status === "cancelled" ? "is-warn" : "";
-      const isBusy = t.status === "running" || t.status === "queued";
+
+  container.innerHTML = state.taskGroups
+    .map((grp) => {
+      const osm = TASK_STATUS_META[grp.overall_status] || { label: grp.overall_status || "-", cls: "" };
+      const ptMeta = PROJECT_TYPE_META[grp.project_type] || null;
+      const rowsHtml = (grp.tasks || [])
+        .map((t) => {
+          const km = TASK_KIND_META[t.kind] || { label: t.kind, cls: "" };
+          const sm = TASK_STATUS_META[t.status] || { label: t.status, cls: "" };
+          const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
+          const fillCls = t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : t.status === "cancelled" ? "is-warn" : "";
+          const isBusy = t.status === "running" || t.status === "queued";
+          return `
+            <tr class="${state.taskDrawerOpen && t.id === state.selectedTaskId ? "is-selected" : ""}" data-task-row="${esc(t.id)}">
+              <td><span class="badge ${km.cls}">${esc(km.label)}</span></td>
+              <td class="cell-truncate" title="${esc(t.step_label || t.title)}">${esc(t.step_label || t.title || "-")}</td>
+              <td style="width:165px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div class="progress-track" style="flex:1;height:6px;"><div class="progress-fill ${fillCls}" style="width:${pct}%"></div></div>
+                  <span class="mono" style="font-size:11.5px;min-width:34px;text-align:right;">${pct}%</span>
+                </div>
+              </td>
+              <td><span class="badge ${sm.cls}">${esc(sm.label)}</span></td>
+              <td class="mono" style="font-size:12px;">${formatDuration(t.created_at, t.finished_at)}</td>
+              <td class="mono muted" style="font-size:11.5px;">${formatTs(t.created_at)}</td>
+              <td style="width:132px;">
+                <div class="btn-group">
+                  ${isBusy ? `<button type="button" class="btn btn-danger btn-sm" data-task-cancel="${esc(t.id)}">取消</button>` : ""}
+                  <button type="button" class="btn btn-secondary btn-sm" data-task-view="${esc(t.id)}">详情</button>
+                </div>
+              </td>
+            </tr>`;
+        })
+        .join("");
+
       return `
-        <tr class="${t.id === state.selectedTaskId ? "is-selected" : ""}" data-task-row="${esc(t.id)}">
-          <td><span class="badge ${km.cls}">${esc(km.label)}</span></td>
-          <td class="mono">${esc(t.slug || "-")}</td>
-          <td class="cell-truncate" title="${esc(t.step_label || t.title)}">${esc(t.step_label || t.title || "-")}</td>
-          <td>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <div class="progress-track" style="flex:1;height:6px;"><div class="progress-fill ${fillCls}" style="width:${pct}%"></div></div>
-              <span class="mono" style="font-size:11.5px;min-width:34px;text-align:right;">${pct}%</span>
+        <article class="task-project-card" data-task-project-group="${esc(grp.slug)}">
+          <div class="task-project-head">
+            <div class="task-project-head-left">
+              <span class="task-project-title">${esc(grp.project_title || grp.slug)}</span>
+              <span class="mono muted" style="font-size:12px;">${esc(grp.slug)}</span>
+              ${ptMeta ? `<span class="badge ${ptMeta.cls}">${esc(ptMeta.label)}</span>` : ""}
+              ${grp.skill_id ? `<span class="badge">Skill: ${esc(grp.skill_id)}</span>` : ""}
+              <span class="badge ${osm.cls}">${esc(osm.label)}</span>
             </div>
-          </td>
-          <td><span class="badge ${sm.cls}">${esc(sm.label)}</span></td>
-          <td class="mono" style="font-size:12px;">${formatDuration(t.created_at, t.finished_at)}</td>
-          <td>
-            <div class="btn-group">
-              ${isBusy ? `<button type="button" class="btn btn-danger btn-sm" data-task-cancel="${esc(t.id)}">取消</button>` : ""}
-              <button type="button" class="btn btn-ghost btn-sm" data-task-view="${esc(t.id)}">日志</button>
+            <div class="task-project-head-right">
+              <span class="muted" style="font-size:12px;">
+                共 ${grp.counts.total} 项（成功 ${grp.counts.succeeded}${grp.counts.failed ? ` · 失败 ${grp.counts.failed}` : ""}${grp.counts.active ? ` · 运行中 ${grp.counts.active}` : ""}）
+              </span>
+              ${grp.project_exists ? `<button type="button" class="btn btn-ghost btn-sm" data-group-open-project="${esc(grp.slug)}">打开项目 →</button>` : ""}
             </div>
-          </td>
-        </tr>`;
+          </div>
+          <div class="data-table-wrap">
+            <table class="data-table" aria-label="项目 ${esc(grp.slug)} 的具体作业列表">
+              <thead>
+                <tr>
+                  <th style="width:118px;">作业类型</th>
+                  <th>当前阶段 / 摘要</th>
+                  <th style="width:165px;">执行进度</th>
+                  <th style="width:88px;">状态</th>
+                  <th style="width:84px;">耗时</th>
+                  <th style="width:130px;">发起时间</th>
+                  <th style="width:132px;">操作</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </article>`;
     })
     .join("");
 
-  tbody.querySelectorAll("[data-task-row]").forEach((tr) => {
-    tr.addEventListener("click", () => {
-      const task = state.tasks.find((item) => item.id === tr.dataset.taskRow);
-      if (task) selectTaskRow(task);
+  container.querySelectorAll("[data-task-view]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openTaskDetailDrawer(btn.dataset.taskView);
     });
   });
-  tbody.querySelectorAll("[data-task-cancel]").forEach((btn) => {
+  container.querySelectorAll("[data-task-cancel]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       cancelTaskById(btn.dataset.taskCancel);
     });
   });
+  container.querySelectorAll("[data-group-open-project]").forEach((btn) => {
+    btn.addEventListener("click", () => openProjectWorkspace(btn.dataset.groupOpenProject));
+  });
 }
 
-function clearTaskDetail() {
+function closeTaskDetailDrawer() {
   if (state.taskDetailES) {
     state.taskDetailES.close();
     state.taskDetailES = null;
   }
+  state.taskDrawerOpen = false;
   state.selectedTaskId = "";
-  $("task-detail-empty").hidden = false;
-  $("task-detail-body").hidden = true;
-  $("btn-task-cancel-detail").hidden = true;
-  $("btn-task-open-project").hidden = true;
+  const drawer = $("task-detail-drawer");
+  const backdrop = $("task-detail-backdrop");
+  if (drawer) drawer.hidden = true;
+  if (backdrop) backdrop.hidden = true;
+  document.querySelectorAll("#tasks-project-groups tr[data-task-row]").forEach((tr) => tr.classList.remove("is-selected"));
+}
+
+function levelBadgeClass(lv) {
+  if (lv === "ERROR") return "badge-err";
+  if (lv === "WARN") return "badge-warn";
+  return "badge-accent";
 }
 
 function renderTaskDetailDrawer(task) {
-  $("task-detail-empty").hidden = true;
-  $("task-detail-body").hidden = false;
+  const drawer = $("task-detail-drawer");
+  const backdrop = $("task-detail-backdrop");
+  if (drawer) drawer.hidden = false;
+  if (backdrop) backdrop.hidden = false;
+
   const km = TASK_KIND_META[task.kind] || { label: task.kind, cls: "" };
   const sm = TASK_STATUS_META[task.status] || { label: task.status, cls: "" };
   const pct = Math.max(0, Math.min(100, Number(task.progress_pct || 0)));
@@ -2724,42 +3229,81 @@ function renderTaskDetailDrawer(task) {
   logEl.textContent = (task.logs || []).join("\n") || "暂无执行日志...";
   logEl.scrollTop = logEl.scrollHeight;
 
+  const opsBox = $("task-detail-ops-logs");
+  const opsEntries = (task.ops_logs && task.ops_logs.length ? task.ops_logs : task.project_ops_logs) || [];
+  if (!opsEntries.length) {
+    opsBox.innerHTML = `<div class="muted" style="font-size:12px;">暂无关联系统审计日志</div>`;
+  } else {
+    opsBox.innerHTML = opsEntries
+      .slice(0, 30)
+      .map(
+        (entry) => `
+        <div class="ops-drill-item">
+          <div class="ops-drill-head">
+            <span class="badge ${levelBadgeClass(entry.level)}">${esc(entry.level)}</span>
+            <span class="badge mono">${esc(entry.module)}</span>
+            <span class="mono muted">${formatTs(entry.ts)}</span>
+            ${entry.duration_ms != null ? `<span class="mono muted">${entry.duration_ms}ms</span>` : ""}
+          </div>
+          <div>${esc(entry.message || "")}</div>
+          ${
+            entry.detail
+              ? `<details style="margin-top:4px;"><summary class="muted" style="cursor:pointer;">展开脱敏载荷</summary><pre class="ops-drill-detail">${esc(
+                  JSON.stringify(entry.detail, null, 2)
+                )}</pre></details>`
+              : ""
+          }
+        </div>`
+      )
+      .join("");
+  }
+
   const isBusy = task.status === "running" || task.status === "queued";
   $("btn-task-cancel-detail").hidden = !isBusy;
   $("btn-task-cancel-detail").disabled = Boolean(task.cancel_requested);
   $("btn-task-open-project").hidden = !task.slug;
 }
 
-function selectTaskRow(task) {
-  state.selectedTaskId = task.id;
-  document.querySelectorAll("#tasks-table-body tr").forEach((tr) => {
-    tr.classList.toggle("is-selected", tr.dataset.taskRow === task.id);
+async function openTaskDetailDrawer(taskId) {
+  state.selectedTaskId = taskId;
+  state.taskDrawerOpen = true;
+  document.querySelectorAll("#tasks-project-groups tr[data-task-row]").forEach((tr) => {
+    tr.classList.toggle("is-selected", tr.dataset.taskRow === taskId);
   });
-  renderTaskDetailDrawer(task);
 
-  if (state.taskDetailES) {
-    state.taskDetailES.close();
-    state.taskDetailES = null;
-  }
-  if (task.status === "running" || task.status === "queued") {
-    const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events`);
-    state.taskDetailES = es;
-    es.onmessage = (event) => {
-      const updated = JSON.parse(event.data);
-      const idx = state.tasks.findIndex((t) => t.id === updated.id);
-      if (idx >= 0) state.tasks[idx] = updated;
-      renderTasksTable();
-      if (state.selectedTaskId === updated.id) renderTaskDetailDrawer(updated);
-      if (updated.status === "succeeded" || updated.status === "failed" || updated.status === "cancelled") {
+  try {
+    const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    renderTaskDetailDrawer(task);
+
+    if (state.taskDetailES) {
+      state.taskDetailES.close();
+      state.taskDetailES = null;
+    }
+    if (task.status === "running" || task.status === "queued") {
+      const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events`);
+      state.taskDetailES = es;
+      es.onmessage = (event) => {
+        const updated = JSON.parse(event.data);
+        const idx = state.tasks.findIndex((t) => t.id === updated.id);
+        if (idx >= 0) state.tasks[idx] = updated;
+        if (state.taskDrawerOpen && state.selectedTaskId === updated.id) {
+          renderTaskDetailDrawer({ ...task, ...updated });
+        }
+        if (updated.status === "succeeded" || updated.status === "failed" || updated.status === "cancelled") {
+          es.close();
+          state.taskDetailES = null;
+          loadTasks().catch(() => {});
+          loadDashboard().catch(() => {});
+        }
+      };
+      es.onerror = () => {
         es.close();
         state.taskDetailES = null;
-        loadDashboard().catch(() => {});
-      }
-    };
-    es.onerror = () => {
-      es.close();
-      state.taskDetailES = null;
-    };
+      };
+    }
+  } catch (err) {
+    closeTaskDetailDrawer();
+    showToast(err.message, "err");
   }
 }
 
@@ -3236,11 +3780,8 @@ function renderModelsView() {
 async function loadSkills() {
   const data = await api("/api/skills");
   state.skills = data.skills || [];
+  populateSkillSelects();
   renderSkillsList();
-  if (state.skillCreateMode) {
-    renderSkillDetailPanel();
-    return;
-  }
   if (state.selectedSkillId && state.skills.some((s) => s.id === state.selectedSkillId)) {
     await selectSkillCard(state.selectedSkillId);
   } else if (state.skills.length) {
@@ -3263,12 +3804,12 @@ function renderSkillsList() {
   box.innerHTML = state.skills
     .map((sk) => {
       const isBuiltin = Boolean(sk.is_builtin);
-      const selected = !state.skillCreateMode && sk.id === state.selectedSkillId;
+      const selected = sk.id === state.selectedSkillId;
       return `
         <button type="button" class="skill-card ${selected ? "is-selected" : ""}" data-skill-id="${esc(sk.id)}">
           <div class="skill-card-head">
             <span class="skill-card-title">${esc(sk.name || sk.id)}</span>
-            <span class="badge ${isBuiltin ? "badge-accent" : "badge-ok"}">${isBuiltin ? "内置" : "自定义"}</span>
+            <span class="badge ${isBuiltin ? "badge-accent" : "badge-ok"}">${isBuiltin ? "内置" : "上传"}</span>
           </div>
           <div class="mono muted" style="margin:0;font-size:11.5px;">${esc(sk.id)} · v${esc(sk.version)}</div>
           <div class="skill-card-desc">${esc(sk.description || "")}</div>
@@ -3277,16 +3818,12 @@ function renderSkillsList() {
     .join("");
 
   box.querySelectorAll("[data-skill-id]").forEach((card) => {
-    card.addEventListener("click", () => {
-      state.skillCreateMode = false;
-      selectSkillCard(card.dataset.skillId);
-    });
+    card.addEventListener("click", () => selectSkillCard(card.dataset.skillId));
   });
 }
 
 async function selectSkillCard(skillId) {
   state.selectedSkillId = skillId;
-  state.skillCreateMode = false;
   renderSkillsList();
   try {
     const detail = await api(`/api/skills/${encodeURIComponent(skillId)}`);
@@ -3297,86 +3834,9 @@ async function selectSkillCard(skillId) {
   }
 }
 
-function openNewSkillEditor() {
-  state.skillCreateMode = true;
-  state.skillMode = "edit";
-  renderSkillsList();
-  renderSkillDetailPanel();
-  $("skill-edit-id").focus();
-}
-
-function populateSkillEditorForm(detail, isCreate) {
-  const idInput = $("skill-edit-id");
-  idInput.value = isCreate ? "" : detail.id || "";
-  idInput.readOnly = !isCreate;
-  idInput.disabled = !isCreate;
-
-  $("skill-edit-name").value = isCreate ? "" : detail.name || detail.id || "";
-  $("skill-edit-version").value = isCreate ? "1.0.0" : detail.version || "1.0.0";
-  $("skill-edit-desc").value = isCreate ? "" : detail.description || "";
-  $("skill-edit-exts").value = isCreate ? "md, pdf" : (detail.inputs?.accepted || []).join(", ");
-
-  const visualSel = $("skill-edit-visual-lock");
-  const visualVal = isCreate ? "generated_from_templates" : detail.constraints?.source_visual || "generated_from_templates";
-  if (![...visualSel.options].some((o) => o.value === visualVal)) {
-    const opt = document.createElement("option");
-    opt.value = visualVal;
-    opt.textContent = visualVal;
-    visualSel.appendChild(opt);
-  }
-  visualSel.value = visualVal;
-
-  const narSel = $("skill-edit-narration-lock");
-  const narVal = isCreate ? "creative_with_evidence" : detail.constraints?.narration || "creative_with_evidence";
-  if (![...narSel.options].some((o) => o.value === narVal)) {
-    const opt = document.createElement("option");
-    opt.value = narVal;
-    opt.textContent = narVal;
-    narSel.appendChild(opt);
-  }
-  narSel.value = narVal;
-
-  const allowedTools = new Set(
-    isCreate ? ["ingest_docs", "direct_script", "polish_narration", "synthesize_audio", "build_timeline", "render", "qa"] : detail.tools?.allow || []
-  );
-  const allTools = [...new Set([...SKILL_TOOL_OPTIONS, ...allowedTools])];
-  $("skill-edit-tools-grid").innerHTML = allTools
-    .map(
-      (tool) => `
-      <label class="skill-check-pill">
-        <input type="checkbox" name="skill-tool" value="${esc(tool)}" ${allowedTools.has(tool) ? "checked" : ""} />
-        <span>${esc(tool)}</span>
-      </label>`
-    )
-    .join("");
-
-  const currentGates = isCreate ? ["synchronized_cues", "layout_integrity", "full_decode"] : detail.quality_gates || [];
-  const standardGateSet = new Set(SKILL_GATE_OPTIONS);
-  const selectedGates = new Set(currentGates);
-  const extraGates = currentGates.filter((g) => !standardGateSet.has(g));
-
-  $("skill-edit-gates-grid").innerHTML = SKILL_GATE_OPTIONS.map(
-    (gate) => `
-      <label class="skill-check-pill">
-        <input type="checkbox" name="skill-gate" value="${esc(gate)}" ${selectedGates.has(gate) ? "checked" : ""} />
-        <span>${esc(gate)}</span>
-      </label>`
-  ).join("");
-  $("skill-edit-gates-extra").value = extraGates.join(", ");
-
-  $("skill-edit-markdown").value = isCreate
-    ? "# 自定义 Skill 制作规范\n\n## 适用场景\n- 描述该工作流包的目标输入与成片风格。\n\n## 讲稿与画面要求\n- 保持结构清晰，每句字幕控制在 24 字以内。\n"
-    : detail.guide_markdown || "";
-
-  const isBuiltin = !isCreate && Boolean(detail.is_builtin);
-  $("btn-delete-skill").hidden = isCreate || isBuiltin;
-  $("skill-builtin-notice").hidden = !isBuiltin;
-}
-
 function renderSkillDetailPanel() {
-  const isCreate = state.skillCreateMode;
   const detail = state.selectedSkillDetail;
-  if (!isCreate && !detail) {
+  if (!detail) {
     $("skill-detail-empty").hidden = false;
     $("skill-detail-body").hidden = true;
     return;
@@ -3385,130 +3845,60 @@ function renderSkillDetailPanel() {
   $("skill-detail-empty").hidden = true;
   $("skill-detail-body").hidden = false;
 
-  if (isCreate) {
-    $("skill-detail-name").textContent = "新建自定义 Skill";
-    $("skill-detail-origin-badge").textContent = "自定义";
-    $("skill-detail-origin-badge").className = "badge badge-ok";
-    $("skill-detail-version").textContent = "v1.0.0";
-    $("skill-detail-id-line").textContent = "保存后将在 skills/<id>/ 下生成 skill.yaml 与 SKILL.md";
-    state.skillMode = "edit";
-    ctrls.skillMode.setValue("edit");
-    $("skill-preview-pane").hidden = true;
-    $("skill-editor-pane").hidden = false;
-    populateSkillEditorForm({}, true);
-    return;
-  }
-
   const isBuiltin = Boolean(detail.is_builtin);
   $("skill-detail-name").textContent = detail.name || detail.id;
-  $("skill-detail-origin-badge").textContent = isBuiltin ? "内置" : "自定义";
+  $("skill-detail-origin-badge").textContent = isBuiltin ? "内置" : "已上传";
   $("skill-detail-origin-badge").className = `badge ${isBuiltin ? "badge-accent" : "badge-ok"}`;
   $("skill-detail-version").textContent = `v${detail.version}`;
   $("skill-detail-id-line").textContent = `ID: ${detail.id}`;
-  ctrls.skillMode.setValue(state.skillMode);
+  $("btn-delete-skill").hidden = isBuiltin;
+  $("skill-builtin-notice").hidden = !isBuiltin;
 
-  const isEdit = state.skillMode === "edit";
-  $("skill-preview-pane").hidden = isEdit;
-  $("skill-editor-pane").hidden = !isEdit;
-
-  if (isEdit) {
-    populateSkillEditorForm(detail, false);
-  } else {
-    $("skill-detail-desc").textContent = detail.description || "暂无简介";
-    const exts = (detail.inputs?.accepted || []).map((e) => `<span class="badge mono">.${esc(e)}</span>`).join("");
-    $("skill-detail-constraints").innerHTML = `
-      <span class="badge badge-warn">原画策略：${esc(detail.constraints?.source_visual || "-")}</span>
-      <span class="badge badge-ok">讲稿策略：${esc(detail.constraints?.narration || "-")}</span>
-      ${exts}
-    `;
-    $("skill-detail-workflow").innerHTML = (detail.workflow || []).length
-      ? (detail.workflow || [])
-          .map((step, i) => `${i > 0 ? `<span class="stage-step-arrow">→</span>` : ""}<span class="workflow-node">${esc(step.id)} (${esc(step.tool)})</span>`)
-          .join("")
-      : `<span class="muted">按工具白名单自动编排</span>`;
-    const gatesHtml = (detail.quality_gates || []).map((g) => `<span class="badge badge-ok">✓ ${esc(g)}</span>`).join("");
-    const toolsHtml = (detail.tools?.allow || []).map((t) => `<span class="badge mono">${esc(t)}</span>`).join("");
-    $("skill-detail-gates").innerHTML = `${gatesHtml}${toolsHtml}`;
-    $("skill-detail-markdown").innerHTML = renderSafeMarkdown(detail.guide_markdown || "");
-  }
+  $("skill-detail-desc").textContent = detail.description || "暂无简介";
+  const exts = (detail.inputs?.accepted || []).map((e) => `<span class="badge mono">.${esc(e)}</span>`).join("");
+  $("skill-detail-constraints").innerHTML = `
+    <span class="badge badge-warn">原画策略：${esc(detail.constraints?.source_visual || "-")}</span>
+    <span class="badge badge-ok">讲稿策略：${esc(detail.constraints?.narration || "-")}</span>
+    ${exts}
+  `;
+  $("skill-detail-workflow").innerHTML = (detail.workflow || []).length
+    ? (detail.workflow || [])
+        .map((step, i) => `${i > 0 ? `<span class="stage-step-arrow">→</span>` : ""}<span class="workflow-node">${esc(step.id)} (${esc(step.tool)})</span>`)
+        .join("")
+    : `<span class="muted">按工具白名单自动编排</span>`;
+  const gatesHtml = (detail.quality_gates || []).map((g) => `<span class="badge badge-ok">✓ ${esc(g)}</span>`).join("");
+  const toolsHtml = (detail.tools?.allow || []).map((t) => `<span class="badge mono">${esc(t)}</span>`).join("");
+  $("skill-detail-gates").innerHTML = `${gatesHtml}${toolsHtml}`;
+  $("skill-detail-markdown").innerHTML = renderSafeMarkdown(detail.guide_markdown || "");
 }
 
-async function submitSkillEditorForm(e) {
+async function submitUploadSkillForm(e) {
   e.preventDefault();
-  const isCreate = state.skillCreateMode;
-  const skillId = isCreate ? $("skill-edit-id").value.trim() : state.selectedSkillDetail?.id;
-  if (!skillId) {
-    showToast("请填写合法的 Skill ID（如 product-launch）", "warn");
+  const input = $("upload-skill-files");
+  const files = [...(input.files || [])];
+  if (!files.length) {
+    showToast("请选择要上传的 .zip Skill 包或 skill.yaml 文件", "warn");
     return;
   }
-
-  const exts = $("skill-edit-exts")
-    .value.split(/[,，\s]+/)
-    .map((s) => s.trim().replace(/^\./, "").toLowerCase())
-    .filter(Boolean);
-  const tools = [...document.querySelectorAll('#skill-edit-tools-grid input[name="skill-tool"]:checked')].map((i) => i.value);
-  const checkedGates = [...document.querySelectorAll('#skill-edit-gates-grid input[name="skill-gate"]:checked')].map((i) => i.value);
-  const extraGates = $("skill-edit-gates-extra")
-    .value.split(/[,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const qualityGates = [...new Set([...checkedGates, ...extraGates])];
-
-  const baseDetail = !isCreate && state.selectedSkillDetail ? state.selectedSkillDetail : {};
-  const defaultWorkflow = [
-    { id: "ingest", tool: tools.includes("parse_ppt") ? "parse_ppt" : "ingest_docs", depends_on: [] },
-    { id: "audio", tool: "synthesize_audio", depends_on: ["ingest"] },
-    { id: "render", tool: "render", depends_on: ["audio"] },
-    { id: "qa", tool: "qa", depends_on: ["render"] },
-  ];
-
-  const payload = {
-    id: skillId,
-    name: $("skill-edit-name").value.trim() || skillId,
-    version: $("skill-edit-version").value.trim() || "1.0.0",
-    description: $("skill-edit-desc").value.trim() || "自定义视频生产工作流包",
-    inputs: {
-      accepted: exts,
-      requirements: baseDetail.inputs?.requirements || ["audience", "language", "aspect_ratio"],
-    },
-    constraints: {
-      source_visual: $("skill-edit-visual-lock").value,
-      narration: $("skill-edit-narration-lock").value,
-      external_upload: baseDetail.constraints?.external_upload || "deny_by_default",
-    },
-    tools: { allow: tools },
-    workflow: baseDetail.workflow?.length ? baseDetail.workflow : defaultWorkflow,
-    outputs: baseDetail.outputs?.length ? baseDetail.outputs : ["mp4", "srt", "project", "qa_report"],
-    quality_gates: qualityGates,
-    guide_markdown: $("skill-edit-markdown").value,
-  };
-
-  const btn = $("btn-save-skill");
+  const btn = $("btn-submit-upload-skill");
   btn.disabled = true;
-  btn.textContent = "保存中...";
+  btn.textContent = "校验并安装中...";
   try {
-    const saved = isCreate
-      ? await api("/api/skills", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        })
-      : await api(`/api/skills/${encodeURIComponent(skillId)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-    state.skillCreateMode = false;
+    const fd = new FormData();
+    for (const f of files) fd.append("files", f);
+    fd.append("overwrite", $("upload-skill-overwrite").checked ? "true" : "false");
+    const saved = await api("/api/skills/upload", { method: "POST", body: fd });
+    $("upload-skill-dialog").close();
+    input.value = "";
     state.selectedSkillId = saved.id;
     state.selectedSkillDetail = saved;
-    state.skillMode = "preview";
     await loadSkills();
-    showToast(isCreate ? `已新建自定义 Skill：${saved.name}` : `已保存 Skill 规范：${saved.name}`, "ok");
+    showToast(`已成功上传并安装 Skill：${saved.name} (${saved.id})`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {
     btn.disabled = false;
-    btn.textContent = "保存 Skill";
+    btn.textContent = "校验并安装 Skill";
   }
 }
 
@@ -3516,9 +3906,9 @@ async function deleteActiveCustomSkill() {
   const detail = state.selectedSkillDetail;
   if (!detail || detail.is_builtin) return;
   const ok = await confirmDialog({
-    title: `删除自定义 Skill「${detail.name || detail.id}」？`,
-    message: `将永久删除 skills/${detail.id}/ 下的规范文件，此操作不可恢复。`,
-    confirmLabel: "确认删除",
+    title: `卸载自定义 Skill「${detail.name || detail.id}」？`,
+    message: `将永久移除 skills/${detail.id}/ 下的工作流包文件，此操作不可恢复。`,
+    confirmLabel: "确认卸载",
     danger: true,
   });
   if (!ok) return;
@@ -3526,118 +3916,11 @@ async function deleteActiveCustomSkill() {
     await api(`/api/skills/${encodeURIComponent(detail.id)}`, { method: "DELETE" });
     state.selectedSkillId = "";
     state.selectedSkillDetail = null;
-    state.skillMode = "preview";
     await loadSkills();
-    showToast(`已删除自定义 Skill：${detail.id}`, "ok");
+    showToast(`已卸载自定义 Skill：${detail.id}`, "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
-}
-
-/* ============================================================
-   VIEW 7: Run Logs
-   ============================================================ */
-async function loadLogs() {
-  const qs = new URLSearchParams();
-  if (state.logLevelFilter) qs.set("level", state.logLevelFilter);
-  if (state.logModuleFilter) qs.set("module", state.logModuleFilter);
-  if (state.logSearch.trim()) qs.set("q", state.logSearch.trim());
-  qs.set("limit", "200");
-  const data = await api(`/api/logs?${qs.toString()}`);
-  state.logs = data.items || [];
-  state.logStats = data.stats || { INFO: 0, WARN: 0, ERROR: 0 };
-  if (!state.logLevelFilter && !state.logModuleFilter && !state.logSearch.trim()) {
-    updateSidebarBadges({ errorLogs: state.logStats.ERROR || 0 });
-  }
-  renderLogsTable();
-
-  if (state.selectedLogId) {
-    const match = state.logs.find((it) => it.id === state.selectedLogId);
-    if (match) selectLogEntry(match.id);
-    else if (state.logs.length) selectLogEntry(state.logs[0].id);
-    else clearLogDetail();
-  } else if (state.logs.length) {
-    selectLogEntry(state.logs[0].id);
-  } else {
-    clearLogDetail();
-  }
-}
-
-function levelBadgeClass(lv) {
-  if (lv === "ERROR") return "badge-err";
-  if (lv === "WARN") return "badge-warn";
-  return "badge-accent";
-}
-
-function renderLogsTable() {
-  const tbody = $("logs-table-body");
-  if (!state.logs.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="data-table-empty">暂无匹配的运行日志</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = state.logs
-    .map(
-      (item) => `
-      <tr class="${item.id === state.selectedLogId ? "is-selected" : ""}" data-log-id="${esc(item.id)}">
-        <td class="mono" style="font-size:12px;">${formatTs(item.ts)}</td>
-        <td><span class="badge ${levelBadgeClass(item.level)}">${esc(item.level)}</span></td>
-        <td><span class="badge mono">${esc(item.module)}</span></td>
-        <td class="mono" style="font-size:12px;">${esc(item.project || "-")}</td>
-        <td class="cell-truncate" title="${esc(item.message)}">${esc(item.message)}</td>
-        <td class="mono" style="font-size:12px;">${item.duration_ms != null ? `${item.duration_ms}ms` : "-"}</td>
-      </tr>`
-    )
-    .join("");
-
-  tbody.querySelectorAll("[data-log-id]").forEach((tr) => {
-    tr.addEventListener("click", () => selectLogEntry(tr.dataset.logId));
-  });
-}
-
-function clearLogDetail() {
-  state.selectedLogId = "";
-  state.selectedLogDetail = null;
-  $("log-detail-empty").hidden = false;
-  $("log-detail-body").hidden = true;
-  $("btn-copy-log-detail").hidden = true;
-}
-
-async function selectLogEntry(entryId) {
-  state.selectedLogId = entryId;
-  document.querySelectorAll("#logs-table-body tr").forEach((tr) => {
-    tr.classList.toggle("is-selected", tr.dataset.logId === entryId);
-  });
-  let entry = state.logs.find((it) => it.id === entryId);
-  try {
-    entry = await api(`/api/logs/${encodeURIComponent(entryId)}`);
-  } catch {}
-  if (!entry) return;
-  state.selectedLogDetail = entry;
-  $("log-detail-empty").hidden = true;
-  $("log-detail-body").hidden = false;
-  $("btn-copy-log-detail").hidden = false;
-
-  $("log-detail-level").textContent = entry.level || "INFO";
-  $("log-detail-level").className = `badge ${levelBadgeClass(entry.level)}`;
-  $("log-detail-module").textContent = entry.module || "system";
-  $("log-detail-message").textContent = entry.message || "-";
-  $("log-detail-id").textContent = entry.id || "-";
-
-  const jobHtml = entry.job_id
-    ? `<button type="button" class="btn-link mono" id="btn-log-jump-task" style="padding:0;">${esc(entry.job_id)} →</button>`
-    : "-";
-  $("log-detail-kv").innerHTML = `
-    <dt>时间戳</dt><dd class="mono">${esc(entry.ts || "-")}</dd>
-    <dt>所属项目</dt><dd class="mono">${esc(entry.project || "-")}</dd>
-    <dt>关联作业</dt><dd>${jobHtml}</dd>
-    <dt>执行耗时</dt><dd class="mono">${entry.duration_ms != null ? `${entry.duration_ms} ms` : "-"}</dd>
-  `;
-  $("btn-log-jump-task")?.addEventListener("click", () => {
-    state.selectedTaskId = entry.job_id;
-    switchView("tasks");
-  });
-
-  $("log-detail-json").textContent = JSON.stringify(entry.detail ?? entry, null, 2);
 }
 
 /* ============================================================
@@ -3672,11 +3955,12 @@ async function deleteProjectWithConfirm(slug) {
 }
 
 async function loadBootstrap() {
-  const [status, projData, voicesData, settingsData] = await Promise.all([
+  const [status, projData, voicesData, settingsData, skillsData] = await Promise.all([
     api("/api/status"),
     api("/api/projects"),
     api("/api/voices"),
     api("/api/settings"),
+    api("/api/skills"),
   ]);
   state.status = status;
   state.projects = projData.projects || [];
@@ -3685,13 +3969,15 @@ async function loadBootstrap() {
   state.qwenPresets = settingsData.qwen_presets || [];
   state.qwenKeyDetected = Boolean(settingsData.qwen_key_detected);
   state.qwenKeySource = settingsData.qwen_key_source || "";
+  state.skills = skillsData.skills || [];
 
   renderEnvStatus();
   populateVoiceSelects();
+  populateSkillSelects();
   renderProjectQuickSelect();
   renderVoicesView();
   renderModelsView();
-  await loadDashboard();
+  await Promise.all([loadDashboard(), loadChatSessions()]);
 }
 
 /* ============================================================
@@ -3710,6 +3996,8 @@ function openNewProjectModal() {
   const dlg = $("new-project-dialog");
   $("new-project-slug").value = "";
   setNewProjectType("ppt");
+  populateSkillSelects();
+  if ($("new-project-skill-select")) $("new-project-skill-select").value = "auto";
   dlg.showModal();
   $("new-project-slug").focus();
 }
@@ -3830,11 +4118,12 @@ function bindEvents() {
     const slug = $("new-project-slug").value.trim();
     if (!slug) return;
     const project_type = state.newProjectType || "ppt";
+    const skill_id = $("new-project-skill-select")?.value || "auto";
     try {
       await api("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug, project_type }),
+        body: JSON.stringify({ slug, project_type, skill_id }),
       });
       $("new-project-dialog").close();
       const listData = await api("/api/projects");
@@ -3844,6 +4133,79 @@ function bindEvents() {
       showToast(`已创建「${PROJECT_TYPE_META[project_type]?.label || project_type}」项目：${slug}`, "ok");
     } catch (err) {
       showToast(err.message, "err");
+    }
+  });
+
+  // Active project Skill binding selector & open-in-chat shortcut
+  $("active-project-skill-select")?.addEventListener("change", async (e) => {
+    if (!state.activeSlug || !state.project) return;
+    const nextSkill = e.target.value;
+    try {
+      const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/meta`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project_type: normalizeProjectType(state.project.project_type, state.project),
+          skill_id: nextSkill,
+        }),
+      });
+      state.project = detail;
+      const listData = await api("/api/projects");
+      state.projects = listData.projects || [];
+      renderProjectWorkspace();
+      showToast(`已更新项目关联 Skill：${detail.skill_id}（${detail.skill_mode === "manual" ? "手动指定" : "自动匹配"}）`, "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
+
+  $("btn-open-project-chat")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const existing = state.chatSessions.find((s) => s.project_slug === state.activeSlug);
+    switchView("chat", { skipFetch: true });
+    if (existing) {
+      await selectChatSession(existing.id);
+    } else {
+      await createNewChatSession({ projectSlug: state.activeSlug, title: state.activeSlug });
+    }
+  });
+
+  // View 0: AI Conversational Video Director bindings
+  $("btn-new-chat")?.addEventListener("click", () =>
+    createNewChatSession().catch((err) => showToast(err.message, "err"))
+  );
+  $("btn-chat-open-project")?.addEventListener("click", () => {
+    const slug = state.activeChatSession?.project_slug;
+    if (slug) openProjectWorkspace(slug).catch((err) => showToast(err.message, "err"));
+  });
+  $("chat-file-input")?.addEventListener("change", (e) => {
+    const picked = [...(e.target.files || [])];
+    if (picked.length) {
+      state.chatPendingFiles.push(...picked);
+      renderChatAttachmentsBar();
+    }
+    e.target.value = "";
+  });
+  const chatForm = $("chat-composer-form");
+  chatForm?.addEventListener("submit", submitChatMessage);
+  chatForm?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    chatForm.classList.add("is-dragover");
+  });
+  chatForm?.addEventListener("dragleave", () => chatForm.classList.remove("is-dragover"));
+  chatForm?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    chatForm.classList.remove("is-dragover");
+    const dropped = [...(e.dataTransfer?.files || [])];
+    if (dropped.length) {
+      state.chatPendingFiles.push(...dropped);
+      renderChatAttachmentsBar();
+    }
+  });
+  $("chat-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submitChatMessage();
     }
   });
 
@@ -3867,10 +4229,10 @@ function bindEvents() {
   $("kpi-card-tasks").addEventListener("click", () => switchView("tasks"));
   $("kpi-card-logs").addEventListener("click", () => {
     if ((state.logStats.ERROR || 0) > 0) {
-      state.logLevelFilter = "ERROR";
-      ctrls.logLevel.setValue("ERROR");
+      state.taskStatusFilter = "failed";
+      ctrls.taskStatusFilter.setValue("failed");
     }
-    switchView("logs");
+    switchView("tasks");
   });
 
   // Projects topbar & list controls
@@ -4284,18 +4646,36 @@ function bindEvents() {
     }
   });
 
-  // View 3: Task Queue
+  // View 3: Project-Grouped Task Queue & Slide-over Drill-Down Drawer
   $("btn-refresh-tasks").addEventListener("click", () => loadTasks().catch((e) => showToast(e.message, "err")));
   $("task-kind-filter").addEventListener("change", (e) => {
     state.taskKindFilter = e.target.value;
     loadTasks().catch((err) => showToast(err.message, "err"));
+  });
+  $("task-project-filter").addEventListener("change", (e) => {
+    state.taskProjectFilter = e.target.value;
+    loadTasks().catch((err) => showToast(err.message, "err"));
+  });
+  let taskSearchTimer = null;
+  $("task-project-search").addEventListener("input", (e) => {
+    state.taskProjectSearch = e.target.value;
+    clearTimeout(taskSearchTimer);
+    taskSearchTimer = setTimeout(() => loadTasks().catch(() => {}), 220);
+  });
+  $("btn-close-task-drawer").addEventListener("click", closeTaskDetailDrawer);
+  $("task-detail-backdrop").addEventListener("click", closeTaskDetailDrawer);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.taskDrawerOpen) closeTaskDetailDrawer();
   });
   $("btn-task-cancel-detail").addEventListener("click", () => {
     if (state.selectedTaskId) cancelTaskById(state.selectedTaskId);
   });
   $("btn-task-open-project").addEventListener("click", () => {
     const task = state.tasks.find((t) => t.id === state.selectedTaskId);
-    if (task?.slug) openProjectWorkspace(task.slug);
+    if (task?.slug) {
+      closeTaskDetailDrawer();
+      openProjectWorkspace(task.slug);
+    }
   });
 
   // View 4: Voices Library & Clone Modal
@@ -4336,16 +4716,11 @@ function bindEvents() {
     }
   });
 
-  // View 5: Skills Online Editor & Create/Delete
+  // View 5: Skills Upload-Only & Read-Only Inspection
   $("btn-refresh-skills").addEventListener("click", () => loadSkills().catch((e) => showToast(e.message, "err")));
-  $("btn-new-skill").addEventListener("click", openNewSkillEditor);
-  $("skill-editor-pane").addEventListener("submit", submitSkillEditorForm);
-  $("btn-cancel-skill-edit").addEventListener("click", () => {
-    state.skillCreateMode = false;
-    state.skillMode = "preview";
-    renderSkillsList();
-    renderSkillDetailPanel();
-  });
+  $("btn-open-upload-skill").addEventListener("click", () => $("upload-skill-dialog").showModal());
+  $("btn-cancel-upload-skill").addEventListener("click", () => $("upload-skill-dialog").close());
+  $("upload-skill-form").addEventListener("submit", submitUploadSkillForm);
   $("btn-delete-skill").addEventListener("click", deleteActiveCustomSkill);
 
   // View 6: Model Config Master-Detail
@@ -4462,28 +4837,6 @@ function bindEvents() {
       showToast("当前模型配置已安全保存至本地 .env。", "ok");
     } catch (err) {
       showToast(err.message, "err");
-    }
-  });
-
-  // View 7: Run Logs
-  $("btn-refresh-logs").addEventListener("click", () => loadLogs().catch((e) => showToast(e.message, "err")));
-  $("log-module-filter").addEventListener("change", (e) => {
-    state.logModuleFilter = e.target.value;
-    loadLogs().catch((err) => showToast(err.message, "err"));
-  });
-  let logSearchTimer = null;
-  $("log-search-input").addEventListener("input", (e) => {
-    state.logSearch = e.target.value;
-    clearTimeout(logSearchTimer);
-    logSearchTimer = setTimeout(() => loadLogs().catch(() => {}), 220);
-  });
-  $("btn-copy-log-detail").addEventListener("click", async () => {
-    if (!state.selectedLogDetail) return;
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(state.selectedLogDetail, null, 2));
-      showToast("日志详情 JSON 已复制到剪贴板。", "ok");
-    } catch {
-      showToast("无法访问剪贴板，请手动选中右侧文本复制。", "warn");
     }
   });
 }

@@ -246,6 +246,7 @@ class TaskStore:
         slug: str = "",
         kind: str = "",
         status: str = "",
+        q: str = "",
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
@@ -259,6 +260,10 @@ class TaskStore:
         if status:
             clauses.append("status = ?")
             params.append(str(status))
+        if q:
+            like = f"%{str(q).strip()}%"
+            clauses.append("(slug LIKE ? OR title LIKE ? OR step_label LIKE ?)")
+            params.extend([like, like, like])
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         safe_limit = max(0, int(limit))

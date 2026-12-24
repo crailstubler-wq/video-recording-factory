@@ -828,6 +828,125 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertGreaterEqual(tts_err_logs["total"], 1)
             self.assertIn("音色试听失败", tts_err_logs["items"][0]["message"])
 
+    def test_skill_upload_zip_and_files_project_grouping_and_chat_agent(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_stage(root)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # 1. Upload Skill via .zip bundle (nested folder + SKILL.md)
+            zip_buf = io.BytesIO()
+            with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr(
+                    "short-pitch/skill.yaml",
+                    "id: short-pitch\nname: 60秒产品快闪\nversion: 1.0.0\ndescription: 适合竖屏短视频\n"
+                    "inputs:\n  accepted: [md, pdf]\nconstraints:\n  source_visual: generated_from_templates\n"
+                    "  narration: creative_with_evidence\ntools:\n  allow: [ingest_docs, direct_script, render, qa]\n",
+                )
+                zf.writestr("short-pitch/SKILL.md", "# 60秒产品快闪\n\n- 开场 5 秒抛出痛点\n")
+            zip_buf.seek(0)
+            up_res = client.post(
+                "/api/skills/upload",
+                data={"files": (zip_buf, "short-pitch.zip"), "overwrite": "true"},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(up_res.status_code, 201, up_res.get_data(as_text=True))
+            self.assertEqual(up_res.get_json()["id"], "short-pitch")
+
+            # Builtin overwrite via upload must be rejected (400)
+            bad_yaml = io.BytesIO(b"id: ppt-lecture\nversion: 9.9.9\ndescription: hack\n")
+            deny_res = client.post(
+                "/api/skills/upload",
+                data={"files": (bad_yaml, "skill.yaml")},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(deny_res.status_code, 400)
+
+            # Zip-slip traversal must be rejected (400)
+            slip_buf = io.BytesIO()
+            with zipfile.ZipFile(slip_buf, "w") as zf:
+                zf.writestr("../evil.txt", "nope")
+                zf.writestr("skill.yaml", "id: evil-skill\nversion: 1.0.0\ndescription: bad\n")
+            slip_buf.seek(0)
+            slip_res = client.post(
+                "/api/skills/upload",
+                data={"files": (slip_buf, "slip.zip")},
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(slip_res.status_code, 400)
+
+            # 2. Associate uploaded custom Skill explicitly with a project
+            p_res = client.post(
+                "/api/projects",
+                json={"slug": "pitch-demo", "project_type": "markdown", "skill_id": "short-pitch"},
+            )
+            self.assertEqual(p_res.status_code, 201)
+            self.assertEqual(p_res.get_json()["skill_id"], "short-pitch")
+            self.assertEqual(p_res.get_json()["skill_mode"], "manual")
+
+            # 3. Conversational Video Director Agent: create session, upload Markdown, update aspect/voice, inspect tasks
+            s_res = client.post("/api/chat/sessions", json={})
+            self.assertEqual(s_res.status_code, 201)
+            sid = s_res.get_json()["id"]
+
+            md_bytes = io.BytesIO("# 什么是 RAG\n\n## 核心价值\n- 检索外部知识库减少幻觉。\n".encode("utf-8"))
+            turn1 = client.post(
+                f"/api/chat/sessions/{sid}/messages",
+                data={
+                    "message": "帮我把这份文档做成 1 分钟知识科普视频，用草稿语音",
+                    "skill_id": "auto",
+                    "files": (md_bytes, "rag-intro.md"),
+                },
+                content_type="multipart/form-data",
+            )
+            self.assertEqual(turn1.status_code, 200, turn1.get_data(as_text=True))
+            t1_data = turn1.get_json()
+            created_slug = t1_data["session"]["project_slug"]
+            self.assertTrue(created_slug)
+            self.assertEqual(t1_data["session"]["skill_id"], "knowledge-explainer")
+            self.assertEqual(t1_data["session"]["skill_mode"], "auto")
+            self.assertTrue(any(c["type"] == "script_summary" for c in t1_data["assistant_message"]["cards"]))
+
+            # Multi-turn natural-language config update (aspect ratio -> 9:16, skill -> short-pitch)
+            turn2 = client.post(
+                f"/api/chat/sessions/{sid}/messages",
+                json={"message": "帮我换成竖屏 9:16，并切换 Skill 为 short-pitch"},
+            )
+            self.assertEqual(turn2.status_code, 200)
+            proj_after = client.get(f"/api/projects/{created_slug}").get_json()
+            self.assertEqual(proj_after["script"]["meta"]["aspect_ratio"], "9:16")
+            self.assertEqual(proj_after["skill_id"], "short-pitch")
+
+            # 4. Task Queue project-grouped API & drill-down ops_logs
+            jobs_mgr = app.extensions if hasattr(app, "extensions") else None
+            # Trigger a real fast draft build via chat!
+            turn3 = client.post(
+                f"/api/chat/sessions/{sid}/messages",
+                json={"message": "开始录制视频，用草稿语音"},
+            )
+            self.assertEqual(turn3.status_code, 200)
+            live_cards = [c for c in turn3.get_json()["assistant_message"]["cards"] if c["type"] == "task_live"]
+            self.assertEqual(len(live_cards), 1)
+            task_id = live_cards[0]["task_id"]
+
+            # Wait for fast draft build to finish
+            for _ in range(120):
+                t_info = client.get(f"/api/tasks/{task_id}").get_json()
+                if t_info["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                time.sleep(0.25)
+            self.assertEqual(t_info["status"], "succeeded", t_info)
+            self.assertIn("ops_logs", t_info)
+
+            grouped = client.get(f"/api/tasks?q={created_slug}&kind=video_build").get_json()
+            self.assertEqual(len(grouped["groups"]), 1)
+            self.assertEqual(grouped["groups"][0]["slug"], created_slug)
+            self.assertEqual(grouped["groups"][0]["skill_id"], "short-pitch")
+            self.assertEqual(grouped["groups"][0]["counts"]["succeeded"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

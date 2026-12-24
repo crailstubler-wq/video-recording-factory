@@ -39,7 +39,16 @@
       <nav class="sidebar-nav" aria-label="平台功能菜单">
         <div class="nav-group">
           <div class="nav-group-title">视频生产</div>
-          <button id="nav-dashboard" type="button" class="nav-item is-active" data-view="dashboard" aria-current="page">
+          <button id="nav-chat" type="button" class="nav-item is-active" data-view="chat" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5A2.5 2.5 0 0 1 13.5 13H9l-3.5 3v-3H6.5A2.5 2.5 0 0 1 4 10.5v-5Z" />
+              <circle cx="8" cy="8" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="10" cy="8" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="8" r="0.8" fill="currentColor" stroke="none" />
+            </svg>
+            <span class="nav-label">AI 对话制片</span>
+          </button>
+          <button id="nav-dashboard" type="button" class="nav-item" data-view="dashboard">
             <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 12a7 7 0 1 1 14 0" /><path d="M10 12l3-4" /><circle cx="10" cy="12" r="1.4" fill="currentColor" />
             </svg>
@@ -85,13 +94,6 @@
             </svg>
             <span class="nav-label">模型配置</span>
           </button>
-          <button id="nav-logs" type="button" class="nav-item" data-view="logs">
-            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3.5" y="3.5" width="13" height="13" rx="2" /><path d="M6.8 7.5h6.4M6.8 10.5h6.4M6.8 13.5h4" />
-            </svg>
-            <span class="nav-label">运行日志</span>
-            <span id="badge-error-logs" class="nav-badge nav-badge-err" hidden>0</span>
-          </button>
         </div>
       </nav>
 
@@ -107,9 +109,69 @@
 
       <main class="view-container">
         <!-- ==========================================================
+             VIEW 0: AI 对话制片 (Default Landing Conversational Video Agent)
+             ========================================================== -->
+        <section id="view-chat" class="view-panel is-active" aria-label="AI 对话制片">
+          <div class="chat-studio-layout">
+            <!-- Left: Session History -->
+            <aside class="surface-card chat-sessions-rail" aria-label="制片对话列表">
+              <div class="chat-rail-head">
+                <strong>制片对话</strong>
+                <button id="btn-new-chat" type="button" class="btn btn-primary btn-sm">+ 新对话</button>
+              </div>
+              <div id="chat-sessions-list" class="chat-sessions-list"></div>
+            </aside>
+
+            <!-- Center: Active Conversational Video Director -->
+            <div class="surface-card chat-main-shell">
+              <div class="chat-topbar">
+                <div class="chat-topbar-left">
+                  <h2 id="chat-session-title" class="chat-topbar-title">AI 视频制片导演</h2>
+                  <div class="chat-topbar-badges">
+                    <span id="chat-linked-project-badge" class="badge badge-accent" hidden>未关联项目</span>
+                    <span id="chat-linked-skill-badge" class="badge badge-ok" hidden>Skill: 自动匹配</span>
+                  </div>
+                </div>
+                <div class="chat-topbar-actions">
+                  <button id="btn-chat-open-project" type="button" class="btn btn-secondary btn-sm" hidden>进入 4 阶段工作台精修 →</button>
+                </div>
+              </div>
+
+              <div id="chat-messages" class="chat-messages-scroll" aria-live="polite"></div>
+
+              <form id="chat-composer-form" class="chat-composer-box">
+                <div id="chat-attachments-bar" class="chat-attachments-bar" hidden></div>
+                <textarea
+                  id="chat-input"
+                  class="chat-textarea"
+                  rows="2"
+                  placeholder="拖入 PPT / PDF / Word / Markdown，或直接用自然语言说需求（例如：把这份 PPT 录成 5 分钟讲课视频，保留备注只补聚光框，用免费语音）..."
+                ></textarea>
+                <div class="chat-composer-bar">
+                  <div class="chat-composer-left">
+                    <label class="btn btn-ghost btn-sm chat-attach-label" for="chat-file-input">
+                      📎 添加素材 (PPT/文档/图)
+                      <input id="chat-file-input" type="file" multiple accept=".pptx,.pdf,.md,.txt,.docx,.png,.jpg,.jpeg,.webp" hidden />
+                    </label>
+                    <label for="chat-skill-select" class="sr-only">选择制作 Skill</label>
+                    <select id="chat-skill-select" class="compact-select chat-skill-select" title="默认自动按素材和意图匹配 Skill，也可手动指定覆盖">
+                      <option value="auto">Skill：自动匹配</option>
+                    </select>
+                  </div>
+                  <div class="chat-composer-right">
+                    <span class="muted" style="font-size:11.5px;">Enter 发送 · Shift+Enter 换行</span>
+                    <button id="btn-chat-send" type="submit" class="btn btn-primary btn-sm">发送指令 ↑</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==========================================================
              VIEW 1: 工作台 (Clean Global Overview)
              ========================================================== -->
-        <section id="view-dashboard" class="view-panel is-active" aria-label="工作台">
+        <section id="view-dashboard" class="view-panel" aria-label="工作台">
           <div class="view-header">
             <div>
               <h2 class="view-title">工作台</h2>
@@ -182,7 +244,7 @@
                 <span id="kpi-warn-logs" class="kpi-sub-metric mono">0</span>
                 <span class="kpi-unit">条警告</span>
               </div>
-              <div class="kpi-foot">近 7 日脱敏结构化日志 · 点击排查</div>
+              <div class="kpi-foot">近 7 日异常统计 · 点击前往任务队列下钻排查</div>
             </article>
           </div>
 
@@ -254,11 +316,14 @@
                   <div class="active-project-title-row">
                     <span id="active-project-title" class="active-project-title">视频项目</span>
                     <span id="active-project-type-badge" class="badge badge-accent">PPT 课件</span>
+                    <label for="active-project-skill-select" class="sr-only">当前项目绑定 Skill</label>
+                    <select id="active-project-skill-select" class="compact-select project-skill-select" title="当前项目关联的制作 Skill"></select>
                   </div>
                   <div id="active-project-meta" class="active-project-meta">4 阶段门控制作流水线</div>
                 </div>
               </div>
               <div class="project-topbar-actions">
+                <button id="btn-open-project-chat" type="button" class="btn btn-secondary btn-sm">💬 对话精修</button>
                 <button id="btn-delete-active-project" type="button" class="btn btn-danger btn-sm">删除项目</button>
               </div>
             </div>
@@ -844,90 +909,85 @@
         </section>
 
         <!-- ==========================================================
-             VIEW 3: 任务队列 (Pure System Async Job Monitor)
+             VIEW 3: 任务队列 (Project-Grouped Monitor + On-Demand Drill-Down Drawer)
              ========================================================== -->
         <section id="view-tasks" class="view-panel" aria-label="任务队列">
           <div class="view-header">
             <div>
               <h2 class="view-title">任务队列</h2>
-              <p class="view-subtitle">实时监控系统后台异步作业的执行进度、耗时、取消控制与实时日志</p>
+              <p class="view-subtitle">按视频项目聚合查看各项作业状态，支持按项目名称与作业类型筛选，点击「详情」按需下钻查看日志</p>
             </div>
             <div class="view-header-actions">
+              <a id="btn-export-logs" class="btn btn-secondary btn-sm" href="/api/logs/export" download="factory-diagnostics.json">↓ 导出诊断日志</a>
               <button id="btn-refresh-tasks" type="button" class="btn btn-ghost btn-sm">刷新队列</button>
             </div>
           </div>
 
-          <div class="master-detail-layout">
-            <div class="surface-card master-card">
-              <div class="table-toolbar">
-                <div class="filter-bar-left">
-                  <div id="ctrl-task-status-filter"></div>
-                  <label for="task-kind-filter" class="sr-only">按作业类型筛选</label>
-                  <select id="task-kind-filter" class="compact-select">
-                    <option value="">全部作业类型</option>
-                    <option value="video_build">视频录制</option>
-                    <option value="ppt_ingest">PPT 导入</option>
-                    <option value="ai_highlight">AI 重点标注</option>
-                    <option value="ai_narrate">AI 讲稿生成</option>
-                    <option value="ai_polish">AI 讲稿润色</option>
-                    <option value="ai_director">AI 智能编导</option>
-                  </select>
+          <div class="surface-card tasks-full-card">
+            <div class="table-toolbar tasks-filter-toolbar">
+              <div class="filter-bar-left">
+                <div class="search-input-wrap">
+                  <input id="task-project-search" type="search" placeholder="按项目名称或任务关键词筛选..." autocomplete="off" />
                 </div>
-                <span id="tasks-total-badge" class="badge">0 条作业</span>
+                <label for="task-project-filter" class="sr-only">按项目筛选</label>
+                <select id="task-project-filter" class="compact-select">
+                  <option value="">全部项目</option>
+                </select>
+                <label for="task-kind-filter" class="sr-only">按作业类型筛选</label>
+                <select id="task-kind-filter" class="compact-select">
+                  <option value="">全部作业类型</option>
+                  <option value="video_build">视频录制</option>
+                  <option value="ppt_ingest">PPT 导入</option>
+                  <option value="ai_highlight">AI 重点标注</option>
+                  <option value="ai_narrate">AI 讲稿生成</option>
+                  <option value="ai_polish">AI 讲稿润色</option>
+                  <option value="ai_director">AI 智能编导</option>
+                </select>
+                <div id="ctrl-task-status-filter"></div>
               </div>
-
-              <div class="data-table-wrap">
-                <table class="data-table" aria-label="后台作业队列">
-                  <thead>
-                    <tr>
-                      <th>作业类型</th>
-                      <th>所属项目</th>
-                      <th>执行阶段</th>
-                      <th style="width:155px;">执行进度</th>
-                      <th>状态</th>
-                      <th>耗时</th>
-                      <th style="width:116px;">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tasks-table-body"></tbody>
-                </table>
-              </div>
+              <span id="tasks-total-badge" class="badge">0 个项目 · 0 条作业</span>
             </div>
 
-            <aside id="task-detail-drawer" class="surface-card detail-drawer" aria-label="作业详情">
-              <div class="detail-drawer-head">
-                <h3>作业日志详情</h3>
-                <div class="btn-group">
-                  <button id="btn-task-open-project" type="button" class="btn btn-ghost btn-sm" hidden>打开项目</button>
-                  <button id="btn-task-cancel-detail" type="button" class="btn btn-danger btn-sm" hidden>取消作业</button>
-                </div>
-              </div>
-              <div id="task-detail-empty" class="detail-empty">点击左侧任意后台作业查看实时进度与执行日志</div>
-              <div id="task-detail-body" class="detail-body" hidden>
-                <div class="detail-title-block">
-                  <div class="detail-badges">
-                    <span id="task-detail-kind" class="badge badge-accent">-</span>
-                    <span id="task-detail-status" class="badge">-</span>
-                  </div>
-                  <h4 id="task-detail-title" class="detail-heading">-</h4>
-                  <div id="task-detail-id" class="mono muted">-</div>
-                </div>
-                <div class="detail-progress-block">
-                  <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
-                    <span id="task-detail-step-label">-</span>
-                    <strong id="task-detail-pct" class="mono">0%</strong>
-                  </div>
-                  <div class="progress-track">
-                    <div id="task-detail-bar" class="progress-fill" style="width:0%"></div>
-                  </div>
-                </div>
-                <dl id="task-detail-kv" class="detail-kv"></dl>
-                <div id="task-detail-error" class="callout callout-err" hidden></div>
-                <div class="detail-section-label">执行日志（实时刷新）</div>
-                <pre id="task-detail-logs" class="detail-code-box"></pre>
-              </div>
-            </aside>
+            <div id="tasks-project-groups" class="tasks-project-groups" aria-label="按项目聚合的后台作业列表"></div>
           </div>
+
+          <!-- Slide-over Drill-Down Drawer: Hidden by default; ZERO log content shown until user clicks "详情" -->
+          <div id="task-detail-backdrop" class="drawer-backdrop" hidden></div>
+          <aside id="task-detail-drawer" class="surface-card task-slideover-drawer" aria-label="作业详情与日志下钻" hidden>
+            <div class="detail-drawer-head">
+              <h3>作业详情与运行日志</h3>
+              <div class="btn-group">
+                <button id="btn-task-open-project" type="button" class="btn btn-ghost btn-sm" hidden>打开项目</button>
+                <button id="btn-task-cancel-detail" type="button" class="btn btn-danger btn-sm" hidden>取消作业</button>
+                <button id="btn-close-task-drawer" type="button" class="btn btn-ghost btn-sm" aria-label="关闭作业详情">✕ 关闭</button>
+              </div>
+            </div>
+            <div id="task-detail-body" class="detail-body">
+              <div class="detail-title-block">
+                <div class="detail-badges">
+                  <span id="task-detail-kind" class="badge badge-accent">-</span>
+                  <span id="task-detail-status" class="badge">-</span>
+                </div>
+                <h4 id="task-detail-title" class="detail-heading">-</h4>
+                <div id="task-detail-id" class="mono muted">-</div>
+              </div>
+              <div class="detail-progress-block">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px;">
+                  <span id="task-detail-step-label">-</span>
+                  <strong id="task-detail-pct" class="mono">0%</strong>
+                </div>
+                <div class="progress-track">
+                  <div id="task-detail-bar" class="progress-fill" style="width:0%"></div>
+                </div>
+              </div>
+              <dl id="task-detail-kv" class="detail-kv"></dl>
+              <div id="task-detail-error" class="callout callout-err" hidden></div>
+              <div class="detail-section-label">作业执行日志（实时刷新）</div>
+              <pre id="task-detail-logs" class="detail-code-box"></pre>
+              <div class="detail-section-label">关联系统审计与诊断日志</div>
+              <div id="task-detail-ops-logs" class="ops-drill-list"></div>
+            </div>
+          </aside>
         </section>
 
         <!-- ==========================================================
@@ -954,17 +1014,17 @@
         </section>
 
         <!-- ==========================================================
-             VIEW 5: Skills (Left List + Right Preview / Online Editor)
+             VIEW 5: Skills (Upload-Only Installation + Read-Only Specification Viewer)
              ========================================================== -->
         <section id="view-skills" class="view-panel" aria-label="Skills 智能体工作流包">
           <div class="view-header">
             <div>
               <h2 class="view-title">Skills · 智能体工作流包</h2>
-              <p class="view-subtitle">在线编辑内置规范或新建自定义视频生产 Skill，实时生效并落盘</p>
+              <p class="view-subtitle">上传标准 Skill 包（.zip 或 skill.yaml + SKILL.md）即可安装复用；每个项目默认自动匹配最佳 Skill，也支持手动指定</p>
             </div>
             <div class="view-header-actions">
               <button id="btn-refresh-skills" type="button" class="btn btn-ghost btn-sm">刷新</button>
-              <button id="btn-new-skill" type="button" class="btn btn-primary btn-sm">+ 新建 Skill</button>
+              <button id="btn-open-upload-skill" type="button" class="btn btn-primary btn-sm">↑ 上传 Skill</button>
             </div>
           </div>
 
@@ -972,15 +1032,15 @@
             <!-- Left: Skill List -->
             <aside class="surface-card skills-sidebar-card" aria-label="Skill 列表">
               <div class="skills-list-head">
-                <strong>全部工作流包</strong>
+                <strong>已安装工作流包</strong>
                 <span id="skills-total-badge" class="badge">0 个</span>
               </div>
               <div id="skills-card-list" class="skills-nav-list"></div>
             </aside>
 
-            <!-- Right: Preview / Online Editor -->
-            <div id="skill-detail-drawer" class="surface-card skill-main-card" aria-label="Skill 规范与在线编辑">
-              <div id="skill-detail-empty" class="detail-empty">点击左侧任意 Skill 查看规范，或点击右上角「+ 新建 Skill」</div>
+            <!-- Right: Read-Only Specification Preview -->
+            <div id="skill-detail-drawer" class="surface-card skill-main-card" aria-label="Skill 规范详情">
+              <div id="skill-detail-empty" class="detail-empty">点击左侧任意 Skill 查看只读规范说明，或点击右上角「↑ 上传 Skill」安装新的工作流包</div>
 
               <div id="skill-detail-body" class="skill-detail-shell" hidden>
                 <div class="skill-main-head">
@@ -992,10 +1052,12 @@
                     </div>
                     <div id="skill-detail-id-line" class="mono muted">-</div>
                   </div>
-                  <div id="ctrl-skill-mode"></div>
+                  <div class="btn-group">
+                    <span id="skill-builtin-notice" class="badge" hidden>内置核心包 · 只读</span>
+                    <button id="btn-delete-skill" type="button" class="btn btn-danger btn-sm" hidden>卸载此 Skill</button>
+                  </div>
                 </div>
 
-                <!-- Mode A: Preview -->
                 <div id="skill-preview-pane" class="skill-mode-pane">
                   <p id="skill-detail-desc" class="skill-preview-desc">-</p>
                   <div class="skill-meta-row" id="skill-detail-constraints"></div>
@@ -1003,84 +1065,9 @@
                   <div id="skill-detail-workflow" class="workflow-chain"></div>
                   <div class="detail-section-label">允许工具白名单与质量验收门</div>
                   <div id="skill-detail-gates" class="pill-wrap"></div>
-                  <div class="detail-section-label">SKILL.md 制作规范与提示词</div>
+                  <div class="detail-section-label">SKILL.md 制作规范与提示词（只读）</div>
                   <div id="skill-detail-markdown" class="markdown-doc-box"></div>
                 </div>
-
-                <!-- Mode B: Online Editor -->
-                <form id="skill-editor-pane" class="skill-mode-pane stacked-form" hidden>
-                  <div class="skill-edit-grid-3">
-                    <label class="field-stack" for="skill-edit-id">
-                      <span>Skill ID（英文小写/连字符）</span>
-                      <input id="skill-edit-id" type="text" placeholder="如 product-launch" required />
-                    </label>
-                    <label class="field-stack" for="skill-edit-name">
-                      <span>Skill 名称</span>
-                      <input id="skill-edit-name" type="text" placeholder="如 发布会产品解读" required />
-                    </label>
-                    <label class="field-stack" for="skill-edit-version">
-                      <span>版本号</span>
-                      <input id="skill-edit-version" type="text" value="1.0.0" placeholder="1.0.0" required />
-                    </label>
-                  </div>
-
-                  <div class="two-col">
-                    <label class="field-stack" for="skill-edit-desc">
-                      <span>简介说明</span>
-                      <input id="skill-edit-desc" type="text" placeholder="一句话说明该 Skill 的目标场景与输出风格" required />
-                    </label>
-                    <label class="field-stack" for="skill-edit-exts">
-                      <span>适用文件扩展名（逗号分隔）</span>
-                      <input id="skill-edit-exts" type="text" placeholder="pptx, pdf 或 md, docx, pdf" />
-                    </label>
-                  </div>
-
-                  <div class="two-col">
-                    <label class="field-stack" for="skill-edit-visual-lock">
-                      <span>原画锁定策略 (source_visual)</span>
-                      <select id="skill-edit-visual-lock">
-                        <option value="locked">locked（严格锁定原版画面）</option>
-                        <option value="generated_from_templates">generated_from_templates（动态模板生成）</option>
-                        <option value="hybrid_optional">hybrid_optional（混合按需锁定）</option>
-                      </select>
-                    </label>
-                    <label class="field-stack" for="skill-edit-narration-lock">
-                      <span>讲稿策略 (narration)</span>
-                      <select id="skill-edit-narration-lock">
-                        <option value="preserve_when_locked">preserve_when_locked（有备注/锁稿不改字）</option>
-                        <option value="creative_with_evidence">creative_with_evidence（基于事实提炼讲解）</option>
-                        <option value="free_rewrite">free_rewrite（自由口语重写）</option>
-                      </select>
-                    </label>
-                  </div>
-
-                  <div class="field-stack">
-                    <span>允许工具白名单多选</span>
-                    <div id="skill-edit-tools-grid" class="skill-check-grid"></div>
-                  </div>
-
-                  <div class="field-stack">
-                    <span>质量验收门（可多选或补充自定义项，逗号分隔）</span>
-                    <div id="skill-edit-gates-grid" class="skill-check-grid"></div>
-                    <input id="skill-edit-gates-extra" type="text" placeholder="可选：补充其他验收门名称（逗号分隔）" style="margin-top:6px;" />
-                  </div>
-
-                  <label class="field-stack" for="skill-edit-markdown">
-                    <span>SKILL.md 制作规范与提示词正文</span>
-                    <textarea id="skill-edit-markdown" rows="10" class="mono" placeholder="# Skill 制作规范&#10;&#10;## 规则与要求&#10;- ..."></textarea>
-                  </label>
-
-                  <div class="skill-editor-footer">
-                    <div id="skill-delete-zone">
-                      <button id="btn-delete-skill" type="button" class="btn btn-danger btn-sm" hidden>删除此 Skill</button>
-                      <span id="skill-builtin-notice" class="muted" hidden>内置 Skill 不可删除，但可随时修改规范并保存</span>
-                    </div>
-                    <div class="btn-group">
-                      <button id="btn-cancel-skill-edit" type="button" class="btn btn-ghost btn-sm">取消</button>
-                      <button id="btn-save-skill" type="submit" class="btn btn-primary">保存 Skill</button>
-                    </div>
-                  </div>
-                </form>
               </div>
             </div>
           </div>
@@ -1311,83 +1298,6 @@
             </div>
           </div>
         </section>
-
-        <!-- ==========================================================
-             VIEW 7: 运行日志
-             ========================================================== -->
-        <section id="view-logs" class="view-panel" aria-label="运行日志">
-          <div class="view-header">
-            <div>
-              <h2 class="view-title">运行日志</h2>
-              <p class="view-subtitle">近 7 日结构化后台运行日志，自动脱敏密钥并支持一键导出诊断包</p>
-            </div>
-            <div class="view-header-actions">
-              <button id="btn-refresh-logs" type="button" class="btn btn-ghost btn-sm">刷新日志</button>
-              <a id="btn-export-logs" class="btn btn-secondary btn-sm" href="/api/logs/export" download="factory-diagnostics.json">↓ 导出诊断日志</a>
-            </div>
-          </div>
-
-          <div class="master-detail-layout">
-            <div class="surface-card master-card">
-              <div class="logs-filter-bar">
-                <div class="logs-filter-row">
-                  <div class="search-input-wrap" style="flex:1;max-width:360px;">
-                    <input id="log-search-input" type="search" placeholder="搜索日志摘要、项目名、任务 ID 或错误栈..." autocomplete="off" />
-                  </div>
-                  <div id="ctrl-log-level"></div>
-                  <label for="log-module-filter" class="sr-only">按模块筛选</label>
-                  <select id="log-module-filter" class="compact-select">
-                    <option value="">全部模块</option>
-                    <option value="ingest">导入 (ingest)</option>
-                    <option value="ai">AI (ai)</option>
-                    <option value="tts">语音 (tts)</option>
-                    <option value="render">渲染 (render)</option>
-                    <option value="assemble">合片 (assemble)</option>
-                    <option value="qa">质检 (qa)</option>
-                    <option value="system">系统 (system)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="data-table-wrap">
-                <table class="data-table" aria-label="系统运行日志表">
-                  <thead>
-                    <tr>
-                      <th style="width:142px;">时间</th>
-                      <th style="width:76px;">级别</th>
-                      <th style="width:88px;">模块</th>
-                      <th style="width:120px;">项目</th>
-                      <th>摘要</th>
-                      <th style="width:82px;">耗时</th>
-                    </tr>
-                  </thead>
-                  <tbody id="logs-table-body"></tbody>
-                </table>
-              </div>
-            </div>
-
-            <aside id="log-detail-drawer" class="surface-card detail-drawer" aria-label="日志详情">
-              <div class="detail-drawer-head">
-                <h3>日志详情</h3>
-                <button id="btn-copy-log-detail" type="button" class="btn btn-ghost btn-sm" hidden>复制 JSON</button>
-              </div>
-              <div id="log-detail-empty" class="detail-empty">点击左侧任意日志条目查看完整脱敏详情、关联任务 ID 与报错堆栈</div>
-              <div id="log-detail-body" class="detail-body" hidden>
-                <div class="detail-title-block">
-                  <div class="detail-badges">
-                    <span id="log-detail-level" class="badge">-</span>
-                    <span id="log-detail-module" class="badge">-</span>
-                  </div>
-                  <h4 id="log-detail-message" class="detail-heading">-</h4>
-                  <div id="log-detail-id" class="mono muted">-</div>
-                </div>
-                <dl id="log-detail-kv" class="detail-kv"></dl>
-                <div class="detail-section-label">结构化详情 / 堆栈（已脱敏）</div>
-                <pre id="log-detail-json" class="detail-code-box"></pre>
-              </div>
-            </aside>
-          </div>
-        </section>
       </main>
     </div>
   </div>
@@ -1436,6 +1346,13 @@
           </button>
         </div>
       </div>
+
+      <label class="field-stack" for="new-project-skill-select">
+        <span>关联制作 Skill（默认自动推荐，也可手动指定）</span>
+        <select id="new-project-skill-select">
+          <option value="auto">智能自动推荐（按素材类型自动匹配）</option>
+        </select>
+      </label>
 
       <div class="dialog-actions">
         <button id="btn-cancel-new-project" type="button" class="btn btn-ghost">取消</button>
@@ -1517,6 +1434,26 @@
       <button id="confirm-dialog-cancel" type="button" class="btn btn-ghost">取消</button>
       <button id="confirm-dialog-ok" type="button" class="btn btn-danger">确认删除</button>
     </div>
+  </dialog>
+
+  <!-- Modal 5: Upload Skill Bundle (.zip or skill.yaml + SKILL.md) -->
+  <dialog id="upload-skill-dialog" class="studio-dialog studio-dialog-wide" aria-labelledby="upload-skill-dialog-title">
+    <h3 id="upload-skill-dialog-title">上传安装 Skill 工作流包</h3>
+    <p>支持直接上传包含 <code>skill.yaml</code>（及可选 <code>SKILL.md</code>）的 <code>.zip</code> 压缩包，或同时选中 <code>skill.yaml</code> 与 <code>SKILL.md</code> 文件上传。内置 Skill 不可覆盖。</p>
+    <form id="upload-skill-form" class="stacked-form">
+      <label class="field-stack" for="upload-skill-files">
+        <span>选择 Skill 包（.zip 或 .yaml + .md）</span>
+        <input id="upload-skill-files" type="file" multiple accept=".zip,.yaml,.yml,.md" required />
+      </label>
+      <label class="inline-check" style="margin-top:4px;">
+        <input id="upload-skill-overwrite" type="checkbox" checked />
+        <span>若同 ID 自定义 Skill 已存在则覆盖更新版本</span>
+      </label>
+      <div class="dialog-actions">
+        <button id="btn-cancel-upload-skill" type="button" class="btn btn-ghost">取消</button>
+        <button id="btn-submit-upload-skill" type="submit" class="btn btn-primary">校验并安装 Skill</button>
+      </div>
+    </form>
   </dialog>
 
   <script type="module" src="/static/app.js"></script>

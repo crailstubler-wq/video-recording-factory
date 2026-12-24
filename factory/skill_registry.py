@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
+import stat
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -141,6 +144,148 @@ def save_skill(
     if saved is None:
         raise RuntimeError(f"保存 Skill 后未能重新读取: {skill_id}")
     return saved
+
+
+MAX_SKILL_ZIP_BYTES = 10 * 1024 * 1024
+MAX_SKILL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_SKILL_ARCHIVE_FILES = 200
+
+
+def install_skill_from_files(
+    root_dir: Path | str | None,
+    manifest_yaml_bytes: bytes,
+    guide_md_bytes: bytes = b"",
+    *,
+    overwrite: bool = True,
+    extra_files: Optional[Dict[str, bytes]] = None,
+) -> Dict[str, Any]:
+    """Validate and install an uploaded Skill from raw `skill.yaml` (+ optional `SKILL.md` and safe assets)."""
+    if not manifest_yaml_bytes:
+        raise ValueError("请上传非空的 skill.yaml 规范文件")
+    try:
+        manifest_text = manifest_yaml_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("skill.yaml 必须为 UTF-8 编码文本") from exc
+
+    raw = yaml.safe_load(manifest_text)
+    if not isinstance(raw, dict):
+        raise ValueError("skill.yaml 格式无效（根节点必须为 YAML 对象）")
+
+    skill_id = str(raw.get("id") or "").strip()
+    if not skill_id or not SKILL_ID_RE.fullmatch(skill_id):
+        raise ValueError("Skill ID 仅允许 2~41 位小写字母、数字、下划线或连字符，且须以小写字母或数字开头")
+    if skill_id in BUILTIN_SKILL_IDS:
+        raise ValueError(f"内置 Skill '{skill_id}' 不允许通过上传覆盖，请使用新的自定义 ID")
+
+    try:
+        guide_text = guide_md_bytes.decode("utf-8") if guide_md_bytes else ""
+    except UnicodeDecodeError as exc:
+        raise ValueError("SKILL.md 必须为 UTF-8 编码文本") from exc
+
+    payload = dict(raw)
+    payload["id"] = skill_id
+    payload["guide_markdown"] = guide_text
+    saved = save_skill(root_dir, payload, allow_overwrite=overwrite)
+
+    if extra_files:
+        skill_dir = Path(saved["skill_dir"]).resolve()
+        for rel_name, content in extra_files.items():
+            rel_path = Path(rel_name)
+            if rel_path.is_absolute() or ".." in rel_path.parts:
+                raise ValueError(f"Skill 包内包含非法相对路径: {rel_name}")
+            dst = (skill_dir / rel_path).resolve()
+            if not dst.is_relative_to(skill_dir):
+                raise ValueError(f"Skill 包内路径越界: {rel_name}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(content)
+
+    return saved
+
+
+def install_skill_from_zip(
+    root_dir: Path | str | None,
+    zip_bytes: bytes,
+    *,
+    overwrite: bool = True,
+) -> Dict[str, Any]:
+    """Safely unpack and install a Skill `.zip` bundle containing `skill.yaml` and optional `SKILL.md`."""
+    if not zip_bytes:
+        raise ValueError("上传的 Skill 压缩包不能为空")
+    if len(zip_bytes) > MAX_SKILL_ZIP_BYTES:
+        raise ValueError("Skill 压缩包体积不能超过 10MB")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("无效的 .zip 压缩包文件") from exc
+
+    with zf:
+        infos = [
+            info
+            for info in zf.infolist()
+            if not info.is_dir()
+            and not info.filename.startswith("__MACOSX/")
+            and Path(info.filename).name not in (".DS_Store", "Thumbs.db")
+        ]
+        if not infos:
+            raise ValueError("Skill 压缩包中未包含任何有效文件")
+        if len(infos) > MAX_SKILL_ARCHIVE_FILES:
+            raise ValueError(f"Skill 压缩包文件数过多（最多允许 {MAX_SKILL_ARCHIVE_FILES} 个）")
+
+        total_uncompressed = 0
+        normalized_files: Dict[str, bytes] = {}
+        for info in infos:
+            # Reject symlinks inside zip archive
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise ValueError(f"Skill 压缩包不允许包含符号链接: {info.filename}")
+            rel = Path(info.filename)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"Skill 压缩包包含非法路径: {info.filename}")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_SKILL_UNCOMPRESSED_BYTES:
+                raise ValueError("Skill 压缩包解压后总大小超过 20MB 限制")
+            normalized_files[rel.as_posix()] = zf.read(info.filename)
+
+    # Locate skill.yaml at root or inside a single top-level directory
+    manifest_candidates = [p for p in normalized_files if Path(p).name == "skill.yaml"]
+    if not manifest_candidates:
+        raise ValueError("Skill 压缩包中缺少必需的 skill.yaml 清单文件")
+    # Prefer shallowest skill.yaml
+    manifest_candidates.sort(key=lambda p: len(Path(p).parts))
+    manifest_key = manifest_candidates[0]
+    manifest_parts = Path(manifest_key).parts
+    if len(manifest_parts) > 2:
+        raise ValueError("skill.yaml 必须位于压缩包根目录或单层子目录中")
+
+    prefix = f"{manifest_parts[0]}/" if len(manifest_parts) == 2 else ""
+    manifest_bytes = normalized_files[manifest_key]
+    guide_bytes = b""
+    extra_files: Dict[str, bytes] = {}
+
+    for full_rel, data in normalized_files.items():
+        if full_rel == manifest_key:
+            continue
+        if prefix:
+            if not full_rel.startswith(prefix):
+                continue
+            sub_rel = full_rel[len(prefix) :]
+        else:
+            sub_rel = full_rel
+        if not sub_rel:
+            continue
+        if sub_rel.lower() == "skill.md":
+            guide_bytes = data
+        else:
+            extra_files[sub_rel] = data
+
+    return install_skill_from_files(
+        root_dir,
+        manifest_bytes,
+        guide_bytes,
+        overwrite=overwrite,
+        extra_files=extra_files,
+    )
 
 
 def delete_skill(root_dir: Path | str | None, skill_id: str) -> None:

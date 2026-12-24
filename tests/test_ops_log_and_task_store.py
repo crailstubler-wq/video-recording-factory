@@ -357,6 +357,10 @@ class TestBuildJobManagerUpgrade(unittest.TestCase):
             # Verify SQLite and OpsLogger were lazily initialized in temp root
             self.assertTrue((root / ".factory_state" / "tasks.db").is_file())
             self.assertGreaterEqual(mgr.get_logger().query(job_id=job_id)["total"], 5)
+            for _ in range(50):
+                if not mgr.is_slug_active("prog-demo"):
+                    break
+                time.sleep(0.01)
 
 
 class TestStageGate(unittest.TestCase):
