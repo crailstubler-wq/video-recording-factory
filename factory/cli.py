@@ -175,6 +175,39 @@ def cmd_ui(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     return 0
 
 
+def cmd_service(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    from factory.service import install_service, restart_service, service_status, stop_service
+
+    action = args.action
+    host = args.host
+    port = int(args.port)
+    if action == "install":
+        info = install_service(cfg.root_dir, host=host, port=port)
+        print(f"[OK] macOS 常驻后台服务已安装并启动: {info['url']}")
+        print(f"     Plist: {info['plist']}")
+        print(f"     日志: {info['stdout_log']}")
+        if not info["ready"]:
+            print(f"[警告] 服务刚启动尚未就绪，请检查错误日志: {info['stderr_log']}", file=sys.stderr)
+            return 1
+        return 0
+    if action == "status":
+        print(json.dumps(service_status(host=host, port=port), ensure_ascii=False, indent=2))
+        return 0
+    if action == "restart":
+        ok = restart_service(host=host, port=port)
+        print(f"[OK] 常驻服务已重启: http://{host}:{port}" if ok else "[警告] 重启后暂未响应，请查看日志")
+        return 0 if ok else 1
+    if action == "stop":
+        stop_service(remove_plist=False)
+        print("[OK] 常驻服务已停止（下次开机仍会自启；如需彻底移除请运行 service uninstall）。")
+        return 0
+    if action == "uninstall":
+        stop_service(remove_plist=True)
+        print("[OK] 已停止并卸载 macOS 常驻服务。")
+        return 0
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="factory", description="视频录制工厂 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -214,6 +247,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
     p_ui.add_argument("--no-open", action="store_true", help="启动时不自动打开系统浏览器")
 
+    p_svc = sub.add_parser("service", help="管理 macOS 开机自启/崩溃自动拉起常驻后台服务 (launchd)")
+    p_svc.add_argument("action", choices=["install", "status", "restart", "stop", "uninstall"], help="服务操作")
+    p_svc.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    p_svc.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
+
     return parser
 
 
@@ -232,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         "build": cmd_build,
         "qa": cmd_qa,
         "ui": cmd_ui,
+        "service": cmd_service,
     }
     try:
         return dispatch[args.command](args, cfg)
