@@ -4,9 +4,10 @@ import json
 import re
 import shutil
 import tempfile
+import time
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
@@ -24,10 +25,19 @@ from factory.config import FactoryConfig, VoiceRegistry, parse_dotenv
 from factory.draft_gen import generate_draft_from_inputs
 from factory.ingest import DOC_EXTS, IMG_EXTS, ingest_project_inputs
 from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
-from factory.ppt_narrator import generate_ppt_course_narration, load_ppt_structure
+from factory.ppt_narrator import VALID_NOTES_POLICIES, generate_ppt_course_narration, load_ppt_structure
 from factory.preview import render_script_preview
 from factory.schema import VideoScript, load_script, save_script
+from factory.skill_registry import get_skill, list_skills, recommend_skill
+from factory.stage_gate import compute_stage_state, confirm_stage, reset_downstream
 from factory.tts.kokoro import is_kokoro_ready
+from factory.tts.qwen import (
+    DEFAULT_QWEN_TTS_MODEL,
+    DEFAULT_QWEN_TTS_VOICE,
+    QWEN_TTS_PRESET_VOICES,
+    resolve_dashscope_api_key,
+    test_qwen_tts_key,
+)
 from factory.tts.volc_clone import clone_personal_voice
 from factory.web.jobs import BuildJobManager
 
@@ -45,7 +55,7 @@ ALLOWED_FILE_PREFIXES = (
     "output/",
 )
 
-ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY"}
+ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY", "DASHSCOPE_API_KEY"}
 ENV_MANAGED_KEYS = [
     "EDGE_DEFAULT_VOICE",
     "VOLC_API_KEY",
@@ -55,6 +65,10 @@ ENV_MANAGED_KEYS = [
     "VOLC_DEFAULT_SPEAKER",
     "VOLC_CLONE_RESOURCE_ID",
     "VOLC_CLONE_SPEAKER_ID",
+    "DASHSCOPE_API_KEY",
+    "QWEN_TTS_MODEL",
+    "QWEN_TTS_VOICE",
+    "QWEN_TTS_INSTRUCTION",
     "LLM_MODE",
     "LLM_API_KEY",
     "LLM_BASE_URL",
@@ -126,7 +140,10 @@ def create_app(
     projects_root = root / "projects"
     stage_dir = root / "stage"
     static_dir = Path(__file__).resolve().parent / "static"
-    jobs = job_manager or BuildJobManager()
+    jobs = job_manager if job_manager is not None else BuildJobManager(root_dir=root)
+    if job_manager is not None and getattr(jobs, "_root_dir", None) is None:
+        jobs._ensure_infra(root)
+    ops_logger = jobs.get_logger()
 
     app = Flask(__name__, static_folder=str(static_dir), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
@@ -134,6 +151,71 @@ def create_app(
 
     def _cfg() -> FactoryConfig:
         return FactoryConfig.from_root(root)
+
+    def _skills_root() -> Path:
+        if (root / "skills").is_dir():
+            return root
+        builtin_root = Path(__file__).resolve().parent.parent.parent
+        if (builtin_root / "skills").is_dir():
+            return builtin_root
+        return root
+
+    def _log_api(
+        level: str,
+        module: str,
+        message: str,
+        *,
+        project: str = "",
+        job_id: str = "",
+        t0: Optional[float] = None,
+        duration_ms: Optional[int] = None,
+        detail: Optional[Any] = None,
+    ) -> None:
+        dur = (
+            duration_ms
+            if duration_ms is not None
+            else (int((time.monotonic() - t0) * 1000) if t0 is not None else None)
+        )
+        try:
+            ops_logger.log(
+                level,
+                module,
+                message,
+                project=project,
+                job_id=job_id,
+                duration_ms=dur,
+                detail=detail,
+            )
+        except Exception:
+            pass
+
+    def _is_truthy(val: Any) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return val != 0
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return False
+
+    def _wants_async(body: Optional[dict] = None) -> bool:
+        if _is_truthy(request.args.get("async")):
+            return True
+        if _is_truthy(request.form.get("async")):
+            return True
+        if isinstance(body, dict) and _is_truthy(body.get("async")):
+            return True
+        return False
+
+    def _parse_int_arg(name: str, default: int, *, minimum: int = 0, maximum: int = 5000) -> int:
+        raw = request.args.get(name)
+        if raw is None or raw == "":
+            return default
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(minimum, min(maximum, val))
 
     def _project_dir(slug: str, must_exist: bool = True) -> Path:
         if not slug or not SAFE_SLUG_RE.fullmatch(slug):
@@ -183,7 +265,20 @@ def create_app(
             "has_video": mp4_path.is_file(),
             "qa_passed": qa_passed,
             "updated_at": pdir.stat().st_mtime,
+            "stage_state": compute_stage_state(pdir),
         }
+
+    def _collect_project_summaries() -> List[dict]:
+        projects_root.mkdir(parents=True, exist_ok=True)
+        items = []
+        for child in projects_root.iterdir():
+            if not child.is_dir() or child.name.startswith(".") or child.is_symlink():
+                continue
+            if not SAFE_SLUG_RE.fullmatch(child.name):
+                continue
+            items.append(_list_project_summary(child))
+        items.sort(key=lambda x: x["updated_at"], reverse=True)
+        return items
 
     def _project_detail(pdir: Path) -> dict:
         slug = pdir.name
@@ -296,23 +391,28 @@ def create_app(
             "outputs": outputs,
             "qa_report": qa_report,
             "latest_job": jobs.latest_for_slug(slug, pdir),
+            "stage_state": compute_stage_state(pdir),
         }
 
     @app.errorhandler(ValueError)
     def handle_value_error(exc: ValueError):
+        _log_api("WARN", "system", f"请求参数错误: {exc}", detail={"path": request.path, "method": request.method})
         return jsonify({"error": str(exc)}), 400
 
     @app.errorhandler(FileNotFoundError)
     def handle_not_found(exc: FileNotFoundError):
+        _log_api("WARN", "system", f"资源未找到: {exc}", detail={"path": request.path, "method": request.method})
         return jsonify({"error": str(exc)}), 404
 
     @app.errorhandler(PermissionError)
     def handle_permission_error(exc: PermissionError):
+        _log_api("WARN", "system", f"访问被拒绝: {exc}", detail={"path": request.path, "method": request.method})
         return jsonify({"error": str(exc)}), 403
 
     @app.errorhandler(KeyError)
     def handle_key_error(exc: KeyError):
         msg = exc.args[0] if exc.args else str(exc)
+        _log_api("WARN", "system", f"目标不存在: {msg}", detail={"path": request.path, "method": request.method})
         return jsonify({"error": str(msg)}), 404
 
     @app.get("/")
@@ -333,6 +433,9 @@ def create_app(
     @app.get("/api/status")
     def api_status():
         cfg = _cfg()
+        qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
+        task_stats = jobs.task_stats()
+        log_stats = ops_logger.query(limit=0)["stats"]
         return jsonify(
             {
                 "ffmpeg": bool(shutil.which("ffmpeg")),
@@ -342,31 +445,66 @@ def create_app(
                 "polish": detect_polish_backend(cfg),
                 "polish_styles": POLISH_STYLES,
                 "active_job": jobs.active_job(),
+                "task_stats": task_stats,
+                "error_logs_count": int(log_stats.get("ERROR", 0)),
+                "qwen_key_detected": bool(qwen_key),
+                "qwen_key_source": qwen_key_source,
+            }
+        )
+
+    @app.get("/api/dashboard")
+    def api_dashboard():
+        cfg = _cfg()
+        projects = _collect_project_summaries()
+        delivered_projects = sum(
+            1 for p in projects if p.get("has_video") and p.get("qa_passed") is not False
+        )
+        task_stats = jobs.task_stats()
+        log_summary = ops_logger.query(limit=0)
+        log_stats = log_summary["stats"]
+        skills = list_skills(_skills_root())
+        qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
+        return jsonify(
+            {
+                "kpis": {
+                    "total_projects": len(projects),
+                    "delivered_projects": delivered_projects,
+                    "running_tasks": int(task_stats.get("active", 0)),
+                    "error_logs_count": int(log_stats.get("ERROR", 0)),
+                    "skills_count": len(skills),
+                },
+                "task_stats": task_stats,
+                "log_stats": log_stats,
+                "recent_projects": projects[:8],
+                "recent_tasks": jobs.list_tasks(limit=10),
+                "env": {
+                    "ffmpeg": bool(shutil.which("ffmpeg")),
+                    "ffprobe": bool(shutil.which("ffprobe")),
+                    "chrome": CHROME_MAC_PATH.exists(),
+                    "libreoffice": bool(shutil.which("soffice") or shutil.which("libreoffice")),
+                    "polish": detect_polish_backend(cfg),
+                    "qwen_key_detected": bool(qwen_key),
+                    "qwen_key_source": qwen_key_source,
+                },
             }
         )
 
     @app.get("/api/projects")
     def api_list_projects():
-        projects_root.mkdir(parents=True, exist_ok=True)
-        items = []
-        for child in projects_root.iterdir():
-            if not child.is_dir() or child.name.startswith(".") or child.is_symlink():
-                continue
-            if not SAFE_SLUG_RE.fullmatch(child.name):
-                continue
-            items.append(_list_project_summary(child))
-        items.sort(key=lambda x: x["updated_at"], reverse=True)
-        return jsonify({"projects": items})
+        return jsonify({"projects": _collect_project_summaries()})
 
     @app.post("/api/projects")
     def api_create_project():
+        t0 = time.monotonic()
         body = request.get_json(silent=True) or {}
         slug = str(body.get("slug") or "").strip()
         pdir = _project_dir(slug, must_exist=False)
         if pdir.exists():
+            _log_api("WARN", "system", f"创建项目失败：项目 '{slug}' 已存在", project=slug, t0=t0)
             return jsonify({"error": f"项目 '{slug}' 已存在"}), 409
         (pdir / "inputs").mkdir(parents=True, exist_ok=True)
         ingest_project_inputs(pdir)
+        _log_api("INFO", "system", f"创建视频项目: {slug}", project=slug, t0=t0)
         return jsonify(_project_detail(pdir)), 201
 
     @app.get("/api/projects/<slug>")
@@ -376,14 +514,56 @@ def create_app(
 
     @app.delete("/api/projects/<slug>")
     def api_delete_project(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         if jobs.is_slug_active(slug):
+            _log_api("WARN", "system", f"拒绝删除正在运行的项目: {slug}", project=slug, t0=t0)
             return jsonify({"error": f"任务 '{slug}' 正在录制中，请先取消录制后再删除。"}), 409
         shutil.rmtree(pdir)
+        _log_api("INFO", "system", f"删除视频项目: {slug}", project=slug, t0=t0)
         return jsonify({"deleted": slug})
+
+    @app.post("/api/projects/<slug>/stages/confirm")
+    def api_confirm_stage(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        stage = str(body.get("stage") or "").strip()
+        if not stage:
+            raise ValueError("请提供要确认的阶段名称 stage（如 script 或 voice）")
+        state = confirm_stage(pdir, stage)
+        _log_api(
+            "INFO",
+            "system",
+            f"确认项目阶段: {stage}",
+            project=slug,
+            t0=t0,
+            detail={"stage": stage, "current_stage": state["current_stage"], "can_build": state["can_build"]},
+        )
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/stages/reset")
+    def api_reset_stage(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        from_stage = str(body.get("from_stage") or body.get("stage") or "").strip()
+        if not from_stage:
+            raise ValueError("请提供要重置的起始阶段名称 from_stage（如 script 或 voice）")
+        state = reset_downstream(pdir, from_stage)
+        _log_api(
+            "WARN",
+            "system",
+            f"重置项目下游阶段: from={from_stage}",
+            project=slug,
+            t0=t0,
+            detail={"from_stage": from_stage, "current_stage": state["current_stage"], "can_build": state["can_build"]},
+        )
+        return jsonify(_project_detail(pdir))
 
     @app.post("/api/projects/<slug>/upload")
     def api_upload_inputs(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         files = request.files.getlist("files") or request.files.getlist("file")
         if not files:
@@ -403,6 +583,14 @@ def create_app(
         if not saved:
             raise ValueError("未接收到有效文件")
         ingest_project_inputs(pdir)
+        _log_api(
+            "INFO",
+            "ingest",
+            f"上传素材完成（共 {len(saved)} 个文件）",
+            project=slug,
+            t0=t0,
+            detail={"uploaded": saved},
+        )
         detail = _project_detail(pdir)
         detail["uploaded"] = saved
         return jsonify(detail)
@@ -479,6 +667,7 @@ def create_app(
 
     @app.post("/api/projects/<slug>/ingest-ppt")
     def api_ingest_ppt(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         files = request.files.getlist("files") or request.files.getlist("file")
         tts_profile = (request.form.get("tts_profile") or "draft").strip()
@@ -501,47 +690,154 @@ def create_app(
 
         # Prefer .pptx as primary deck when both deck.pptx and companion deck.pdf are uploaded together
         primary = next((p for p in saved_paths if p.suffix.lower() == ".pptx"), saved_paths[0])
+
+        if _wants_async():
+            def _worker(emit_progress, check_cancel):
+                emit_progress(10, "校验课件文件", f"已接收课件 {primary.name}，准备解析结构与渲染原画...", step=1)
+                check_cancel()
+                emit_progress(35, "渲染幻灯片与提取讲稿", f"正在渲染 {primary.name} 每页原画并提取演讲者备注与元素坐标...", step=2)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    script = ingest_ppt_preserve(primary, pdir, tts_profile=tts_profile)
+                check_cancel()
+                emit_progress(75, "生成分镜脚本与预览", f"已解析 {len(script.scenes)} 页幻灯片，正在生成讲稿预览...", step=3)
+                render_script_preview(script, pdir / "script_preview.md")
+                warn_list = [str(w.message) for w in caught]
+                emit_progress(
+                    100,
+                    "PPT 导入完成",
+                    f"PPT 课件导入完成，共 {len(script.scenes)} 页",
+                    step=4,
+                    level="WARN" if warn_list else "INFO",
+                    detail={"source_file": primary.name, "scene_count": len(script.scenes), "warnings": warn_list},
+                )
+                return {
+                    "source_file": primary.name,
+                    "scene_count": len(script.scenes),
+                    "warnings": warn_list,
+                }
+
+            task = jobs.submit_task(
+                "ppt_ingest",
+                slug,
+                f"导入 PPT 课件 · {primary.name}",
+                _worker,
+                project_dir=pdir,
+                total_steps=4,
+            )
+            return jsonify(task), 202
+
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             script = ingest_ppt_preserve(primary, pdir, tts_profile=tts_profile)
         render_script_preview(script, pdir / "script_preview.md")
+        warn_list = [str(w.message) for w in caught]
+        _log_api(
+            "WARN" if warn_list else "INFO",
+            "ingest",
+            f"PPT 课件导入完成: {primary.name}（共 {len(script.scenes)} 页）",
+            project=slug,
+            t0=t0,
+            detail={"source_file": primary.name, "scene_count": len(script.scenes), "warnings": warn_list},
+        )
         detail = _project_detail(pdir)
-        detail["warnings"] = [str(w.message) for w in caught]
+        detail["warnings"] = warn_list
         return jsonify(detail)
 
     @app.post("/api/projects/<slug>/generate-draft")
     def api_generate_draft(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
-        generate_draft_from_inputs(
+        script = generate_draft_from_inputs(
             pdir,
             title=str(body.get("title") or ""),
             tts_profile=str(body.get("tts_profile") or "draft"),
             aspect_ratio=body.get("aspect_ratio") or "16:9",
             theme=body.get("theme") or "tech-dark",
         )
+        _log_api(
+            "INFO",
+            "ingest",
+            f"规则初稿生成完成（共 {len(script.scenes)} 幕）",
+            project=slug,
+            t0=t0,
+            detail={"scene_count": len(script.scenes)},
+        )
         return jsonify(_project_detail(pdir))
 
     @app.post("/api/projects/<slug>/generate-ai-script")
     def api_generate_ai_script(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
+        brief = str(body.get("brief") or "")
+        tts_profile = str(body.get("tts_profile") or "draft")
+        aspect_ratio = body.get("aspect_ratio") or "16:9"
+        theme = body.get("theme") or "tech-dark"
+        style = str(body.get("style") or "lecture")
+
+        if _wants_async(body):
+            cfg = _cfg()
+
+            def _worker(emit_progress, check_cancel):
+                emit_progress(15, "分析项目素材", "正在读取输入文档并规划多模板分镜...", step=1)
+                check_cancel()
+                script = generate_ai_script_from_inputs(
+                    pdir,
+                    config=cfg,
+                    brief=brief,
+                    tts_profile=tts_profile,
+                    aspect_ratio=aspect_ratio,
+                    theme=theme,
+                    style=style,
+                )
+                check_cancel()
+                emit_progress(
+                    100,
+                    "AI 编导完成",
+                    f"AI 智能编导完成，已生成 {len(script.scenes)} 幕分镜脚本",
+                    step=3,
+                    detail={"scene_count": len(script.scenes), "title": script.meta.title},
+                )
+                return {"scene_count": len(script.scenes), "title": script.meta.title}
+
+            task = jobs.submit_task(
+                "ai_director",
+                slug,
+                f"AI 智能编导 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=3,
+            )
+            return jsonify(task), 202
+
         try:
-            generate_ai_script_from_inputs(
+            script = generate_ai_script_from_inputs(
                 pdir,
                 config=_cfg(),
-                brief=str(body.get("brief") or ""),
-                tts_profile=str(body.get("tts_profile") or "draft"),
-                aspect_ratio=body.get("aspect_ratio") or "16:9",
-                theme=body.get("theme") or "tech-dark",
-                style=str(body.get("style") or "lecture"),
+                brief=brief,
+                tts_profile=tts_profile,
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                style=style,
             )
         except RuntimeError as exc:
+            _log_api("ERROR", "ai", f"AI 智能编导失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": str(exc)}), 502
+        _log_api(
+            "INFO",
+            "ai",
+            f"AI 智能编导完成（共 {len(script.scenes)} 幕）",
+            project=slug,
+            t0=t0,
+            detail={"scene_count": len(script.scenes), "style": style},
+        )
         return jsonify(_project_detail(pdir))
 
     @app.put("/api/projects/<slug>/script")
     def api_save_script(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
         try:
@@ -555,14 +851,24 @@ def create_app(
             else:
                 raise ValueError("请提供 script JSON 或 yaml 文本")
         except (yaml.YAMLError, ValidationError) as exc:
+            _log_api("WARN", "system", f"分镜脚本校验失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": f"脚本格式校验失败: {exc}"}), 400
 
         save_script(script, pdir / "script.yaml")
         render_script_preview(script, pdir / "script_preview.md")
+        _log_api(
+            "INFO",
+            "system",
+            f"保存分镜脚本（共 {len(script.scenes)} 幕）",
+            project=slug,
+            t0=t0,
+            detail={"scene_count": len(script.scenes)},
+        )
         return jsonify(_project_detail(pdir))
 
     @app.post("/api/projects/<slug>/polish")
     def api_polish_script(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         script_path = pdir / "script.yaml"
         if not script_path.is_file():
@@ -572,23 +878,65 @@ def create_app(
         style = str(body.get("style") or "lecture").strip()
         script = load_script(script_path)
         cfg = _cfg()
+
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                scope_label = f"分镜 {scene_id}" if scene_id else f"全片 {len(script.scenes)} 幕"
+                emit_progress(15, "读取分镜脚本", f"开始以「{style}」风格润色{scope_label}...", step=1)
+                check_cancel()
+                if scene_id:
+                    polish_scene(script, scene_id, style=style, config=cfg, project_dir=pdir)
+                else:
+                    polish_script(script, style=style, config=cfg, project_dir=pdir)
+                check_cancel()
+                emit_progress(
+                    100,
+                    "润色完成",
+                    f"AI 讲稿润色完成（{scope_label}）",
+                    step=3,
+                    detail={"scene_id": scene_id, "style": style},
+                )
+                return {"scene_id": scene_id, "style": style}
+
+            task = jobs.submit_task(
+                "ai_polish",
+                slug,
+                f"AI 讲稿润色 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=3,
+            )
+            return jsonify(task), 202
+
         try:
             if scene_id:
                 polish_scene(script, scene_id, style=style, config=cfg, project_dir=pdir)
             else:
                 polish_script(script, style=style, config=cfg, project_dir=pdir)
         except RuntimeError as exc:
+            _log_api("ERROR", "ai", f"AI 讲稿润色失败: {exc}", project=slug, t0=t0, detail={"scene_id": scene_id, "style": style})
             return jsonify({"error": str(exc)}), 502
+        _log_api(
+            "INFO",
+            "ai",
+            f"AI 讲稿润色完成（style={style}, scene_id={scene_id or 'all'}）",
+            project=slug,
+            t0=t0,
+            detail={"scene_id": scene_id, "style": style},
+        )
         return jsonify(_project_detail(pdir))
 
     @app.post("/api/projects/<slug>/polish/undo")
     def api_polish_undo(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         restore_polish_backup(pdir)
+        _log_api("INFO", "ai", "撤销润色并恢复上一版脚本备份", project=slug, t0=t0)
         return jsonify(_project_detail(pdir))
 
     @app.post("/api/projects/<slug>/narrate-ppt")
     def api_narrate_ppt(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         script_path = pdir / "script.yaml"
         if not script_path.is_file():
@@ -596,12 +944,71 @@ def create_app(
         body = request.get_json(silent=True) or {}
         style = str(body.get("style") or "lecture").strip()
         notes_policy = str(body.get("notes_policy") or "preserve_notes").strip()
-        if notes_policy not in ("preserve_notes", "rewrite_all"):
-            raise ValueError("notes_policy 仅支持 preserve_notes 或 rewrite_all")
+        if notes_policy not in VALID_NOTES_POLICIES:
+            raise ValueError("notes_policy 仅支持 preserve_notes、rewrite_all 或 highlight_only")
         auto_spotlight = bool(body.get("auto_spotlight", True))
         scene_id = str(body.get("scene_id") or "").strip()
 
         script = load_script(script_path)
+        if scene_id and not any(sc.id == scene_id for sc in script.scenes):
+            raise ValueError(f"未找到分镜 ID: {scene_id}")
+
+        if _wants_async(body):
+            is_hl = notes_policy == "highlight_only"
+            kind = "ai_highlight" if is_hl else "ai_narrate"
+            title = f"AI 重点标注 · {slug}" if is_hl else f"AI 课程讲稿 · {slug}"
+            cfg = _cfg()
+
+            def _worker(emit_progress, check_cancel):
+                emit_progress(
+                    10,
+                    "分析幻灯片结构",
+                    "正在读取幻灯片元素与已有讲稿..." if is_hl else "正在读取幻灯片结构准备生成讲稿...",
+                    step=1,
+                )
+                check_cancel()
+
+                def _on_prog(done: int, total: int, msg: str) -> None:
+                    check_cancel()
+                    pct = max(15, min(95, 10 + int(round((done / max(1, total)) * 85))))
+                    emit_progress(
+                        pct,
+                        f"自动标重点 ({done}/{total})" if is_hl else f"生成讲稿 ({done}/{total})",
+                        msg,
+                        step=2,
+                        detail={"done": done, "total": total, "notes_policy": notes_policy},
+                    )
+
+                _, summary = generate_ppt_course_narration(
+                    script,
+                    pdir,
+                    config=cfg,
+                    style=style,
+                    notes_policy=notes_policy,
+                    auto_spotlight=auto_spotlight,
+                    scene_id=scene_id,
+                    on_progress=_on_prog,
+                )
+                check_cancel()
+                emit_progress(
+                    100,
+                    "重点标注完成" if is_hl else "课程讲稿完成",
+                    "AI 重点标注完成（讲稿原文已锁稿校验）" if is_hl else "AI 课程讲稿生成完成",
+                    step=3,
+                    detail={"notes_policy": notes_policy, "narration_summary": summary},
+                )
+                return {"notes_policy": notes_policy, "narration_summary": summary}
+
+            task = jobs.submit_task(
+                kind,
+                slug,
+                title,
+                _worker,
+                project_dir=pdir,
+                total_steps=3,
+            )
+            return jsonify(task), 202
+
         try:
             _, summary = generate_ppt_course_narration(
                 script,
@@ -613,8 +1020,24 @@ def create_app(
                 scene_id=scene_id,
             )
         except RuntimeError as exc:
+            _log_api(
+                "ERROR",
+                "ai",
+                f"PPT 课程讲稿/重点标注失败: {exc}",
+                project=slug,
+                t0=t0,
+                detail={"notes_policy": notes_policy, "style": style},
+            )
             return jsonify({"error": str(exc)}), 502
 
+        _log_api(
+            "INFO",
+            "ai",
+            f"PPT {'重点标注' if notes_policy == 'highlight_only' else '课程讲稿'}完成",
+            project=slug,
+            t0=t0,
+            detail={"notes_policy": notes_policy, "summary": summary},
+        )
         detail = _project_detail(pdir)
         detail["narration_summary"] = summary
         return jsonify(detail)
@@ -624,6 +1047,7 @@ def create_app(
         from factory.timeline import build_timeline_and_srt
         from factory.tts import create_tts_provider
 
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
         raw_scene = body.get("scene")
@@ -634,6 +1058,7 @@ def create_app(
         try:
             mini_script = VideoScript.model_validate({"meta": raw_meta, "scenes": [raw_scene]})
         except ValidationError as exc:
+            _log_api("WARN", "tts", f"单页试听数据校验未通过: {exc}", project=slug, t0=t0)
             return jsonify({"error": f"当前分镜数据校验未通过: {exc}"}), 400
 
         cfg = _cfg()
@@ -657,10 +1082,21 @@ def create_app(
                 dst_dir.mkdir(parents=True, exist_ok=True)
                 dst_wav = dst_dir / f"{sc_tl.scene_id}.wav"
                 shutil.copy2(src_wav, dst_wav)
+        except Exception as exc:
+            _log_api("ERROR", "tts", f"单页试听合成失败: {exc}", project=slug, t0=t0)
+            raise
         finally:
             tts.close()
 
         rel_audio = dst_wav.relative_to(pdir).as_posix()
+        _log_api(
+            "INFO",
+            "tts",
+            f"单页试听合成完成: {sc_tl.scene_id}（{sc_tl.duration_ms}ms）",
+            project=slug,
+            t0=t0,
+            detail={"scene_id": sc_tl.scene_id, "duration_ms": sc_tl.duration_ms, "voice": manifest.voice_summary},
+        )
         return jsonify(
             {
                 "scene_id": sc_tl.scene_id,
@@ -673,6 +1109,7 @@ def create_app(
 
     @app.post("/api/projects/<slug>/build")
     def api_start_build(slug: str):
+        t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         if not (pdir / "script.yaml").is_file():
             raise FileNotFoundError("当前项目还没有 script.yaml，请先导入 PPT 或生成初稿")
@@ -690,6 +1127,7 @@ def create_app(
                 skip_clean=skip_clean,
             )
         except RuntimeError as exc:
+            _log_api("WARN", "render", f"无法启动录制任务: {exc}", project=slug, t0=t0)
             return jsonify({"error": str(exc)}), 409
         return jsonify(job), 202
 
@@ -712,6 +1150,101 @@ def create_app(
             mimetype="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.get("/api/tasks")
+    def api_list_tasks():
+        slug_filter = request.args.get("slug", "").strip()
+        kind_filter = request.args.get("kind", "").strip()
+        status_filter = request.args.get("status", "").strip()
+        limit = _parse_int_arg("limit", 100, minimum=1, maximum=1000)
+        return jsonify(
+            {
+                "tasks": jobs.list_tasks(
+                    slug=slug_filter,
+                    kind=kind_filter,
+                    status=status_filter,
+                    limit=limit,
+                ),
+                "stats": jobs.task_stats(),
+            }
+        )
+
+    @app.get("/api/tasks/<task_id>")
+    def api_get_task(task_id: str):
+        task = jobs.get_job(task_id)
+        if not task:
+            return jsonify({"error": "未找到任务"}), 404
+        return jsonify(task)
+
+    @app.post("/api/tasks/<task_id>/cancel")
+    def api_cancel_task(task_id: str):
+        task = jobs.cancel(task_id)
+        return jsonify(task)
+
+    @app.get("/api/tasks/<task_id>/events")
+    def api_task_events(task_id: str):
+        return Response(
+            jobs.iter_events(task_id),
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/logs")
+    def api_list_logs():
+        level = request.args.get("level", "").strip()
+        module = request.args.get("module", "").strip()
+        project = request.args.get("project", "").strip()
+        job_id = request.args.get("job_id", "").strip()
+        q = request.args.get("q", "").strip()
+        limit = _parse_int_arg("limit", 200, minimum=0, maximum=2000)
+        offset = _parse_int_arg("offset", 0, minimum=0, maximum=100000)
+        return jsonify(
+            ops_logger.query(
+                level=level,
+                module=module,
+                project=project,
+                job_id=job_id,
+                q=q,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    @app.get("/api/logs/export")
+    def api_export_logs():
+        project = request.args.get("project", "").strip()
+        limit = _parse_int_arg("limit", 500, minimum=1, maximum=5000)
+        bundle_json = ops_logger.export_bundle(project=project, limit=limit)
+        return Response(
+            bundle_json,
+            mimetype="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="factory-diagnostics.json"'},
+        )
+
+    @app.get("/api/logs/<entry_id>")
+    def api_get_log_entry(entry_id: str):
+        entry = ops_logger.get_entry(entry_id)
+        if entry is None:
+            return jsonify({"error": "未找到对应日志条目"}), 404
+        return jsonify(entry)
+
+    @app.get("/api/skills")
+    def api_list_skills():
+        return jsonify({"skills": list_skills(_skills_root())})
+
+    @app.get("/api/skills/<skill_id>")
+    def api_get_skill(skill_id: str):
+        skill = get_skill(_skills_root(), skill_id)
+        if skill is None:
+            return jsonify({"error": f"未找到 Skill: {skill_id}"}), 404
+        return jsonify(skill)
+
+    @app.post("/api/skills/recommend")
+    def api_recommend_skill():
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        return jsonify(recommend_skill(body, root_dir=_skills_root()))
 
     @app.get("/api/projects/<slug>/files/<path:subpath>")
     def api_project_file(slug: str, subpath: str):
@@ -760,6 +1293,9 @@ def create_app(
         official_speaker = cfg.get("VOLC_DEFAULT_SPEAKER", "zh_female_vv_uranus_bigtts")
         official_res = cfg.get("VOLC_RESOURCE_ID", "seed-tts-2.0")
         official_ver = "3.0" if official_res in ("seed-tts-3.0", "doubao-seed-tts-3.0") else "2.0"
+        qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
+        qwen_model = cfg.get("QWEN_TTS_MODEL", DEFAULT_QWEN_TTS_MODEL) or DEFAULT_QWEN_TTS_MODEL
+        qwen_voice = cfg.get("QWEN_TTS_VOICE", DEFAULT_QWEN_TTS_VOICE) or DEFAULT_QWEN_TTS_VOICE
         builtins = [
             {
                 "profile": "pro",
@@ -768,6 +1304,16 @@ def create_app(
                 "voice": official_speaker,
                 "requires_key": True,
                 "configured": volc_configured,
+            },
+            {
+                "profile": "qwen",
+                "label": "阿里千问语音（Qwen3-TTS / CosyVoice）",
+                "provider": "qwen",
+                "model": qwen_model,
+                "voice": qwen_voice,
+                "requires_key": True,
+                "configured": bool(qwen_key),
+                "key_source": qwen_key_source,
             },
             {
                 "profile": "draft",
@@ -786,7 +1332,7 @@ def create_app(
         ]
         if is_kokoro_ready(root, cfg.get("KOKORO_MODEL_DIR", "")):
             builtins.insert(
-                1,
+                2,
                 {
                     "profile": "local-hd",
                     "label": "本地免费神经语音（Kokoro-82M 离线）",
@@ -797,16 +1343,44 @@ def create_app(
             )
         return jsonify({"builtins": builtins, "cloned": custom_list})
 
+    @app.post("/api/voices/test-qwen")
+    def api_test_qwen_key():
+        t0 = time.monotonic()
+        body = request.get_json(silent=True) or {}
+        model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
+        voice = str(body.get("voice") or "").strip() if isinstance(body, dict) else ""
+        cfg = _cfg()
+        if model or voice:
+            result = test_qwen_tts_key(cfg, model=model, voice=voice)
+        else:
+            result = test_qwen_tts_key(cfg)
+        _log_api(
+            "INFO" if result.get("granted") else "WARN",
+            "tts",
+            f"千问语音连通测试: {result.get('message', '')}",
+            t0=t0,
+            detail={
+                "granted": bool(result.get("granted")),
+                "status": result.get("status"),
+                "model": result.get("model"),
+                "voice": result.get("voice"),
+                "key_source": result.get("key_source"),
+            },
+        )
+        return jsonify(result)
+
     @app.post("/api/voices/test-key")
     def api_test_volc_key():
         import uuid
         import httpx
 
+        t0 = time.monotonic()
         cfg = _cfg()
         api_key = cfg.get("VOLC_API_KEY")
         app_id = cfg.get("VOLC_APP_ID")
         access_key = cfg.get("VOLC_ACCESS_KEY")
         if not api_key and not (app_id and access_key):
+            _log_api("WARN", "tts", "豆包语音权限检测失败：未配置 API Key", t0=t0)
             return jsonify({"error": "请先在上方填写并保存火山豆包 API Key"}), 400
 
         base_headers = {"Content-Type": "application/json"}
@@ -888,18 +1462,26 @@ def create_app(
             if official_spk.endswith("_v3_uranus_bigtts")
             else "multi_male_m191_v3_uranus_bigtts"
         )
-        return jsonify(
-            {
-                "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk)
-                if cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0") != "seed-tts-3.0"
-                else probe_v3_tts3(clone_spk),
-                "official_2_0": probe("seed-tts-2.0", v2_official_spk),
-                "official_3_0": probe_v3_tts3(v3_official_spk),
-            }
+        result_payload = {
+            "clone_2_0": probe(cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0"), clone_spk)
+            if cfg.get("VOLC_CLONE_RESOURCE_ID", "seed-icl-2.0") != "seed-tts-3.0"
+            else probe_v3_tts3(clone_spk),
+            "official_2_0": probe("seed-tts-2.0", v2_official_spk),
+            "official_3_0": probe_v3_tts3(v3_official_spk),
+        }
+        any_granted = any(v.get("granted") for v in result_payload.values())
+        _log_api(
+            "INFO" if any_granted else "WARN",
+            "tts",
+            "完成豆包语音 Key 权限检测",
+            t0=t0,
+            detail={k: {"granted": v.get("granted"), "status": v.get("status")} for k, v in result_payload.items()},
         )
+        return jsonify(result_payload)
 
     @app.post("/api/voices/clone")
     def api_clone_voice():
+        t0 = time.monotonic()
         audio = request.files.get("audio")
         if not audio or not audio.filename:
             raise ValueError("请上传 10~20 秒清晰录音样本（.wav / .mp3 / .m4a）")
@@ -923,13 +1505,17 @@ def create_app(
                     reference_text=reference_text,
                 )
             except (RuntimeError, TimeoutError) as exc:
+                _log_api("ERROR", "tts", f"声音复刻失败 ({alias}): {exc}", t0=t0)
                 return jsonify({"error": str(exc)}), 502
+        _log_api("INFO", "tts", f"个人声音复刻完成: {alias}", t0=t0, detail={"alias": alias, "speaker_id": entry.get("speaker_id")})
         return jsonify({"entry": entry}), 201
 
     @app.post("/api/voices/<alias>/confirm")
     def api_confirm_voice(alias: str):
+        t0 = time.monotonic()
         VoiceRegistry._validate_alias(alias)
         entry = _cfg().registry.confirm(alias)
+        _log_api("INFO", "tts", f"确认激活复刻音色: {alias}", t0=t0, detail={"alias": alias})
         return jsonify({"entry": entry})
 
     @app.get("/api/voices/<alias>/demo")
@@ -964,10 +1550,20 @@ def create_app(
                     "is_secret": False,
                     "value": val,
                 }
-        return jsonify({"settings": fields, "polish": detect_polish_backend(cfg)})
+        qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
+        return jsonify(
+            {
+                "settings": fields,
+                "polish": detect_polish_backend(cfg),
+                "qwen_presets": QWEN_TTS_PRESET_VOICES,
+                "qwen_key_detected": bool(qwen_key),
+                "qwen_key_source": qwen_key_source,
+            }
+        )
 
     @app.put("/api/settings")
     def api_put_settings():
+        t0 = time.monotonic()
         body = request.get_json(silent=True) or {}
         raw_values = body.get("values") or {}
         clear_secrets = set(body.get("clear_secrets") or []) & ENV_SECRET_KEYS
@@ -998,6 +1594,16 @@ def create_app(
                     confirmed_for_production=True,
                     demo_audio_path=existing.get("demo_audio_path", "") if existing else "",
                 )
+        _log_api(
+            "INFO",
+            "system",
+            f"保存模型与语音配置（更新 {len(updates)} 项，清除密钥 {len(clear_secrets)} 项）",
+            t0=t0,
+            detail={
+                "updated_keys": sorted(updates.keys()),
+                "cleared_secrets": sorted(clear_secrets),
+            },
+        )
         return api_get_settings()
 
     return app

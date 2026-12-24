@@ -355,19 +355,46 @@ class TestWebWorkbench(unittest.TestCase):
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
                     page.goto(base_url, wait_until="networkidle")
-                    # Verify light theme canvas is active
+                    # Verify RayAssure-style icy-blue canvas & dashboard landing view
                     body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
-                    self.assertEqual(body_bg, "rgb(247, 248, 250)")
+                    self.assertEqual(body_bg, "rgb(238, 244, 252)")
+                    page.wait_for_selector("#view-dashboard.is-active")
 
+                    # Verify sidebar collapse & expand
+                    page.click("#btn-toggle-sidebar")
+                    self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 1)
+                    page.click("#btn-toggle-sidebar")
+                    self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 0)
+
+                    # Create project via clean modal -> lands in Stage 1 (ingest)
+                    page.click("#btn-open-new-project")
+                    page.wait_for_selector("#new-project-dialog[open]")
                     page.fill("#new-project-slug", "ui-live-demo")
-                    page.click("#create-project-form button[type='submit']")
-                    page.wait_for_selector("#ingest-content:not([hidden])")
+                    page.click("#btn-submit-new-project")
+                    page.wait_for_selector("#project-workspace-view:not([hidden])")
+                    page.wait_for_selector("#stage-panel-ingest.is-active")
 
-                    # Switch to editor, create blank script, verify real stage iframe renders title & subtitle
-                    page.click("[data-tab='editor']")
+                    # Stage 2, 3, 4 are locked before script exists
+                    self.assertEqual(
+                        page.locator("#stage-gate-bar [data-stage='script']").get_attribute("aria-disabled"),
+                        "true",
+                    )
+
+                    # Create blank script -> auto-advances to Stage 2 (讲稿与重点)
                     page.click("#btn-create-blank-script")
-                    page.wait_for_selector("#editor-content:not([hidden])")
+                    page.wait_for_selector("#stage-panel-script.is-active")
 
+                    # Stage 3 & Stage 4 remain strictly locked before script confirmation
+                    voice_step = page.locator("#stage-gate-bar [data-stage='voice']")
+                    build_step = page.locator("#stage-gate-bar [data-stage='build']")
+                    self.assertEqual(voice_step.get_attribute("aria-disabled"), "true")
+                    self.assertEqual(build_step.get_attribute("aria-disabled"), "true")
+                    voice_step.click(force=True)
+                    # Clicking locked stage shows warning and stays on Stage 2
+                    page.wait_for_selector("#stage-panel-script.is-active")
+                    self.assertIn("确认", page.locator("#global-toast").inner_text())
+
+                    # Verify real stage iframe renders title & subtitle
                     frame = page.frame_locator("#stage-iframe")
                     frame.locator(".hero-title").wait_for(state="visible", timeout=5000)
                     self.assertIn("ui-live-demo", frame.locator(".hero-title").inner_text())
@@ -400,28 +427,34 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertEqual(page.locator("#ctrl-polish-split [role='menu']").count(), 0)
                     self.assertEqual(page.locator("#ctrl-polish-split .split-main").inner_text(), "AI 润色本页")
 
-                    page.click("#btn-save-script")
+                    # Confirm Stage 2 -> unlocks & enters Stage 3 (配音与试听)
+                    page.click("#btn-confirm-script")
+                    page.wait_for_selector("#stage-panel-voice.is-active")
+                    self.assertEqual(voice_step.get_attribute("aria-disabled"), "false")
+                    self.assertEqual(build_step.get_attribute("aria-disabled"), "true")
 
-                    # Single-scene 3-second real audio preview endpoint
+                    # Verify Qwen TTS option is available & single-scene real audio preview succeeds with offline draft voice
+                    self.assertGreaterEqual(page.locator("#voice-tts-profile option[value='qwen']").count(), 1)
+                    page.select_option("#voice-tts-profile", "draft")
                     with page.expect_response(lambda r: r.url.endswith("/preview-scene-audio") and r.status == 200):
-                        page.click("#btn-preview-scene-audio")
+                        page.click("#btn-voice-preview-audio")
 
-                    # Verify simplified 2-card settings & stacked radio groups in Tab 4
-                    page.click("[data-tab='voices']")
-                    self.assertGreaterEqual(page.locator("#ctrl-llm-mode [role='radiogroup'], #ctrl-llm-mode.radio-stack").count(), 1)
-                    self.assertEqual(page.locator("#ctrl-clone-mode input[type='radio']").count(), 2)
+                    # Confirm Stage 3 -> unlocks & enters Stage 4 (录制与交付)
+                    page.click("#btn-confirm-voice")
+                    page.wait_for_selector("#stage-panel-build.is-active")
+                    self.assertEqual(build_step.get_attribute("aria-disabled"), "false")
 
-                    # Trigger a real draft build in Tab 3 and verify video playback & disabled clean variant reason
-                    page.click("[data-tab='build']")
+                    # Trigger a real draft build in Stage 4 and verify progress, QA & playback
                     page.check("#build-skip-clean")
                     page.click("#btn-start-build")
                     page.wait_for_selector("#qa-overall-badge.badge-ok", timeout=90000)
                     self.assertIn("全部通过", page.locator("#qa-overall-badge").inner_text())
+                    self.assertEqual(page.locator("#build-progress-pct").inner_text(), "100%")
                     clean_opt = page.locator("#ctrl-playback-variant [data-value='clean']")
                     self.assertTrue(clean_opt.is_disabled())
                     self.assertIn("跳过纯净版", clean_opt.get_attribute("title") or "")
 
-                    # Verify Range MP4 and SRT before deleting the project via UI menu
+                    # Verify Range MP4 and SRT delivery
                     client = app.test_client()
                     range_res = client.get(
                         "/api/projects/ui-live-demo/files/output/ui-live-demo.mp4",
@@ -435,11 +468,52 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
                     srt_res.close()
 
-                    # Delete the task via the left rail "…" dropdown menu and confirm modal
-                    page.locator("#project-list .menu-trigger-btn").first.click()
-                    page.locator("#project-list [role='menuitem']").first.click()
+                    # Verify Task Center shows the completed build task & detail drawer
+                    page.click("#nav-tasks")
+                    page.wait_for_selector("#view-tasks.is-active")
+                    page.wait_for_selector("#tasks-table-body tr[data-task-row]")
+                    self.assertIn("ui-live-demo", page.locator("#tasks-table-body").inner_text())
+                    page.wait_for_selector("#task-detail-body:not([hidden])")
+
+                    # Verify Voices Library view & clone mode radio group
+                    page.click("#nav-voices")
+                    page.wait_for_selector("#view-voices.is-active")
+                    self.assertEqual(page.locator("#ctrl-clone-mode input[type='radio']").count(), 2)
+                    self.assertIn("Ethan", page.locator("#qwen-preset-cards").inner_text())
+
+                    # Verify Skills view & SKILL.md detail drawer
+                    page.click("#nav-skills")
+                    page.wait_for_selector("#view-skills.is-active")
+                    page.wait_for_selector("#skills-card-list .skill-card")
+                    self.assertIn("ppt-lecture", page.locator("#skills-card-list").inner_text())
+                    page.wait_for_selector("#skill-detail-body:not([hidden])")
+
+                    # Verify Model Config view & Qwen TTS sub-tab
+                    page.click("#nav-models")
+                    page.wait_for_selector("#view-models.is-active")
+                    self.assertGreaterEqual(page.locator("#ctrl-llm-mode [role='radiogroup'], #ctrl-llm-mode.radio-stack").count(), 1)
+                    page.locator("#ctrl-model-tab [data-value='qwen']").click()
+                    page.wait_for_selector("#model-pane-qwen.is-active")
+                    self.assertGreaterEqual(page.locator("#set-qwen-tts-model option[value='qwen3-tts-flash']").count(), 1)
+
+                    # Verify Run Logs view & detail drawer
+                    page.click("#nav-logs")
+                    page.wait_for_selector("#view-logs.is-active")
+                    page.wait_for_selector("#logs-table-body tr[data-log-id]")
+                    page.wait_for_selector("#log-detail-body:not([hidden])")
+
+                    # Verify Dashboard KPIs reflect the delivered project
+                    page.click("#nav-dashboard")
+                    page.wait_for_selector("#view-dashboard.is-active")
+                    page.wait_for_function("() => document.getElementById('kpi-delivered-projects')?.textContent === '1'")
+                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "1")
+
+                    # Delete the project via project workspace button & confirm modal
+                    page.click("#nav-projects")
+                    page.wait_for_selector("#btn-delete-active-project:not([hidden])")
+                    page.click("#btn-delete-active-project")
                     page.locator("#confirm-dialog-ok").click()
-                    page.wait_for_selector("#build-empty:not([hidden])")
+                    page.wait_for_selector("#projects-list-view:not([hidden])")
                     self.assertFalse((root / "projects/ui-live-demo").exists())
 
                     self.assertEqual(errors, [])
