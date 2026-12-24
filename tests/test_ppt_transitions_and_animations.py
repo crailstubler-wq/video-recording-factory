@@ -54,6 +54,11 @@ def _create_animated_pptx(dst: Path) -> Path:
     box_b = s2.shapes.add_shape(1, Inches(6), Inches(2.2), Inches(4), Inches(3))
     box_b.fill.solid()
     box_b.fill.fore_color.rgb = RGBColor(0x10, 0xB9, 0x81)
+    # Clear PowerPoint's default theme drop-shadow (effectRef idx="2") so LibreOffice 26.8
+    # doesn't rasterize identical shape shadows and hit its upstream dangling #bitmap(...) dedup bug.
+    for box in (box_a, box_b):
+        for eff in box._element.findall(".//{http://schemas.openxmlformats.org/drawingml/2006/main}effectRef"):
+            eff.set("idx", "0")
     s2.notes_slide.notes_text_frame.text = "先看背景。第一步出现蓝色模块。第二步出现绿色模块。"
 
     spid_a = str(box_a.shape_id)

@@ -1446,10 +1446,12 @@ def ingest_ppt_preserve(
             try:
                 with tempfile.TemporaryDirectory() as tmp_pdf_dir:
                     tmp_dir = Path(tmp_pdf_dir)
-                    # Try LibreOffice SVG+SMIL interactive export whenever native animations or transitions exist
+                    # Remove any stale SVG deck from prior ingests before attempting export
+                    dst_svg = slides_out_dir / "deck_animated.svg"
+                    dst_svg.unlink(missing_ok=True)
+                    # Try LibreOffice SVG+SMIL interactive export whenever native animations exist
                     if has_any_svg_motion:
                         try:
-                            dst_svg = slides_out_dir / "deck_animated.svg"
                             exported_svg = _export_pptx_svg_smil(
                                 soffice, deck_path, dst_svg, tmp_dir, expected_slides
                             )
