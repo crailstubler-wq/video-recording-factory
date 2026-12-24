@@ -86,25 +86,37 @@ def is_cosyvoice_model(model: str) -> bool:
     return (model or "").strip().lower().startswith("cosyvoice")
 
 
-def _read_bailian_config_key(bailian_config_path: Optional[Path] = None) -> str:
+def _read_bailian_config_meta(bailian_config_path: Optional[Path] = None) -> Dict[str, str]:
     cfg_path = (
         Path(bailian_config_path)
         if bailian_config_path is not None
         else Path.home() / ".bailian" / "config.json"
     )
     if not cfg_path.is_file():
-        return ""
+        return {"api_key": "", "base_url": ""}
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return ""
+        return {"api_key": "", "base_url": ""}
     if not isinstance(raw, dict):
-        return ""
+        return {"api_key": "", "base_url": ""}
+    api_key = ""
     for field in ("api_key", "dashscope_api_key", "DASHSCOPE_API_KEY", "apiKey"):
         val = raw.get(field)
         if isinstance(val, str) and val.strip():
-            return val.strip()
-    return ""
+            api_key = val.strip()
+            break
+    base_url = ""
+    for field in ("base_url", "baseUrl", "endpoint"):
+        val = raw.get(field)
+        if isinstance(val, str) and val.strip():
+            base_url = val.strip()
+            break
+    return {"api_key": api_key, "base_url": base_url}
+
+
+def _read_bailian_config_key(bailian_config_path: Optional[Path] = None) -> str:
+    return _read_bailian_config_meta(bailian_config_path=bailian_config_path)["api_key"]
 
 
 def resolve_dashscope_api_key(
@@ -439,8 +451,9 @@ def test_qwen_tts_key(
     config: FactoryConfig,
     model: str = "",
     voice: str = "",
+    api_key_override: str = "",
 ) -> Dict[str, Any]:
-    """Probe DashScope Qwen-TTS / CosyVoice availability with current credentials."""
+    """Probe DashScope Qwen-TTS / CosyVoice availability with current or unsaved credentials."""
     resolved_model = (
         (model or "").strip()
         or config.get("QWEN_TTS_MODEL", DEFAULT_QWEN_TTS_MODEL)
@@ -451,7 +464,11 @@ def test_qwen_tts_key(
         or config.get("QWEN_TTS_VOICE", DEFAULT_QWEN_TTS_VOICE)
         or DEFAULT_QWEN_TTS_VOICE
     )
-    api_key, key_source = resolve_dashscope_api_key(config)
+    override_key = (api_key_override or "").strip()
+    if override_key:
+        api_key, key_source = override_key, "输入框（未保存）"
+    else:
+        api_key, key_source = resolve_dashscope_api_key(config)
     if not api_key:
         return {
             "granted": False,
@@ -587,6 +604,16 @@ def test_qwen_tts_key(
             err_msg = (resp.text or "")[:180]
         if request_id:
             err_msg = f"{err_msg} (request_id={request_id})"
+        if resp.status_code == 401 and key_source == "~/.bailian/config.json":
+            from urllib.parse import urlparse
+
+            bailian_base = _read_bailian_config_meta()["base_url"]
+            host = urlparse(bailian_base).netloc if bailian_base else ""
+            if host and "dashscope.aliyuncs.com" not in host.lower():
+                err_msg = (
+                    f"{err_msg}；当前测试的是 ~/.bailian/config.json（其端点为 {host}，"
+                    "非标准阿里云百炼语音端点 dashscope.aliyuncs.com），请填入标准 DashScope API Key 并点击「保存配置」。"
+                )
         return {
             "granted": False,
             "status": resp.status_code,

@@ -4359,20 +4359,25 @@ function bindEvents() {
   $("btn-test-qwen-key").addEventListener("click", async () => {
     const btn = $("btn-test-qwen-key");
     const out = $("qwen-key-probe-result");
+    const rawKey = $("set-dashscope-api-key").value.trim();
     btn.disabled = true;
     btn.textContent = "测试中...";
     try {
+      const payload = {
+        model: $("set-qwen-tts-model").value,
+        voice: $("set-qwen-tts-voice").value,
+        ...(rawKey ? { api_key: rawKey } : {}),
+      };
       const res = await api("/api/voices/test-qwen", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: $("set-qwen-tts-model").value,
-          voice: $("set-qwen-tts-voice").value,
-        }),
+        body: JSON.stringify(payload),
       });
+      const srcNote = res.key_source ? `（凭据来源：${res.key_source}）` : "";
+      const saveHint = res.granted && rawKey ? " 请点击「保存配置」写入 .env。" : "";
       out.innerHTML = `
         <span class="badge ${res.granted ? "badge-ok" : "badge-err"}">${res.granted ? "千问语音连通 ✓" : `连通失败 (${res.status || "ERR"})`}</span>
-        <span class="muted">${esc(res.message || "")}</span>
+        <span class="muted">${esc(`${res.message || ""}${srcNote}${saveHint}`)}</span>
       `;
     } catch (err) {
       out.innerHTML = `<span class="badge badge-err">测试失败</span> <span class="muted">${esc(err.message)}</span>`;

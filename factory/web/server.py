@@ -2028,15 +2028,22 @@ def create_app(
         body = request.get_json(silent=True) or {}
         model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
         voice = str(body.get("voice") or "").strip() if isinstance(body, dict) else ""
+        api_key_override = str(body.get("api_key") or "").strip() if isinstance(body, dict) else ""
         cfg = _cfg()
-        if model or voice:
-            result = test_qwen_tts_key(cfg, model=model, voice=voice)
-        else:
-            result = test_qwen_tts_key(cfg)
+        result = test_qwen_tts_key(
+            cfg,
+            model=model,
+            voice=voice,
+            api_key_override=api_key_override,
+        )
+        msg = str(result.get("message") or "")
+        if api_key_override and api_key_override in msg:
+            msg = msg.replace(api_key_override, "***")
+            result["message"] = msg
         _log_api(
             "INFO" if result.get("granted") else "WARN",
             "tts",
-            f"千问语音连通测试: {result.get('message', '')}",
+            f"千问语音连通测试: {msg}",
             t0=t0,
             detail={
                 "granted": bool(result.get("granted")),

@@ -502,6 +502,63 @@ class TestQwenTTSProvider(unittest.TestCase):
                 self.assertEqual(res_401["status"], 401)
                 self.assertIn("req-probe-401", res_401["message"])
 
+            # Unsaved api_key_override takes precedence over config/.bailian
+            ok_resp = _make_http_response(
+                200,
+                json_body={"request_id": "req-override", "output": {"audio": {"url": "https://example.com/a.wav"}}},
+            )
+            fake_client.post.return_value = ok_resp
+            with patch("factory.tts.qwen.httpx.Client", return_value=fake_client):
+                res_ov = test_qwen_tts_key(cfg, api_key_override="sk-unsaved-input-key")
+                self.assertTrue(res_ov["granted"])
+                self.assertEqual(res_ov["key_source"], "输入框（未保存）")
+                sent_headers = fake_client.post.call_args.kwargs["headers"]
+                self.assertEqual(sent_headers["Authorization"], "Bearer sk-unsaved-input-key")
+
+            # Non-DashScope ~/.bailian/config.json base_url emits clear 401 endpoint-mismatch hint
+            bailian_dir = root / "home" / ".bailian"
+            bailian_dir.mkdir(parents=True)
+            (bailian_dir / "config.json").write_text(
+                json.dumps(
+                    {
+                        "api_key": "sk-edu-router-key",
+                        "base_url": "https://model-router.edu-aliyun.com/v1/chat/completions",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bailian_root = root / "bailian_proj"
+            bailian_root.mkdir()
+            cfg_bailian = FactoryConfig.from_root(bailian_root)
+            fake_client.post.return_value = err_resp
+            with (
+                patch("factory.tts.qwen.Path.home", return_value=root / "home"),
+                patch("factory.tts.qwen.httpx.Client", return_value=fake_client),
+            ):
+                res_b401 = test_qwen_tts_key(cfg_bailian)
+                self.assertFalse(res_b401["granted"])
+                self.assertEqual(res_b401["key_source"], "~/.bailian/config.json")
+                self.assertIn("model-router.edu-aliyun.com", res_b401["message"])
+
+            # API endpoint forwards unsaved api_key without writing .env or leaking key into logs
+            from factory.web.server import create_app
+
+            app = create_app(root_dir=bailian_root)
+            client = app.test_client()
+            fake_client.post.return_value = ok_resp
+            with patch("factory.tts.qwen.httpx.Client", return_value=fake_client):
+                api_res = client.post(
+                    "/api/voices/test-qwen",
+                    json={"model": "qwen3-tts-flash", "voice": "Ethan", "api_key": "sk-live-secret-not-saved"},
+                )
+            self.assertEqual(api_res.status_code, 200)
+            body = api_res.get_json()
+            self.assertTrue(body["granted"])
+            self.assertEqual(body["key_source"], "输入框（未保存）")
+            self.assertFalse((bailian_root / ".env").exists())
+            logs_raw = client.get("/api/logs?limit=50").get_data(as_text=True)
+            self.assertNotIn("sk-live-secret-not-saved", logs_raw)
+
 
 if __name__ == "__main__":
     unittest.main()
