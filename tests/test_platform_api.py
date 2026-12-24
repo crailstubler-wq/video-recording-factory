@@ -559,6 +559,275 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertIn("ffmpeg", dash["env"])
             self.assertIn("polish", dash["env"])
 
+    def test_project_type_persistence_legacy_inference_and_save_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_stage(root)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # 1. Default project_type -> ppt / ppt-lecture
+            r_ppt = client.post("/api/projects", json={"slug": "p-default"})
+            self.assertEqual(r_ppt.status_code, 201)
+            d_ppt = r_ppt.get_json()
+            self.assertEqual(d_ppt["project_type"], "ppt")
+            self.assertEqual(d_ppt["skill_id"], "ppt-lecture")
+            meta_file = root / "projects" / "p-default" / "work" / "project_meta.json"
+            self.assertTrue(meta_file.is_file())
+            self.assertEqual(json.loads(meta_file.read_text(encoding="utf-8")), {"project_type": "ppt", "skill_id": "ppt-lecture"})
+
+            # 2. Explicit markdown & document types + custom skill_id
+            r_md = client.post("/api/projects", json={"slug": "p-md", "project_type": "markdown"})
+            self.assertEqual(r_md.status_code, 201)
+            self.assertEqual(r_md.get_json()["project_type"], "markdown")
+            self.assertEqual(r_md.get_json()["skill_id"], "knowledge-explainer")
+
+            r_doc = client.post(
+                "/api/projects",
+                json={"slug": "p-doc", "project_type": "document", "skill_id": "custom-doc-skill"},
+            )
+            self.assertEqual(r_doc.status_code, 201)
+            self.assertEqual(r_doc.get_json()["project_type"], "document")
+            self.assertEqual(r_doc.get_json()["skill_id"], "custom-doc-skill")
+
+            # Invalid project_type rejected with 400 and does not create directory
+            r_bad = client.post("/api/projects", json={"slug": "p-bad", "project_type": "video"})
+            self.assertEqual(r_bad.status_code, 400)
+            self.assertFalse((root / "projects" / "p-bad").exists())
+
+            # Update meta endpoint
+            r_meta = client.put("/api/projects/p-doc/meta", json={"project_type": "markdown"})
+            self.assertEqual(r_meta.status_code, 200)
+            self.assertEqual(r_meta.get_json()["project_type"], "markdown")
+            self.assertEqual(r_meta.get_json()["skill_id"], "knowledge-explainer")
+
+            # 3. Legacy projects without work/project_meta.json infer project_type & skill_id
+            legacy_ppt = root / "projects" / "legacy-ppt"
+            legacy_ppt.mkdir(parents=True, exist_ok=True)
+            save_script(
+                VideoScript.model_validate(
+                    {
+                        "meta": {"title": "老 PPT 项目", "tts": {"profile": "draft"}},
+                        "scenes": [
+                            {
+                                "id": "s01",
+                                "template": "slide_deck",
+                                "title": "页1",
+                                "slide_image": "work/ppt_slides/slide_01.png",
+                                "beats": [{"id": "b01", "lines": [{"text": "讲解内容"}]}],
+                            }
+                        ],
+                    }
+                ),
+                legacy_ppt / "script.yaml",
+            )
+
+            legacy_md = root / "projects" / "legacy-md"
+            (legacy_md / "inputs").mkdir(parents=True, exist_ok=True)
+            (legacy_md / "inputs" / "article.md").write_text("# 标题\n正文内容", encoding="utf-8")
+
+            legacy_doc = root / "projects" / "legacy-doc"
+            (legacy_doc / "inputs").mkdir(parents=True, exist_ok=True)
+            (legacy_doc / "inputs" / "report.txt").write_text("纯文本文档内容", encoding="utf-8")
+
+            # Check list summaries & details for all legacy projects
+            summaries = {p["slug"]: p for p in client.get("/api/projects").get_json()["projects"]}
+            self.assertEqual(summaries["legacy-ppt"]["project_type"], "ppt")
+            self.assertEqual(summaries["legacy-ppt"]["skill_id"], "ppt-lecture")
+            self.assertEqual(summaries["legacy-md"]["project_type"], "markdown")
+            self.assertEqual(summaries["legacy-md"]["skill_id"], "knowledge-explainer")
+            self.assertEqual(summaries["legacy-doc"]["project_type"], "document")
+            self.assertEqual(summaries["legacy-doc"]["skill_id"], "knowledge-explainer")
+
+            self.assertEqual(client.get("/api/projects/legacy-ppt").get_json()["project_type"], "ppt")
+            self.assertEqual(client.get("/api/projects/legacy-md").get_json()["project_type"], "markdown")
+            self.assertEqual(client.get("/api/projects/legacy-doc").get_json()["project_type"], "document")
+
+            # 4. POST /api/projects/<slug>/save-markdown
+            save_md_res = client.post(
+                "/api/projects/p-md/save-markdown",
+                json={"filename": "episode_01.md", "content": "# 第一期\n\n讲解核心原理与实践案例。"},
+            )
+            self.assertEqual(save_md_res.status_code, 200, save_md_res.get_json())
+            md_detail = save_md_res.get_json()
+            self.assertEqual(md_detail["saved_file"], "inputs/episode_01.md")
+            self.assertTrue(any(f["name"] == "episode_01.md" for f in md_detail["inputs"]))
+            self.assertIn("讲解核心原理与实践案例", md_detail["ingested_context"])
+
+            # .txt is also accepted
+            save_txt_res = client.post(
+                "/api/projects/p-md/save-markdown",
+                json={"filename": "notes.txt", "content": "补充要点文本"},
+            )
+            self.assertEqual(save_txt_res.status_code, 200)
+            self.assertTrue((root / "projects" / "p-md" / "inputs" / "notes.txt").is_file())
+
+            # Invalid filenames & empty content rejected with 400
+            for bad_payload in (
+                {"filename": "../escape.md", "content": "x"},
+                {"filename": "sub/file.md", "content": "x"},
+                {"filename": ".hidden.md", "content": "x"},
+                {"filename": "evil.py", "content": "print(1)"},
+                {"filename": "empty.md", "content": "   "},
+            ):
+                resp = client.post("/api/projects/p-md/save-markdown", json=bad_payload)
+                self.assertEqual(resp.status_code, 400, f"Expected 400 for {bad_payload}")
+
+    def test_skills_crud_builtin_protection_and_custom_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_stage(root)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # Builtin skills report is_builtin=True
+            initial_skills = {s["id"]: s for s in client.get("/api/skills").get_json()["skills"]}
+            self.assertTrue(initial_skills["ppt-lecture"]["is_builtin"])
+            self.assertTrue(initial_skills["knowledge-explainer"]["is_builtin"])
+
+            # Invalid ID rejected with 400
+            bad_id_res = client.post(
+                "/api/skills",
+                json={"id": "Invalid_Skill!", "name": "非法", "version": "1.0.0", "description": "desc"},
+            )
+            self.assertEqual(bad_id_res.status_code, 400)
+
+            # Create custom skill -> 201
+            create_payload = {
+                "id": "product-demo",
+                "name": "产品发布会演示",
+                "version": "1.0.0",
+                "description": "面向产品演示的快节奏特性展示视频规范",
+                "inputs": {"accepted": ["md", "pptx"], "requirements": ["audience"]},
+                "constraints": {
+                    "source_visual": "generated_from_templates",
+                    "narration": "concise_punchy",
+                    "external_upload": "deny_by_default",
+                },
+                "tools": {"allow": ["ingest_docs", "direct_script", "render"]},
+                "workflow": [{"id": "ingest", "tool": "ingest_docs", "depends_on": []}],
+                "outputs": ["mp4", "srt"],
+                "quality_gates": ["full_decode"],
+                "guide_markdown": "# 产品发布会演示 Skill\n\n聚焦三大核心卖点。",
+            }
+            create_res = client.post("/api/skills", json=create_payload)
+            self.assertEqual(create_res.status_code, 201, create_res.get_json())
+            created = create_res.get_json()
+            self.assertEqual(created["id"], "product-demo")
+            self.assertFalse(created["is_builtin"])
+            self.assertIn("聚焦三大核心卖点", created["guide_markdown"])
+            self.assertTrue((root / "skills" / "product-demo" / "skill.yaml").is_file())
+            self.assertTrue((root / "skills" / "product-demo" / "SKILL.md").is_file())
+
+            # Builtins still present alongside custom skill in temp root
+            after_create_ids = {s["id"] for s in client.get("/api/skills").get_json()["skills"]}
+            self.assertTrue({"ppt-lecture", "knowledge-explainer", "product-demo"}.issubset(after_create_ids))
+
+            # Duplicate create -> 409
+            dup_res = client.post("/api/skills", json=create_payload)
+            self.assertEqual(dup_res.status_code, 409)
+
+            # Edit custom skill via PUT -> 200
+            put_res = client.put(
+                "/api/skills/product-demo",
+                json={
+                    "name": "产品演示（精简版）",
+                    "version": "1.1.0",
+                    "description": "升级后的演示规范",
+                    "guide_markdown": "# 更新后的规范\n\n加入价格对比页。",
+                },
+            )
+            self.assertEqual(put_res.status_code, 200, put_res.get_json())
+            updated = put_res.get_json()
+            self.assertEqual(updated["version"], "1.1.0")
+            self.assertEqual(updated["name"], "产品演示（精简版）")
+            self.assertIn("加入价格对比页", updated["guide_markdown"])
+            self.assertFalse(updated["is_builtin"])
+
+            # Edit builtin skill in isolated temp root -> succeeds without mutating repo
+            edit_builtin = client.put(
+                "/api/skills/ppt-lecture",
+                json={"guide_markdown": "# 定制版 PPT 规范\n\n强化讲稿锁定校验。"},
+            )
+            self.assertEqual(edit_builtin.status_code, 200)
+            self.assertTrue(edit_builtin.get_json()["is_builtin"])
+            self.assertIn("强化讲稿锁定校验", edit_builtin.get_json()["guide_markdown"])
+
+            # PUT nonexistent -> 404
+            self.assertEqual(
+                client.put("/api/skills/no-such-skill", json={"description": "x"}).status_code,
+                404,
+            )
+
+            # Cannot delete builtin skills -> 400
+            for builtin_id in ("ppt-lecture", "knowledge-explainer"):
+                del_builtin = client.delete(f"/api/skills/{builtin_id}")
+                self.assertEqual(del_builtin.status_code, 400)
+                self.assertIn("内置 Skill 不允许删除", del_builtin.get_json()["error"])
+
+            # Delete nonexistent -> 404
+            self.assertEqual(client.delete("/api/skills/no-such-skill").status_code, 404)
+
+            # Delete custom skill -> 200 and gone from disk/API
+            del_custom = client.delete("/api/skills/product-demo")
+            self.assertEqual(del_custom.status_code, 200)
+            self.assertEqual(del_custom.get_json(), {"deleted": "product-demo"})
+            self.assertEqual(client.get("/api/skills/product-demo").status_code, 404)
+            self.assertFalse((root / "skills" / "product-demo").exists())
+
+            # Ops logs captured CRUD actions
+            sys_logs = client.get("/api/logs?module=system&limit=50").get_json()["items"]
+            msgs = "\n".join(item["message"] for item in sys_logs)
+            self.assertIn("新建自定义 Skill: product-demo", msgs)
+            self.assertIn("更新 Skill 规范: product-demo", msgs)
+            self.assertIn("删除自定义 Skill: product-demo", msgs)
+
+    def test_voice_preview_sample_real_draft_cache_and_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_stage(root)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # 1. Real draft TTS preview sample (first call -> MISS, generates WAV in voices/sample_cache)
+            res1 = client.post("/api/voices/preview-sample", json={"profile": "draft"})
+            try:
+                self.assertEqual(res1.status_code, 200)
+                self.assertIn("audio/wav", res1.headers.get("Content-Type", ""))
+                self.assertEqual(res1.headers.get("X-Voice-Sample-Cache"), "MISS")
+                wav_bytes_1 = res1.get_data()
+            finally:
+                res1.close()
+            self.assertTrue(wav_bytes_1.startswith(b"RIFF"))
+            self.assertGreater(len(wav_bytes_1), 1000)
+
+            cache_dir = root / "voices" / "sample_cache"
+            cached_wavs = list(cache_dir.glob("*.wav"))
+            self.assertEqual(len(cached_wavs), 1)
+
+            # 2. Repeated preview hits local cache with zero synthesis invocation
+            with patch(
+                "factory.tts.macos_say.MacOSSayProvider._synthesize_to_wav",
+                side_effect=AssertionError("重复试听必须命中缓存，不应重新合成"),
+            ):
+                res2 = client.post("/api/voices/preview-sample", json={"profile": "draft"})
+            try:
+                self.assertEqual(res2.status_code, 200)
+                self.assertIn("audio/wav", res2.headers.get("Content-Type", ""))
+                self.assertEqual(res2.headers.get("X-Voice-Sample-Cache"), "HIT")
+                self.assertEqual(res2.get_data(), wav_bytes_1)
+            finally:
+                res2.close()
+
+            # 3. Error case (e.g., pro without API key) -> 400 JSON & ERROR ops log
+            err_res = client.post("/api/voices/preview-sample", json={"profile": "pro", "text": "试听失败测试"})
+            self.assertEqual(err_res.status_code, 400)
+            self.assertIn("error", err_res.get_json())
+
+            tts_err_logs = client.get("/api/logs?module=tts&level=ERROR").get_json()
+            self.assertGreaterEqual(tts_err_logs["total"], 1)
+            self.assertIn("音色试听失败", tts_err_logs["items"][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

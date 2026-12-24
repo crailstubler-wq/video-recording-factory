@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -7,6 +11,8 @@ import yaml
 from pydantic import BaseModel, Field
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent
+BUILTIN_SKILL_IDS: Set[str] = {"ppt-lecture", "knowledge-explainer"}
+SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
 _PPT_EXTS = {"pptx", "ppt"}
 _DOC_EXTS = {"md", "markdown", "txt", "docx", "doc", "html", "htm"}
@@ -70,11 +76,89 @@ def _load_skill_manifest(manifest_path: Path) -> Dict[str, Any]:
         data["name"] = data["id"]
     skill_dir = manifest_path.parent
     guide_path = skill_dir / "SKILL.md"
+    data["is_builtin"] = manifest.id in BUILTIN_SKILL_IDS
     data["skill_dir"] = str(skill_dir)
     data["manifest_path"] = str(manifest_path)
     data["has_guide"] = guide_path.is_file()
     data["guide_path"] = str(guide_path) if guide_path.is_file() else ""
     return data
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def save_skill(
+    root_dir: Path | str | None,
+    payload: Dict[str, Any],
+    *,
+    allow_overwrite: bool = True,
+) -> Dict[str, Any]:
+    """Validate and atomically save a skill's `skill.yaml` and `SKILL.md` under `<root_dir>/skills/<id>/`."""
+    if not isinstance(payload, dict):
+        raise ValueError("Skill 数据必须为对象")
+
+    skill_id = str(payload.get("id") or "").strip()
+    if not skill_id or not SKILL_ID_RE.fullmatch(skill_id):
+        raise ValueError("Skill ID 仅允许 2~41 位小写字母、数字、下划线或连字符，且须以小写字母或数字开头")
+
+    base = Path(root_dir).resolve() if root_dir is not None else DEFAULT_ROOT_DIR
+    skills_root = (base / "skills").resolve()
+    skill_dir = (skills_root / skill_id).resolve()
+    if not skill_dir.is_relative_to(skills_root) or skill_dir == skills_root:
+        raise ValueError(f"非法的 Skill 目录: {skill_id}")
+
+    manifest_path = skill_dir / "skill.yaml"
+    if not allow_overwrite and (manifest_path.exists() or skill_dir.exists()):
+        raise FileExistsError(f"Skill '{skill_id}' 已存在")
+
+    guide_markdown = str(payload.get("guide_markdown") or "")
+    raw_manifest = {
+        k: v
+        for k, v in payload.items()
+        if k not in {"guide_markdown", "skill_dir", "manifest_path", "has_guide", "guide_path", "is_builtin"}
+    }
+    raw_manifest["id"] = skill_id
+    if "version" not in raw_manifest or raw_manifest["version"] == "":
+        raw_manifest["version"] = "1.0.0"
+
+    manifest = SkillManifest.model_validate(raw_manifest)
+    manifest_data = manifest.model_dump()
+    if not manifest_data["name"]:
+        manifest_data["name"] = manifest_data["id"]
+
+    yaml_text = yaml.safe_dump(manifest_data, allow_unicode=True, sort_keys=False)
+    _atomic_write_text(manifest_path, yaml_text)
+    _atomic_write_text(skill_dir / "SKILL.md", guide_markdown)
+
+    saved = get_skill(base, skill_id)
+    if saved is None:
+        raise RuntimeError(f"保存 Skill 后未能重新读取: {skill_id}")
+    return saved
+
+
+def delete_skill(root_dir: Path | str | None, skill_id: str) -> None:
+    """Delete a custom skill directory under `<root_dir>/skills/<skill_id>`. Builtin skills cannot be deleted."""
+    sid = str(skill_id or "").strip()
+    if not sid or not SKILL_ID_RE.fullmatch(sid):
+        raise ValueError(f"非法的 Skill ID: {skill_id}")
+    if sid in BUILTIN_SKILL_IDS:
+        raise ValueError("内置 Skill 不允许删除")
+
+    base = Path(root_dir).resolve() if root_dir is not None else DEFAULT_ROOT_DIR
+    skills_root = (base / "skills").resolve()
+    skill_dir = (skills_root / sid).resolve()
+    if not skill_dir.is_relative_to(skills_root) or skill_dir == skills_root:
+        raise ValueError(f"非法的 Skill 路径: {skill_id}")
+    if not skill_dir.is_dir() or not (skill_dir / "skill.yaml").is_file():
+        raise FileNotFoundError(f"未找到 Skill: {sid}")
+    shutil.rmtree(skill_dir)
 
 
 def list_skills(root_dir: Path | str | None = None) -> List[Dict[str, Any]]:

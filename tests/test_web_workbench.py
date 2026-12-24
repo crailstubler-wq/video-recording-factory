@@ -360,19 +360,54 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertEqual(body_bg, "rgb(238, 244, 252)")
                     page.wait_for_selector("#view-dashboard.is-active")
 
+                    # 1. Verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
+                    self.assertEqual(page.locator("#btn-open-new-project").count(), 1)
+                    self.assertEqual(page.locator("#btn-dash-new-project").count(), 0)
+                    self.assertEqual(page.locator("#btn-projects-new").count(), 0)
+                    self.assertIn("任务队列", page.locator("#nav-tasks").inner_text())
+
                     # Verify sidebar collapse & expand
                     page.click("#btn-toggle-sidebar")
                     self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 1)
                     page.click("#btn-toggle-sidebar")
                     self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 0)
 
-                    # Create project via clean modal -> lands in Stage 1 (ingest)
+                    # 2. Create Markdown project via Type-First Modal -> Stage 1 shows ONLY Markdown card
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
+                    self.assertEqual(page.locator("#new-project-type-cards .type-select-card").count(), 3)
+                    page.click("#new-project-type-cards [data-project-type='markdown']")
+                    self.assertEqual(
+                        page.locator("#new-project-type-cards [data-project-type='markdown']").get_attribute("aria-checked"),
+                        "true",
+                    )
+                    page.fill("#new-project-slug", "md-clean-demo")
+                    page.click("#btn-submit-new-project")
+                    page.wait_for_selector("#project-workspace-view:not([hidden])")
+                    page.wait_for_selector("#stage-panel-ingest.is-active")
+                    self.assertTrue(page.locator("#ingest-card-markdown").is_visible())
+                    self.assertFalse(page.locator("#ingest-card-ppt").is_visible())
+                    self.assertFalse(page.locator("#ingest-card-document").is_visible())
+
+                    # Test direct Markdown paste + free rule-based generation
+                    page.locator("#ctrl-md-input-mode [data-value='paste']").click()
+                    page.fill("#md-paste-content", "# Markdown 专栏测试\n\n## 核心要点\n- 支持直接粘贴 Markdown 文本生成分镜。")
+                    page.locator("#ctrl-md-gen-mode [data-value='rule']").click()
+                    page.click("#btn-generate-md-script")
+                    page.wait_for_selector("#stage-panel-script.is-active")
+                    self.assertIn("Markdown 专栏测试", page.locator("#active-project-title").inner_text())
+
+                    # 3. Create PPT project via Type-First Modal -> Stage 1 shows ONLY PPT card
+                    page.click("#btn-open-new-project")
+                    page.wait_for_selector("#new-project-dialog[open]")
+                    page.click("#new-project-type-cards [data-project-type='ppt']")
                     page.fill("#new-project-slug", "ui-live-demo")
                     page.click("#btn-submit-new-project")
                     page.wait_for_selector("#project-workspace-view:not([hidden])")
                     page.wait_for_selector("#stage-panel-ingest.is-active")
+                    self.assertTrue(page.locator("#ingest-card-ppt").is_visible())
+                    self.assertFalse(page.locator("#ingest-card-markdown").is_visible())
+                    self.assertFalse(page.locator("#ingest-card-document").is_visible())
 
                     # Stage 2, 3, 4 are locked before script exists
                     self.assertEqual(
@@ -384,13 +419,19 @@ class TestWebWorkbench(unittest.TestCase):
                     page.click("#btn-create-blank-script")
                     page.wait_for_selector("#stage-panel-script.is-active")
 
+                    # Stage 2 collapsible settings drawer is hidden by default & expands on click
+                    self.assertFalse(page.locator("#editor-settings-drawer").is_visible())
+                    page.click("#btn-toggle-stage-settings")
+                    self.assertTrue(page.locator("#editor-settings-drawer").is_visible())
+                    page.click("#btn-toggle-stage-settings")
+                    self.assertFalse(page.locator("#editor-settings-drawer").is_visible())
+
                     # Stage 3 & Stage 4 remain strictly locked before script confirmation
                     voice_step = page.locator("#stage-gate-bar [data-stage='voice']")
                     build_step = page.locator("#stage-gate-bar [data-stage='build']")
                     self.assertEqual(voice_step.get_attribute("aria-disabled"), "true")
                     self.assertEqual(build_step.get_attribute("aria-disabled"), "true")
                     voice_step.click(force=True)
-                    # Clicking locked stage shows warning and stays on Stage 2
                     page.wait_for_selector("#stage-panel-script.is-active")
                     self.assertIn("确认", page.locator("#global-toast").inner_text())
 
@@ -425,7 +466,7 @@ class TestWebWorkbench(unittest.TestCase):
                     page.locator("#ctrl-polish-split [role='menu']").wait_for(state="visible")
                     page.keyboard.press("Escape")
                     self.assertEqual(page.locator("#ctrl-polish-split [role='menu']").count(), 0)
-                    self.assertEqual(page.locator("#ctrl-polish-split .split-main").inner_text(), "AI 润色本页")
+                    self.assertEqual(page.locator("#ctrl-polish-split .split-main").inner_text(), "AI 润色")
 
                     # Confirm Stage 2 -> unlocks & enters Stage 3 (配音与试听)
                     page.click("#btn-confirm-script")
@@ -468,33 +509,84 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
                     srt_res.close()
 
-                    # Verify Task Center shows the completed build task & detail drawer
+                    # Verify Projects List Type Filter pills
+                    page.click("#btn-back-project-list")
+                    page.wait_for_selector("#projects-list-view:not([hidden])")
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
+                    page.locator("#ctrl-project-type-filter [data-value='markdown']").click()
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 1)
+                    self.assertIn("md-clean-demo", page.locator("#projects-cards-grid").inner_text())
+                    page.locator("#ctrl-project-type-filter [data-value='']").click()
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
+
+                    # Verify Task Queue shows the completed build task & detail drawer
                     page.click("#nav-tasks")
                     page.wait_for_selector("#view-tasks.is-active")
                     page.wait_for_selector("#tasks-table-body tr[data-task-row]")
                     self.assertIn("ui-live-demo", page.locator("#tasks-table-body").inner_text())
                     page.wait_for_selector("#task-detail-body:not([hidden])")
 
-                    # Verify Voices Library view & clone mode radio group
+                    # 4. Verify Voices Library 3-col card grid, filter pills, clone modal & real sample audition
                     page.click("#nav-voices")
                     page.wait_for_selector("#view-voices.is-active")
+                    self.assertGreaterEqual(page.locator("#voices-card-grid .voice-grid-card").count(), 6)
+                    # Clone form is hidden in modal until "+ 复刻我的声音" clicked
+                    self.assertFalse(page.locator("#clone-voice-dialog").is_visible())
+                    page.click("#btn-open-clone-modal")
+                    page.wait_for_selector("#clone-voice-dialog[open]")
                     self.assertEqual(page.locator("#ctrl-clone-mode input[type='radio']").count(), 2)
-                    self.assertIn("Ethan", page.locator("#qwen-preset-cards").inner_text())
+                    page.click("#btn-cancel-clone-modal")
 
-                    # Verify Skills view & SKILL.md detail drawer
+                    # Filter to Free voices and trigger real POST /api/voices/preview-sample
+                    page.locator("#ctrl-voice-filter [data-value='free']").click()
+                    draft_sample_btn = page.locator("[data-voice-card='free:draft'] .btn-voice-sample")
+                    with page.expect_response(lambda r: r.url.endswith("/api/voices/preview-sample") and r.status == 200):
+                        draft_sample_btn.click()
+
+                    # 5. Verify Skills Online Editor: create custom skill, edit it, and delete it
                     page.click("#nav-skills")
                     page.wait_for_selector("#view-skills.is-active")
                     page.wait_for_selector("#skills-card-list .skill-card")
                     self.assertIn("ppt-lecture", page.locator("#skills-card-list").inner_text())
                     page.wait_for_selector("#skill-detail-body:not([hidden])")
 
-                    # Verify Model Config view & Qwen TTS sub-tab
+                    # Builtin skill edit mode shows builtin notice and hides delete button
+                    page.locator("#ctrl-skill-mode [data-value='edit']").click()
+                    page.wait_for_selector("#skill-editor-pane:not([hidden])")
+                    self.assertTrue(page.locator("#skill-builtin-notice").is_visible())
+                    self.assertFalse(page.locator("#btn-delete-skill").is_visible())
+
+                    # Create a new custom skill online
+                    page.click("#btn-new-skill")
+                    page.fill("#skill-edit-id", "ui-custom-skill")
+                    page.fill("#skill-edit-name", "产品发布解读")
+                    page.fill("#skill-edit-desc", "面向新品发布会的 2 分钟亮点视频")
+                    page.fill("#skill-edit-exts", "md, pdf")
+                    page.fill("#skill-edit-markdown", "# 产品发布规范\n\n- 开场 15 秒给出核心价值主张")
+                    page.click("#btn-save-skill")
+                    page.wait_for_selector("#skills-card-list [data-skill-id='ui-custom-skill']")
+                    self.assertIn("产品发布解读", page.locator("#skills-card-list").inner_text())
+
+                    # Delete the custom skill via edit mode
+                    page.locator("#ctrl-skill-mode [data-value='edit']").click()
+                    page.wait_for_selector("#btn-delete-skill:not([hidden])")
+                    page.click("#btn-delete-skill")
+                    page.locator("#confirm-dialog-ok").click()
+                    page.wait_for_function("() => !document.querySelector(\"#skills-card-list [data-skill-id='ui-custom-skill']\")")
+
+                    # 6. Verify Master-Detail Model Config (4 left provider cards + focused right pane)
                     page.click("#nav-models")
                     page.wait_for_selector("#view-models.is-active")
-                    self.assertGreaterEqual(page.locator("#ctrl-llm-mode [role='radiogroup'], #ctrl-llm-mode.radio-stack").count(), 1)
-                    page.locator("#ctrl-model-tab [data-value='qwen']").click()
+                    self.assertEqual(page.locator(".models-provider-rail .provider-nav-card").count(), 4)
+                    self.assertTrue(page.locator("#model-pane-llm.is-active").is_visible())
+                    self.assertFalse(page.locator("#model-pane-qwen").is_visible())
+                    page.click(".provider-nav-card[data-provider='qwen']")
                     page.wait_for_selector("#model-pane-qwen.is-active")
+                    self.assertTrue(page.locator("#btn-test-qwen-key").is_visible())
                     self.assertGreaterEqual(page.locator("#set-qwen-tts-model option[value='qwen3-tts-flash']").count(), 1)
+                    page.click(".provider-nav-card[data-provider='volc']")
+                    page.wait_for_selector("#model-pane-volc.is-active")
+                    self.assertTrue(page.locator("#btn-test-volc-key").is_visible())
 
                     # Verify Run Logs view & detail drawer
                     page.click("#nav-logs")
@@ -502,18 +594,18 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#logs-table-body tr[data-log-id]")
                     page.wait_for_selector("#log-detail-body:not([hidden])")
 
-                    # Verify Dashboard KPIs reflect the delivered project
+                    # Verify Dashboard KPIs reflect the 2 projects & 1 delivered
                     page.click("#nav-dashboard")
                     page.wait_for_selector("#view-dashboard.is-active")
                     page.wait_for_function("() => document.getElementById('kpi-delivered-projects')?.textContent === '1'")
-                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "1")
+                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "2")
 
-                    # Delete the project via project workspace button & confirm modal
+                    # Delete ui-live-demo via project list card delete button & confirm modal
                     page.click("#nav-projects")
-                    page.wait_for_selector("#btn-delete-active-project:not([hidden])")
-                    page.click("#btn-delete-active-project")
-                    page.locator("#confirm-dialog-ok").click()
                     page.wait_for_selector("#projects-list-view:not([hidden])")
+                    page.locator("[data-del-proj='ui-live-demo']").click()
+                    page.locator("#confirm-dialog-ok").click()
+                    page.wait_for_function("() => !document.querySelector(\"[data-project-card='ui-live-demo']\")")
                     self.assertFalse((root / "projects/ui-live-demo").exists())
 
                     self.assertEqual(errors, [])

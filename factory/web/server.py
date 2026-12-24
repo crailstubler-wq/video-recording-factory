@@ -28,7 +28,14 @@ from factory.ppt_ingest import CHROME_MAC_PATH, ingest_ppt_preserve
 from factory.ppt_narrator import VALID_NOTES_POLICIES, generate_ppt_course_narration, load_ppt_structure
 from factory.preview import render_script_preview
 from factory.schema import VideoScript, load_script, save_script
-from factory.skill_registry import get_skill, list_skills, recommend_skill
+from factory.skill_registry import (
+    DEFAULT_ROOT_DIR,
+    delete_skill,
+    get_skill,
+    list_skills,
+    recommend_skill,
+    save_skill,
+)
 from factory.stage_gate import compute_stage_state, confirm_stage, reset_downstream
 from factory.tts.kokoro import is_kokoro_ready
 from factory.tts.qwen import (
@@ -42,6 +49,13 @@ from factory.tts.volc_clone import clone_personal_voice
 from factory.web.jobs import BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
+PROJECT_TYPE_DEFAULT_SKILL: Dict[str, str] = {
+    "ppt": "ppt-lecture",
+    "markdown": "knowledge-explainer",
+    "document": "knowledge-explainer",
+}
+MARKDOWN_SAVE_EXTS = {".md", ".txt"}
+DEFAULT_VOICE_SAMPLE_TEXT = "大家好，欢迎使用视频录制工厂，这是一段音色效果试听。"
 PPT_EXTS = {".pptx", ".pdf"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v"}
@@ -155,10 +169,71 @@ def create_app(
     def _skills_root() -> Path:
         if (root / "skills").is_dir():
             return root
-        builtin_root = Path(__file__).resolve().parent.parent.parent
-        if (builtin_root / "skills").is_dir():
-            return builtin_root
+        if (DEFAULT_ROOT_DIR / "skills").is_dir():
+            return DEFAULT_ROOT_DIR
         return root
+
+    def _ensure_writable_skills_root() -> Path:
+        target_skills = root / "skills"
+        if not target_skills.is_dir():
+            builtin_skills = DEFAULT_ROOT_DIR / "skills"
+            if builtin_skills.is_dir() and builtin_skills.resolve() != target_skills.resolve():
+                shutil.copytree(builtin_skills, target_skills, dirs_exist_ok=True)
+            else:
+                target_skills.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _inputs_contain_markdown(pdir: Path) -> bool:
+        inputs_dir = pdir / "inputs"
+        if not inputs_dir.is_dir():
+            return False
+        for item in inputs_dir.rglob("*"):
+            if not item.is_file():
+                continue
+            if any(part.startswith(".") for part in item.relative_to(inputs_dir).parts):
+                continue
+            if item.suffix.lower() == ".md":
+                return True
+        return False
+
+    def _infer_project_type(pdir: Path, *, is_ppt_deck: bool = False) -> str:
+        if is_ppt_deck:
+            return "ppt"
+        if _inputs_contain_markdown(pdir):
+            return "markdown"
+        return "document"
+
+    def _load_project_meta(pdir: Path, *, is_ppt_deck: bool = False) -> Dict[str, str]:
+        meta_path = pdir / "work" / "project_meta.json"
+        raw: Dict[str, Any] = {}
+        if meta_path.is_file():
+            try:
+                parsed = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    raw = parsed
+            except Exception:
+                raw = {}
+        pt = str(raw.get("project_type") or "").strip().lower()
+        if pt not in PROJECT_TYPE_DEFAULT_SKILL:
+            pt = _infer_project_type(pdir, is_ppt_deck=is_ppt_deck)
+        sid = str(raw.get("skill_id") or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[pt]
+        return {"project_type": pt, "skill_id": sid}
+
+    def _save_project_meta(pdir: Path, project_type: str, skill_id: str = "") -> Dict[str, str]:
+        pt = str(project_type or "ppt").strip().lower()
+        if pt not in PROJECT_TYPE_DEFAULT_SKILL:
+            raise ValueError("project_type 仅支持 ppt、markdown 或 document")
+        sid = str(skill_id or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[pt]
+        meta = {"project_type": pt, "skill_id": sid}
+        meta_path = pdir / "work" / "project_meta.json"
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = meta_path.with_name(f".{meta_path.name}.tmp")
+        try:
+            tmp_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(meta_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return meta
 
     def _log_api(
         level: str,
@@ -240,6 +315,7 @@ def create_app(
         scene_count = 0
         aspect_ratio = "16:9"
         tts_profile = "draft"
+        is_ppt_deck = False
         if script_path.is_file():
             try:
                 sc = load_script(script_path)
@@ -247,6 +323,7 @@ def create_app(
                 scene_count = len(sc.scenes)
                 aspect_ratio = sc.meta.aspect_ratio
                 tts_profile = sc.meta.tts.profile
+                is_ppt_deck = bool(sc.scenes and all(s.template == "slide_deck" for s in sc.scenes))
             except Exception:
                 pass
         qa_passed = None
@@ -255,9 +332,12 @@ def create_app(
                 qa_passed = bool(json.loads(qa_path.read_text(encoding="utf-8")).get("passed"))
             except Exception:
                 qa_passed = None
+        proj_meta = _load_project_meta(pdir, is_ppt_deck=is_ppt_deck)
         return {
             "slug": slug,
             "title": title,
+            "project_type": proj_meta["project_type"],
+            "skill_id": proj_meta["skill_id"],
             "has_script": script_path.is_file(),
             "scene_count": scene_count,
             "aspect_ratio": aspect_ratio,
@@ -375,8 +455,12 @@ def create_app(
                 },
             }
 
+        proj_meta = _load_project_meta(pdir, is_ppt_deck=is_ppt_deck)
+
         return {
             "slug": slug,
+            "project_type": proj_meta["project_type"],
+            "skill_id": proj_meta["skill_id"],
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
             "asset_version": asset_version,
@@ -498,14 +582,85 @@ def create_app(
         t0 = time.monotonic()
         body = request.get_json(silent=True) or {}
         slug = str(body.get("slug") or "").strip()
+        project_type = str(body.get("project_type") or "ppt").strip().lower()
+        if project_type not in PROJECT_TYPE_DEFAULT_SKILL:
+            raise ValueError("project_type 仅支持 ppt、markdown 或 document")
+        skill_id = str(body.get("skill_id") or "").strip() or PROJECT_TYPE_DEFAULT_SKILL[project_type]
         pdir = _project_dir(slug, must_exist=False)
         if pdir.exists():
             _log_api("WARN", "system", f"创建项目失败：项目 '{slug}' 已存在", project=slug, t0=t0)
             return jsonify({"error": f"项目 '{slug}' 已存在"}), 409
         (pdir / "inputs").mkdir(parents=True, exist_ok=True)
+        _save_project_meta(pdir, project_type, skill_id)
         ingest_project_inputs(pdir)
-        _log_api("INFO", "system", f"创建视频项目: {slug}", project=slug, t0=t0)
+        _log_api(
+            "INFO",
+            "system",
+            f"创建视频项目: {slug}（type={project_type}, skill={skill_id}）",
+            project=slug,
+            t0=t0,
+            detail={"project_type": project_type, "skill_id": skill_id},
+        )
         return jsonify(_project_detail(pdir)), 201
+
+    @app.put("/api/projects/<slug>/meta")
+    def api_update_project_meta(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        current = _load_project_meta(pdir)
+        project_type = str(body.get("project_type") or current["project_type"]).strip().lower()
+        if project_type not in PROJECT_TYPE_DEFAULT_SKILL:
+            raise ValueError("project_type 仅支持 ppt、markdown 或 document")
+        if "skill_id" in body and str(body.get("skill_id") or "").strip():
+            skill_id = str(body.get("skill_id") or "").strip()
+        else:
+            skill_id = PROJECT_TYPE_DEFAULT_SKILL[project_type]
+        meta = _save_project_meta(pdir, project_type, skill_id)
+        _log_api("INFO", "system", f"更新项目类型配置: {slug}", project=slug, t0=t0, detail=meta)
+        return jsonify(_project_detail(pdir))
+
+    @app.post("/api/projects/<slug>/save-markdown")
+    def api_save_markdown(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        raw_filename = str(body.get("filename") or "content.md").strip()
+        if (
+            not raw_filename
+            or "/" in raw_filename
+            or "\\" in raw_filename
+            or ".." in raw_filename
+            or raw_filename.startswith(".")
+        ):
+            raise ValueError(f"非法文件名: {raw_filename}")
+        safe_name = _sanitize_filename(raw_filename, MARKDOWN_SAVE_EXTS)
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Markdown 内容不能为空")
+        inputs_dir = pdir / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        dst = (inputs_dir / safe_name).resolve()
+        if not dst.is_relative_to(inputs_dir.resolve()):
+            raise ValueError("保存文件名非法")
+        dst.write_text(content, encoding="utf-8")
+        ingest_project_inputs(pdir)
+        rel_path = dst.relative_to(pdir).as_posix()
+        _log_api(
+            "INFO",
+            "ingest",
+            f"保存 Markdown 素材: {safe_name}",
+            project=slug,
+            t0=t0,
+            detail={"filename": safe_name, "path": rel_path, "chars": len(content)},
+        )
+        detail = _project_detail(pdir)
+        detail["saved_file"] = rel_path
+        return jsonify(detail)
 
     @app.get("/api/projects/<slug>")
     def api_get_project(slug: str):
@@ -1232,12 +1387,87 @@ def create_app(
     def api_list_skills():
         return jsonify({"skills": list_skills(_skills_root())})
 
+    @app.post("/api/skills")
+    def api_create_skill():
+        t0 = time.monotonic()
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        skills_base = _ensure_writable_skills_root()
+        try:
+            skill = save_skill(skills_base, body, allow_overwrite=False)
+        except FileExistsError as exc:
+            _log_api("WARN", "system", f"新建 Skill 冲突: {exc}", t0=t0, detail={"id": body.get("id")})
+            return jsonify({"error": str(exc)}), 409
+        except (ValidationError, ValueError) as exc:
+            _log_api("WARN", "system", f"新建 Skill 校验失败: {exc}", t0=t0, detail={"id": body.get("id")})
+            return jsonify({"error": str(exc)}), 400
+        _log_api(
+            "INFO",
+            "system",
+            f"新建自定义 Skill: {skill['id']} (v{skill['version']})",
+            t0=t0,
+            detail={"id": skill["id"], "name": skill["name"], "version": skill["version"]},
+        )
+        return jsonify(skill), 201
+
     @app.get("/api/skills/<skill_id>")
     def api_get_skill(skill_id: str):
         skill = get_skill(_skills_root(), skill_id)
         if skill is None:
             return jsonify({"error": f"未找到 Skill: {skill_id}"}), 404
         return jsonify(skill)
+
+    @app.put("/api/skills/<skill_id>")
+    def api_update_skill(skill_id: str):
+        t0 = time.monotonic()
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        body_id = str(body.get("id") or "").strip()
+        if body_id and body_id != skill_id:
+            raise ValueError("路径与请求体中的 Skill ID 不一致")
+        skills_base = _ensure_writable_skills_root()
+        existing = get_skill(skills_base, skill_id)
+        if existing is None:
+            return jsonify({"error": f"未找到 Skill: {skill_id}"}), 404
+        merged = {
+            "id": skill_id,
+            "name": existing.get("name", skill_id),
+            "version": existing.get("version", "1.0.0"),
+            "description": existing.get("description", ""),
+            "inputs": existing.get("inputs", {}),
+            "constraints": existing.get("constraints", {}),
+            "tools": existing.get("tools", {}),
+            "workflow": existing.get("workflow", []),
+            "outputs": existing.get("outputs", []),
+            "quality_gates": existing.get("quality_gates", []),
+            "guide_markdown": existing.get("guide_markdown", ""),
+        }
+        for key in merged:
+            if key != "id" and key in body:
+                merged[key] = body[key]
+        try:
+            skill = save_skill(skills_base, merged, allow_overwrite=True)
+        except (ValidationError, ValueError) as exc:
+            _log_api("WARN", "system", f"更新 Skill 校验失败 ({skill_id}): {exc}", t0=t0)
+            return jsonify({"error": str(exc)}), 400
+        _log_api(
+            "INFO",
+            "system",
+            f"更新 Skill 规范: {skill['id']} (v{skill['version']})",
+            t0=t0,
+            detail={"id": skill["id"], "name": skill["name"], "version": skill["version"], "is_builtin": skill["is_builtin"]},
+        )
+        return jsonify(skill)
+
+    @app.delete("/api/skills/<skill_id>")
+    def api_delete_skill(skill_id: str):
+        t0 = time.monotonic()
+        skills_base = _ensure_writable_skills_root()
+        delete_skill(skills_base, skill_id)
+        _log_api("INFO", "system", f"删除自定义 Skill: {skill_id}", t0=t0, detail={"id": skill_id})
+        return jsonify({"deleted": skill_id})
 
     @app.post("/api/skills/recommend")
     def api_recommend_skill():
@@ -1342,6 +1572,69 @@ def create_app(
                 },
             )
         return jsonify({"builtins": builtins, "cloned": custom_list})
+
+    @app.post("/api/voices/preview-sample")
+    def api_preview_voice_sample():
+        from factory.tts import create_tts_provider
+
+        t0 = time.monotonic()
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "请求体必须为 JSON 对象"}), 400
+
+        profile = str(body.get("profile") or "draft").strip()
+        voice = str(body.get("voice") or "").strip()
+        resource_id = str(body.get("resource_id") or "").strip()
+        provider = str(body.get("provider") or "").strip()
+        text = str(body.get("text") or "").strip() or DEFAULT_VOICE_SAMPLE_TEXT
+        if len(text) > 200:
+            text = text[:200]
+
+        cache_dir = root / "voices" / "sample_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cfg = _cfg()
+        tts = None
+        try:
+            tts = create_tts_provider(
+                config=cfg,
+                cache_dir=cache_dir,
+                profile=profile,
+                explicit_provider=provider,
+                explicit_voice=voice,
+                explicit_resource_id=resource_id,
+            )
+            cache_target = tts.cache_path_for(text)
+            cache_hit = cache_target.is_file()
+            wav_path = tts.synthesize(text)
+        except Exception as exc:
+            _log_api(
+                "ERROR",
+                "tts",
+                f"音色试听失败 (profile={profile}, voice={voice or 'default'}): {exc}",
+                t0=t0,
+                detail={"profile": profile, "voice": voice, "resource_id": resource_id},
+            )
+            return jsonify({"error": f"音色试听失败: {exc}"}), 400
+        finally:
+            if tts is not None:
+                tts.close()
+
+        _log_api(
+            "INFO",
+            "tts",
+            f"音色试听{'命中缓存' if cache_hit else '合成完成'} (profile={profile}, voice={tts.voice.voice})",
+            t0=t0,
+            detail={
+                "profile": profile,
+                "provider": tts.voice.provider,
+                "voice": tts.voice.voice,
+                "resource_id": tts.voice.resource_id,
+                "cache_hit": cache_hit,
+            },
+        )
+        resp = send_file(wav_path, mimetype="audio/wav", conditional=False)
+        resp.headers["X-Voice-Sample-Cache"] = "HIT" if cache_hit else "MISS"
+        return resp
 
     @app.post("/api/voices/test-qwen")
     def api_test_qwen_key():

@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="platform-shell" class="platform-shell">
-    <!-- Left Collapsible Grouped Sidebar (RayAssure style, 232px) -->
+    <!-- Left Collapsible Grouped Sidebar -->
     <aside id="platform-sidebar" class="platform-sidebar" aria-label="主导航栏">
       <div class="sidebar-brand">
         <div class="brand-lockup">
@@ -26,12 +26,13 @@
         </button>
       </div>
 
+      <!-- Global Single "+ 新建项目" Entry -->
       <div class="sidebar-cta-wrap">
         <button id="btn-open-new-project" type="button" class="sidebar-cta-btn">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M8 3v10M3 8h10" />
           </svg>
-          <span class="nav-label">新建视频项目</span>
+          <span class="nav-label">新建项目</span>
         </button>
       </div>
 
@@ -55,7 +56,7 @@
             <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 10h3l2-5 4 10 2-5h3" />
             </svg>
-            <span class="nav-label">任务中心</span>
+            <span class="nav-label">任务队列</span>
             <span id="badge-running-tasks" class="nav-badge nav-badge-accent" hidden>0</span>
           </button>
         </div>
@@ -106,17 +107,16 @@
 
       <main class="view-container">
         <!-- ==========================================================
-             VIEW 1: 工作台 (Dashboard)
+             VIEW 1: 工作台 (Clean Global Overview)
              ========================================================== -->
         <section id="view-dashboard" class="view-panel is-active" aria-label="工作台">
           <div class="view-header">
             <div>
               <h2 class="view-title">工作台</h2>
-              <p class="view-subtitle">实时总览视频项目进度、后台异步任务与系统运行健康</p>
+              <p class="view-subtitle">全局生产状态概览 · 最近作业与快速续作入口</p>
             </div>
             <div class="view-header-actions">
               <button id="btn-refresh-dashboard" type="button" class="btn btn-ghost btn-sm">刷新数据</button>
-              <button id="btn-dash-new-project" type="button" class="btn btn-primary btn-sm">+ 新建视频项目</button>
             </div>
           </div>
 
@@ -134,7 +134,7 @@
                 <span id="kpi-scripted-projects" class="kpi-sub-metric mono">0</span>
                 <span class="kpi-unit">个已编排</span>
               </div>
-              <div id="kpi-projects-foot" class="kpi-foot">4 阶段门控 · 原画锁定与知识图解</div>
+              <div class="kpi-foot">支持 PPT 课件 · Markdown · Word/PDF</div>
             </article>
 
             <article class="kpi-card" data-kpi="delivered">
@@ -142,7 +142,7 @@
                 <span class="kpi-icon kpi-icon-green" aria-hidden="true">
                   <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="7"/><path d="M7 10.2l2.1 2.1 4.1-4.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </span>
-                <span class="kpi-label">已交付成片数</span>
+                <span class="kpi-label">已交付成片</span>
               </div>
               <div class="kpi-metrics">
                 <span id="kpi-delivered-projects" class="kpi-value mono">0</span>
@@ -150,15 +150,15 @@
                 <span id="kpi-skills-count" class="kpi-sub-metric mono">0</span>
                 <span class="kpi-unit">个 Skill</span>
               </div>
-              <div class="kpi-foot">24kHz 采样级对齐 · 5 项自动 QA 验收</div>
+              <div class="kpi-foot">24kHz 采样级对齐 · 5 项 QA 自动验收</div>
             </article>
 
-            <article class="kpi-card" data-kpi="tasks">
+            <article class="kpi-card kpi-card-clickable" id="kpi-card-tasks" data-kpi="tasks">
               <div class="kpi-head">
                 <span class="kpi-icon kpi-icon-cyan" aria-hidden="true">
                   <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h3l2-5 4 10 2-5h3"/></svg>
                 </span>
-                <span class="kpi-label">后台任务状态</span>
+                <span class="kpi-label">后台作业队列</span>
               </div>
               <div class="kpi-metrics">
                 <span id="kpi-running-tasks" class="kpi-value mono">0</span>
@@ -166,7 +166,7 @@
                 <span id="kpi-completed-tasks" class="kpi-sub-metric mono">0</span>
                 <span class="kpi-unit">已完成</span>
               </div>
-              <div id="kpi-tasks-foot" class="kpi-foot">SQLite 持久化队列 · 断点缓存续传</div>
+              <div class="kpi-foot">点击前往任务队列查看实时进度</div>
             </article>
 
             <article class="kpi-card kpi-card-clickable" id="kpi-card-logs" data-kpi="logs">
@@ -174,7 +174,7 @@
                 <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
                   <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5l6.8 12.2H3.2L10 3.5z"/><path d="M10 8.5v3.2M10 13.8h.01"/></svg>
                 </span>
-                <span class="kpi-label">系统日志健康</span>
+                <span class="kpi-label">系统运行健康</span>
               </div>
               <div class="kpi-metrics">
                 <span id="kpi-error-logs" class="kpi-value mono">0</span>
@@ -182,7 +182,7 @@
                 <span id="kpi-warn-logs" class="kpi-sub-metric mono">0</span>
                 <span class="kpi-unit">条警告</span>
               </div>
-              <div id="kpi-logs-foot" class="kpi-foot">近 7 日结构化脱敏日志 · 点击排查</div>
+              <div class="kpi-foot">近 7 日脱敏结构化日志 · 点击排查</div>
             </article>
           </div>
 
@@ -190,65 +190,79 @@
             <div class="surface-card">
               <div class="card-head">
                 <div>
-                  <h3>最近视频项目</h3>
-                  <p class="muted">按当前所处门控阶段快速续做或交付</p>
+                  <h3>正在运行 / 最近 3 条后台作业</h3>
+                  <p class="muted">实时掌握 PPT 解析、AI 标重点与视频录制进度</p>
                 </div>
-                <button id="btn-dash-all-projects" type="button" class="btn-link">全部项目 →</button>
+                <button id="btn-dash-all-tasks" type="button" class="btn-link">任务队列 →</button>
               </div>
-              <div id="dash-recent-projects" class="dash-list"></div>
+              <div id="dash-recent-tasks" class="dash-list"></div>
             </div>
 
             <div class="surface-card">
               <div class="card-head">
                 <div>
-                  <h3>最近后台任务实时动态</h3>
-                  <p class="muted">PPT 导入、AI 重点标注、讲稿润色与视频录制全链路追踪</p>
+                  <h3>最近编辑的 3 个项目 · 快速续作</h3>
+                  <p class="muted">直达上次中断的门控制作阶段</p>
                 </div>
-                <button id="btn-dash-all-tasks" type="button" class="btn-link">任务中心 →</button>
+                <button id="btn-dash-all-projects" type="button" class="btn-link">全部项目 →</button>
               </div>
-              <div id="dash-recent-tasks" class="dash-list"></div>
+              <div id="dash-recent-projects" class="dash-list"></div>
             </div>
           </div>
         </section>
 
         <!-- ==========================================================
-             VIEW 2: 视频项目 (Project List + 4-Stage Gated Pipeline)
+             VIEW 2: 视频项目 (Type Filter + Clean Cards + 4-Stage Pipeline)
              ========================================================== -->
         <section id="view-projects" class="view-panel" aria-label="视频项目">
-          <div class="project-topbar surface-card">
-            <div class="project-topbar-left">
-              <button id="btn-back-project-list" type="button" class="btn btn-ghost btn-sm" hidden>← 全部项目</button>
-              <div class="project-switcher-wrap">
-                <label for="project-quick-select" class="sr-only">快速切换视频项目</label>
-                <select id="project-quick-select" class="project-quick-select"></select>
+          <!-- Sub-view A: Project Management List -->
+          <div id="projects-list-view">
+            <div class="view-header">
+              <div>
+                <h2 class="view-title">视频项目</h2>
+                <p class="view-subtitle">按素材类型筛选、搜索并管理你的视频生产项目</p>
               </div>
-              <div class="project-topbar-info">
-                <div id="active-project-title" class="active-project-title">视频项目列表</div>
-                <div id="active-project-meta" class="active-project-meta">选择一个项目进入 4 阶段门控制作流水线</div>
-              </div>
-            </div>
-            <div class="project-topbar-actions">
-              <button id="btn-projects-new" type="button" class="btn btn-primary btn-sm">+ 新建项目</button>
-              <button id="btn-delete-active-project" type="button" class="btn btn-danger btn-sm" hidden>删除项目</button>
-            </div>
-          </div>
-
-          <!-- Sub-view A: Project List -->
-          <div id="projects-list-view" class="surface-card">
-            <div class="table-toolbar">
-              <div class="search-input-wrap">
-                <input id="project-list-search" type="search" placeholder="搜索项目名称、标识或标题..." autocomplete="off" />
-              </div>
-              <div class="table-toolbar-right">
+              <div class="view-header-actions">
                 <span id="project-list-count" class="badge">0 个项目</span>
                 <button id="btn-refresh-projects" type="button" class="btn btn-ghost btn-sm">刷新</button>
               </div>
             </div>
-            <div id="projects-cards-grid" class="projects-grid"></div>
+
+            <div class="surface-card">
+              <div class="table-toolbar">
+                <div class="filter-bar-left">
+                  <div id="ctrl-project-type-filter"></div>
+                </div>
+                <div class="search-input-wrap">
+                  <input id="project-list-search" type="search" placeholder="搜索项目名称或标题..." autocomplete="off" />
+                </div>
+              </div>
+              <div id="projects-cards-grid" class="projects-grid"></div>
+            </div>
           </div>
 
           <!-- Sub-view B: 4-Stage Gated Project Workspace -->
           <div id="project-workspace-view" class="project-workspace" hidden>
+            <div class="project-topbar surface-card">
+              <div class="project-topbar-left">
+                <button id="btn-back-project-list" type="button" class="btn btn-ghost btn-sm">← 全部项目</button>
+                <div class="project-switcher-wrap">
+                  <label for="project-quick-select" class="sr-only">快速切换视频项目</label>
+                  <select id="project-quick-select" class="project-quick-select"></select>
+                </div>
+                <div class="project-topbar-info">
+                  <div class="active-project-title-row">
+                    <span id="active-project-title" class="active-project-title">视频项目</span>
+                    <span id="active-project-type-badge" class="badge badge-accent">PPT 课件</span>
+                  </div>
+                  <div id="active-project-meta" class="active-project-meta">4 阶段门控制作流水线</div>
+                </div>
+              </div>
+              <div class="project-topbar-actions">
+                <button id="btn-delete-active-project" type="button" class="btn btn-danger btn-sm">删除项目</button>
+              </div>
+            </div>
+
             <!-- Strict 4-Stage Gated Stepper Bar -->
             <div id="stage-gate-bar" class="stage-gate-bar surface-card" role="tablist" aria-label="项目四阶段门控流水线">
               <div class="stage-steps-track">
@@ -287,141 +301,239 @@
               <div id="stage-gate-hint" class="stage-gate-hint"></div>
             </div>
 
-            <!-- STAGE 1: 导入素材 -->
+            <!-- STAGE 1: 导入素材 (Strictly Focused Single Card by project_type) -->
             <div id="stage-panel-ingest" class="stage-panel is-active" role="tabpanel">
-              <!-- Inline Async Task Progress Bar -->
-              <div id="ingest-task-progress" class="surface-card inline-task-card" hidden>
-                <div class="inline-task-head">
-                  <div class="inline-task-title-row">
-                    <span id="ingest-task-badge" class="badge badge-accent">后台处理中</span>
-                    <strong id="ingest-task-label">正在解析素材...</strong>
-                  </div>
-                  <div class="btn-group">
-                    <span id="ingest-task-pct" class="mono task-pct-text">0%</span>
-                    <button id="btn-ingest-goto-tasks" type="button" class="btn-link">前往任务中心查看 →</button>
-                  </div>
-                </div>
-                <div class="progress-track">
-                  <div id="ingest-task-bar" class="progress-fill" style="width:0%"></div>
-                </div>
-                <div id="ingest-task-log" class="inline-task-log mono muted"></div>
-              </div>
-
-              <div id="ppt-warnings-box" class="callout callout-warn" hidden></div>
-
-              <div class="two-card-grid">
-                <!-- Card 1: PPT 原画直录 -->
-                <div class="surface-card">
-                  <div class="card-head">
-                    <div>
-                      <h3>PPT / 幻灯片 PDF 原画直录</h3>
-                      <p class="muted">保持原 PPT 画面不变，自动提取演讲者备注与版面元素，异步后台导入并自动进入阶段 2。</p>
+              <div class="ingest-focused-shell">
+                <!-- Inline Async Task Progress Bar -->
+                <div id="ingest-task-progress" class="surface-card inline-task-card" hidden>
+                  <div class="inline-task-head">
+                    <div class="inline-task-title-row">
+                      <span id="ingest-task-badge" class="badge badge-accent">后台处理中</span>
+                      <strong id="ingest-task-label">正在解析素材...</strong>
                     </div>
-                    <span class="badge badge-accent">ppt-lecture</span>
+                    <div class="btn-group">
+                      <span id="ingest-task-pct" class="mono task-pct-text">0%</span>
+                      <button id="btn-ingest-goto-tasks" type="button" class="btn-link">前往任务队列 →</button>
+                    </div>
+                  </div>
+                  <div class="progress-track">
+                    <div id="ingest-task-bar" class="progress-fill" style="width:0%"></div>
+                  </div>
+                  <div id="ingest-task-log" class="inline-task-log mono muted"></div>
+                </div>
+
+                <div id="ppt-warnings-box" class="callout callout-warn" hidden></div>
+
+                <!-- Focused Card 1: PPT 课件课程 -->
+                <div id="ingest-card-ppt" class="surface-card ingest-focus-card" data-ingest-type="ppt">
+                  <div class="ingest-focus-head">
+                    <div>
+                      <div class="ingest-type-kicker">
+                        <span class="badge badge-accent">PPT 课件课程</span>
+                        <span class="badge mono">ppt-lecture</span>
+                      </div>
+                      <h3>上传 PPT / 幻灯片 PDF，原画直录</h3>
+                      <p class="muted">100% 锁定原版 PPT 版式，自动提取演讲者备注与页面结构坐标</p>
+                    </div>
+                    <button type="button" class="btn-link btn-switch-type-trigger">切换项目类型</button>
                   </div>
 
                   <div id="ppt-fidelity-hint" class="callout callout-info"></div>
 
-                  <div id="ppt-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 PPTX 或 PDF 文件">
+                  <div id="ppt-dropzone" class="dropzone dropzone-hero" tabindex="0" role="button" aria-label="选择或拖入 PPTX 或 PDF 文件">
                     <input id="ppt-file-input" type="file" accept=".pptx,.pdf" multiple hidden />
-                    <div class="dropzone-title">拖入 .pptx / .pdf 到此处，或点击选择</div>
+                    <div class="dropzone-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17v4M12 8v5M9.5 10.5L12 8l2.5 2.5"/></svg>
+                    </div>
+                    <div class="dropzone-title">拖入 .pptx / .pdf 到此处，或点击选择文件</div>
                     <div id="ppt-selected-files" class="dropzone-sub">推荐：同名 .pptx + 导出的 .pdf 一起拖入，100% 保持原版画质且保留演讲者备注</div>
                   </div>
 
-                  <div class="form-row-stack">
-                    <label class="field-stack" for="ppt-tts-select">
-                      <span>PPT 默认配音档位</span>
+                  <div class="ingest-options-row">
+                    <label class="field-stack" for="ppt-tts-select" style="min-width:220px;">
+                      <span>默认配音档位</span>
                       <select id="ppt-tts-select"></select>
                     </label>
-                    <label class="checkbox-card" for="ppt-auto-narrate">
+                    <label class="checkbox-card" for="ppt-auto-narrate" style="flex:1;">
                       <input id="ppt-auto-narrate" type="checkbox" />
                       <span>
-                        <strong>导入后自动为无备注页生成课程讲稿与聚光区</strong>
-                        <small class="muted">保留原有演讲者备注不动，仅用文本 AI 为空白备注页补写口语讲稿并框选重点</small>
+                        <strong>导入后自动为无备注页生成讲稿与聚光区</strong>
+                        <small class="muted">保留原演讲者备注不动，仅为无备注页面补写口语讲稿</small>
                       </span>
                     </label>
                   </div>
 
                   <div class="card-actions-end">
-                    <button id="btn-ingest-ppt" type="button" class="btn btn-primary">异步导入 PPT 并进入阶段 2</button>
+                    <button id="btn-ingest-ppt" type="button" class="btn btn-primary btn-lg">导入 PPT 并进入阶段 2 →</button>
+                  </div>
+
+                  <div class="flow-steps-strip" aria-label="PPT 制作三步流程">
+                    <div class="flow-step-pill"><span class="flow-step-num">1</span><span>拖入 .pptx / .pdf 原稿</span></div>
+                    <span class="flow-step-sep" aria-hidden="true">→</span>
+                    <div class="flow-step-pill"><span class="flow-step-num">2</span><span>锁定原画与自动标重点</span></div>
+                    <span class="flow-step-sep" aria-hidden="true">→</span>
+                    <div class="flow-step-pill"><span class="flow-step-num">3</span><span>试听配音与一键成片</span></div>
                   </div>
                 </div>
 
-                <!-- Card 2: 普通文档与配图 -->
-                <div class="surface-card">
-                  <div class="card-head">
+                <!-- Focused Card 2: Markdown 专栏 -->
+                <div id="ingest-card-markdown" class="surface-card ingest-focus-card" data-ingest-type="markdown" hidden>
+                  <div class="ingest-focus-head">
                     <div>
-                      <h3>普通文档与配图转动态视频</h3>
-                      <p class="muted">上传 MD / TXT / PDF / DOCX 与配图，由 AI 智能编导自动选 8 类图文模板，或免费规则快拆。</p>
+                      <div class="ingest-type-kicker">
+                        <span class="badge badge-ok">Markdown 专栏</span>
+                        <span class="badge mono">knowledge-explainer</span>
+                      </div>
+                      <h3>导入 Markdown，自动拆解动态讲解视频</h3>
+                      <p class="muted">支持上传 .md 文件与配图，或直接粘贴专栏全文，自动规划多模板图文分镜</p>
                     </div>
-                    <span class="badge">knowledge-explainer</span>
+                    <button type="button" class="btn-link btn-switch-type-trigger">切换项目类型</button>
                   </div>
 
-                  <div id="doc-dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入文档或图片文件">
-                    <input id="doc-file-input" type="file" accept=".md,.txt,.pdf,.docx,.png,.jpg,.jpeg,.webp" multiple hidden />
-                    <div class="dropzone-title">拖入文档或配图到此处，或点击上传</div>
-                    <div class="dropzone-sub">支持批量上传；图片会自动纳入配图清单供图文模板调度</div>
+                  <div class="md-mode-bar">
+                    <div id="ctrl-md-input-mode"></div>
                   </div>
 
-                  <div class="control-group-grid">
+                  <!-- Tab 1: Upload .md -->
+                  <div id="md-upload-pane">
+                    <div id="md-dropzone" class="dropzone dropzone-hero" tabindex="0" role="button" aria-label="上传 Markdown 文件或配图">
+                      <input id="md-file-input" type="file" accept=".md,.txt,.png,.jpg,.jpeg,.webp" multiple hidden />
+                      <div class="dropzone-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+                      </div>
+                      <div class="dropzone-title">拖入 .md 文件（可附带配图）到此处，或点击上传</div>
+                      <div id="md-upload-status" class="dropzone-sub">上传后自动解析标题层级与关键配图</div>
+                    </div>
+                  </div>
+
+                  <!-- Tab 2: Direct Paste Markdown -->
+                  <div id="md-paste-pane" class="stacked-form" hidden>
+                    <label class="field-stack" for="md-paste-filename">
+                      <span>保存文件名</span>
+                      <input id="md-paste-filename" type="text" value="article.md" placeholder="article.md" />
+                    </label>
+                    <label class="field-stack" for="md-paste-content">
+                      <span>Markdown 正文内容</span>
+                      <textarea id="md-paste-content" rows="8" class="mono" placeholder="# 文章标题&#10;&#10;## 核心观点一&#10;- 直接粘贴你的 Markdown 专栏文章，系统会自动保存并生成分镜讲稿..."></textarea>
+                    </label>
+                  </div>
+
+                  <div class="control-group-grid" style="margin-top:14px;">
                     <div class="control-block">
                       <span class="control-label">分镜生成方式</span>
-                      <div id="ctrl-doc-gen-mode"></div>
+                      <div id="ctrl-md-gen-mode"></div>
                     </div>
                     <div class="control-block">
                       <span class="control-label">目标画幅</span>
-                      <div id="ctrl-draft-aspect"></div>
+                      <div id="ctrl-md-aspect"></div>
                     </div>
                     <div class="control-block">
                       <span class="control-label">视觉主题</span>
-                      <div id="ctrl-draft-theme"></div>
+                      <div id="ctrl-md-theme"></div>
                     </div>
-                    <label class="field-stack" for="doc-tts-select">
-                      <span>文档默认配音档位</span>
+                    <label class="field-stack" for="md-tts-select">
+                      <span>默认配音档位</span>
+                      <select id="md-tts-select"></select>
+                    </label>
+                  </div>
+
+                  <div id="md-ai-unavailable-hint" class="callout callout-warn" hidden>
+                    <span>当前未启用文本大模型，可切换为「免费规则快拆」或前往模型配置开启。</span>
+                    <button type="button" class="btn-link btn-goto-models-inline">前往模型配置 →</button>
+                  </div>
+
+                  <div class="card-actions-end">
+                    <button id="btn-generate-md-script" type="button" class="btn btn-primary btn-lg">生成 Markdown 动态分镜 →</button>
+                  </div>
+                </div>
+
+                <!-- Focused Card 3: Word / PDF 文档 -->
+                <div id="ingest-card-document" class="surface-card ingest-focus-card" data-ingest-type="document" hidden>
+                  <div class="ingest-focus-head">
+                    <div>
+                      <div class="ingest-type-kicker">
+                        <span class="badge badge-warn">Word / PDF 文档</span>
+                        <span class="badge mono">knowledge-explainer</span>
+                      </div>
+                      <h3>上传报告手册，AI 智能导演提炼分镜</h3>
+                      <p class="muted">上传 .docx / .pdf / .txt 与配图，填写制作意图即可自动规划结构化讲解视频</p>
+                    </div>
+                    <button type="button" class="btn-link btn-switch-type-trigger">切换项目类型</button>
+                  </div>
+
+                  <div id="doc-dropzone" class="dropzone dropzone-hero" tabindex="0" role="button" aria-label="选择或拖入 Word 或 PDF 文档">
+                    <input id="doc-file-input" type="file" accept=".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp" multiple hidden />
+                    <div class="dropzone-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
+                    </div>
+                    <div class="dropzone-title">拖入 .docx / .pdf 文档（可附带配图），或点击上传</div>
+                    <div id="doc-upload-status" class="dropzone-sub">支持批量上传文档与图表截图</div>
+                  </div>
+
+                  <div class="stacked-form">
+                    <label class="field-stack" for="draft-brief">
+                      <span>制作意图（目标受众、时长预期、重点强调内容）</span>
+                      <textarea id="draft-brief" rows="2" placeholder="例如：面向管理层的 3 分钟核心结论解读，突出关键数据对比与落地路径。"></textarea>
+                    </label>
+
+                    <div class="control-group-grid">
+                      <div class="control-block">
+                        <span class="control-label">分镜生成方式</span>
+                        <div id="ctrl-doc-gen-mode"></div>
+                      </div>
+                      <div class="control-block">
+                        <span class="control-label">目标画幅</span>
+                        <div id="ctrl-draft-aspect"></div>
+                      </div>
+                      <div class="control-block">
+                        <span class="control-label">视觉主题</span>
+                        <div id="ctrl-draft-theme"></div>
+                      </div>
+                      <div class="control-block">
+                        <span class="control-label">口播口吻</span>
+                        <div id="ctrl-director-style"></div>
+                      </div>
+                    </div>
+
+                    <label class="field-stack" for="doc-tts-select" style="max-width:320px;">
+                      <span>默认配音档位</span>
                       <select id="doc-tts-select"></select>
                     </label>
-                  </div>
 
-                  <div id="ai-director-options" class="ai-director-box">
-                    <div class="control-block">
-                      <span class="control-label">口播口吻</span>
-                      <div id="ctrl-director-style"></div>
-                    </div>
-                    <label class="field-stack" for="draft-brief">
-                      <span>录制需求（选填：目标受众、时长预期、重点强调内容）</span>
-                      <textarea id="draft-brief" rows="2" placeholder="例如：面向业务团队的 3 分钟讲解，用流程图和对比表突出新架构收益。"></textarea>
-                    </label>
                     <div id="ai-director-unavailable-hint" class="callout callout-warn" hidden>
-                      <span>当前未启用 AI 后端，无法运行 AI 智能编导。</span>
-                      <button type="button" class="btn-link" id="btn-goto-ai-settings">前往「模型配置」开启</button>
+                      <span>当前未启用文本大模型，无法运行 AI 智能导演。</span>
+                      <button type="button" class="btn-link" id="btn-goto-ai-settings">前往「模型配置」开启 →</button>
                     </div>
                   </div>
 
-                  <div class="card-actions-between">
-                    <button id="btn-create-blank-script" type="button" class="btn btn-ghost btn-sm">或创建空白分镜脚本</button>
-                    <button id="btn-generate-doc-script" type="button" class="btn btn-primary">AI 智能编导生成分镜</button>
+                  <div class="card-actions-end">
+                    <button id="btn-generate-doc-script" type="button" class="btn btn-primary btn-lg">一键 AI 智能导演生成 →</button>
                   </div>
                 </div>
-              </div>
 
-              <div class="two-card-grid">
-                <div class="surface-card">
-                  <div class="card-head">
-                    <h3>已上传素材清单</h3>
-                    <span id="inputs-count" class="badge">0 个文件</span>
-                  </div>
-                  <ul id="inputs-file-list" class="asset-list" role="list"></ul>
+                <!-- Subtle Secondary Bar: Uploaded Assets Collapsible + Blank Script Shortcut -->
+                <div class="ingest-secondary-bar">
+                  <button id="btn-create-blank-script" type="button" class="btn-link">或跳过导入，直接创建空白分镜脚本</button>
+                  <span id="inputs-count" class="badge">0 个已上传素材</span>
                 </div>
-                <div class="surface-card">
-                  <div class="card-head">
-                    <h3>素材解析摘要（ingested_context.md）</h3>
+
+                <details id="ingest-assets-drawer" class="advanced-drawer" hidden>
+                  <summary>查看已上传素材清单与解析摘要</summary>
+                  <div class="two-card-grid" style="margin-top:12px;margin-bottom:0;">
+                    <div>
+                      <div class="control-label" style="margin-bottom:6px;">已上传文件</div>
+                      <ul id="inputs-file-list" class="asset-list" role="list"></ul>
+                    </div>
+                    <div>
+                      <div class="control-label" style="margin-bottom:6px;">解析摘要 (ingested_context.md)</div>
+                      <pre id="ingested-context-view" class="code-preview">暂无解析摘要。</pre>
+                    </div>
                   </div>
-                  <pre id="ingested-context-view" class="code-preview">暂无解析摘要，上传素材后自动生成。</pre>
-                </div>
+                </details>
               </div>
             </div>
 
-            <!-- STAGE 2: 讲稿与重点 -->
+            <!-- STAGE 2: 讲稿与重点 (Streamlined Minimal Toolbar + Collapsible Stage Settings) -->
             <div id="stage-panel-script" class="stage-panel" role="tabpanel">
               <div id="script-task-progress" class="surface-card inline-task-card" hidden>
                 <div class="inline-task-head">
@@ -431,7 +543,7 @@
                   </div>
                   <div class="btn-group">
                     <span id="script-task-pct" class="mono task-pct-text">0%</span>
-                    <button id="btn-script-goto-tasks" type="button" class="btn-link">前往任务中心查看 →</button>
+                    <button id="btn-script-goto-tasks" type="button" class="btn-link">前往任务队列 →</button>
                   </div>
                 </div>
                 <div class="progress-track">
@@ -442,7 +554,24 @@
 
               <div id="editor-content" class="editor-shell">
                 <div class="editor-toolbar surface-card">
-                  <div class="toolbar-row">
+                  <!-- Clean Single Primary Row: 4 Core Elements + Collapsible Settings Toggle -->
+                  <div class="toolbar-main-row">
+                    <div class="toolbar-left-group">
+                      <button id="btn-highlight-only" type="button" class="btn btn-highlight btn-sm" hidden>✨ 仅自动标重点（锁稿）</button>
+                      <div id="ctrl-polish-split"></div>
+                      <div id="ctrl-editor-view"></div>
+                    </div>
+                    <div class="toolbar-right-group">
+                      <button id="btn-toggle-stage-settings" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="editor-settings-drawer">
+                        画面与切页设置 ▾
+                      </button>
+                      <button id="btn-save-script" type="button" class="btn btn-ghost btn-sm">保存脚本</button>
+                      <button id="btn-confirm-script" type="button" class="btn btn-primary btn-sm">保存并确认分镜 →</button>
+                    </div>
+                  </div>
+
+                  <!-- Collapsible Low-Frequency Settings Drawer -->
+                  <div id="editor-settings-drawer" class="toolbar-settings-drawer" hidden>
                     <label class="field-compact" for="meta-title">
                       <span>标题</span>
                       <input id="meta-title" type="text" />
@@ -470,24 +599,9 @@
                       <span>时长(ms)</span>
                       <input id="meta-transition-ms" type="number" min="0" max="1500" step="50" value="420" style="width:74px;" />
                     </label>
-                  </div>
-
-                  <div class="toolbar-row toolbar-row-actions">
-                    <div class="toolbar-left-group">
-                      <button id="btn-highlight-only" type="button" class="btn btn-highlight btn-sm" hidden>✨ 仅自动标重点（锁稿不改字）</button>
-                      <div class="toolbar-control">
-                        <span class="control-label-inline">润色口吻</span>
-                        <div id="ctrl-polish-style"></div>
-                      </div>
-                      <div id="ctrl-polish-split"></div>
-                    </div>
-                    <div class="toolbar-right-group">
-                      <div class="toolbar-control">
-                        <span class="control-label-inline">视图</span>
-                        <div id="ctrl-editor-view"></div>
-                      </div>
-                      <button id="btn-save-script" type="button" class="btn btn-ghost btn-sm">保存脚本</button>
-                      <button id="btn-confirm-script" type="button" class="btn btn-primary btn-sm">保存并确认分镜，进入下一步 →</button>
+                    <div class="toolbar-control">
+                      <span class="control-label-inline">润色口吻</span>
+                      <div id="ctrl-polish-style"></div>
                     </div>
                   </div>
                 </div>
@@ -730,16 +844,16 @@
         </section>
 
         <!-- ==========================================================
-             VIEW 3: 任务中心 (Unified Async Task Board + Detail Drawer)
+             VIEW 3: 任务队列 (Pure System Async Job Monitor)
              ========================================================== -->
-        <section id="view-tasks" class="view-panel" aria-label="任务中心">
+        <section id="view-tasks" class="view-panel" aria-label="任务队列">
           <div class="view-header">
             <div>
-              <h2 class="view-title">任务中心</h2>
-              <p class="view-subtitle">统一监控所有异步后台任务：PPT 导入、AI 重点标注、讲稿生成、润色与视频录制</p>
+              <h2 class="view-title">任务队列</h2>
+              <p class="view-subtitle">实时监控系统后台异步作业的执行进度、耗时、取消控制与实时日志</p>
             </div>
             <div class="view-header-actions">
-              <button id="btn-refresh-tasks" type="button" class="btn btn-ghost btn-sm">刷新任务</button>
+              <button id="btn-refresh-tasks" type="button" class="btn btn-ghost btn-sm">刷新队列</button>
             </div>
           </div>
 
@@ -748,9 +862,9 @@
               <div class="table-toolbar">
                 <div class="filter-bar-left">
                   <div id="ctrl-task-status-filter"></div>
-                  <label for="task-kind-filter" class="sr-only">按任务类型筛选</label>
+                  <label for="task-kind-filter" class="sr-only">按作业类型筛选</label>
                   <select id="task-kind-filter" class="compact-select">
-                    <option value="">全部任务类型</option>
+                    <option value="">全部作业类型</option>
                     <option value="video_build">视频录制</option>
                     <option value="ppt_ingest">PPT 导入</option>
                     <option value="ai_highlight">AI 重点标注</option>
@@ -759,16 +873,16 @@
                     <option value="ai_director">AI 智能编导</option>
                   </select>
                 </div>
-                <span id="tasks-total-badge" class="badge">0 条任务</span>
+                <span id="tasks-total-badge" class="badge">0 条作业</span>
               </div>
 
               <div class="data-table-wrap">
-                <table class="data-table" aria-label="后台任务列表">
+                <table class="data-table" aria-label="后台作业队列">
                   <thead>
                     <tr>
-                      <th>任务类型</th>
+                      <th>作业类型</th>
                       <th>所属项目</th>
-                      <th>当前阶段</th>
+                      <th>执行阶段</th>
                       <th style="width:155px;">执行进度</th>
                       <th>状态</th>
                       <th>耗时</th>
@@ -780,15 +894,15 @@
               </div>
             </div>
 
-            <aside id="task-detail-drawer" class="surface-card detail-drawer" aria-label="任务详情">
+            <aside id="task-detail-drawer" class="surface-card detail-drawer" aria-label="作业详情">
               <div class="detail-drawer-head">
-                <h3>任务详情</h3>
+                <h3>作业日志详情</h3>
                 <div class="btn-group">
                   <button id="btn-task-open-project" type="button" class="btn btn-ghost btn-sm" hidden>打开项目</button>
-                  <button id="btn-task-cancel-detail" type="button" class="btn btn-danger btn-sm" hidden>取消任务</button>
+                  <button id="btn-task-cancel-detail" type="button" class="btn btn-danger btn-sm" hidden>取消作业</button>
                 </div>
               </div>
-              <div id="task-detail-empty" class="detail-empty">点击左侧任意任务查看实时进度、执行日志与诊断详情</div>
+              <div id="task-detail-empty" class="detail-empty">点击左侧任意后台作业查看实时进度与执行日志</div>
               <div id="task-detail-body" class="detail-body" hidden>
                 <div class="detail-title-block">
                   <div class="detail-badges">
@@ -817,157 +931,169 @@
         </section>
 
         <!-- ==========================================================
-             VIEW 4: 音色库 (Unified Voices & Personal Cloning)
+             VIEW 4: 音色库 (Filter Pills + 3-Col Clean Cards + Clone Modal)
              ========================================================== -->
         <section id="view-voices" class="view-panel" aria-label="音色库">
           <div class="view-header">
             <div>
               <h2 class="view-title">音色库</h2>
-              <p class="view-subtitle">管理个人复刻声音、字节豆包 3.0/2.0、阿里千问 Qwen3-TTS/CosyVoice 与免费离线语音</p>
+              <p class="view-subtitle">点击卡片试听真实音色效果，一键设为默认配音或复刻个人声音</p>
             </div>
             <div class="view-header-actions">
-              <button id="btn-voices-goto-models" type="button" class="btn btn-secondary btn-sm">配置语音密钥</button>
-              <button id="btn-refresh-voices" type="button" class="btn btn-ghost btn-sm">刷新音色库</button>
+              <button id="btn-voices-goto-models" type="button" class="btn btn-ghost btn-sm">配置语音密钥</button>
+              <button id="btn-open-clone-modal" type="button" class="btn btn-primary btn-sm">+ 复刻我的声音</button>
             </div>
           </div>
 
-          <div class="two-card-grid">
-            <!-- Personal Cloned Voices -->
-            <div class="surface-card">
-              <div class="card-head">
-                <div>
-                  <h3>我的个人复刻声音（豆包 ICL 2.0）</h3>
-                  <p class="muted">试听样音满意后点击「确认激活」，即可在阶段 3 一键用于正式课程录制</p>
-                </div>
-              </div>
-              <div id="cloned-voices-list" class="voice-list"></div>
-            </div>
-
-            <!-- Clone New Voice Form -->
-            <div class="surface-card">
-              <div class="card-head">
-                <div>
-                  <h3>新建个人声音复刻</h3>
-                  <p class="muted">上传 10~20 秒安静环境录制的清晰语音（WAV / MP3 / M4A，≤10MB）</p>
-                </div>
-              </div>
-              <form id="clone-voice-form" class="stacked-form">
-                <label class="field-stack" for="clone-audio-input">
-                  <span>录音样本文件</span>
-                  <input id="clone-audio-input" type="file" accept=".wav,.mp3,.m4a" required />
-                </label>
-
-                <div class="control-block">
-                  <span class="control-label">计费与激活方式（请先阅读两项说明）</span>
-                  <div id="ctrl-clone-mode"></div>
-                </div>
-
-                <div class="two-col">
-                  <label class="field-stack" for="clone-alias">
-                    <span>本地别名（alias）</span>
-                    <input id="clone-alias" type="text" value="my-voice" required />
-                  </label>
-                  <label id="clone-custom-wrap" class="field-stack" for="clone-custom-id">
-                    <span>自定义音色代号（字母开头，8~256位）</span>
-                    <input id="clone-custom-id" type="text" placeholder="kunli_voice_01" />
-                  </label>
-                  <label id="clone-speaker-wrap" class="field-stack" for="clone-speaker-id" hidden>
-                    <span>预付费音色槽位 ID（S_xxx）</span>
-                    <input id="clone-speaker-id" type="text" placeholder="S_xxxxxx" />
-                  </label>
-                </div>
-
-                <label class="field-stack" for="clone-ref-text">
-                  <span>参考朗读文本（可选，推荐填写提升复刻清晰度）</span>
-                  <input id="clone-ref-text" type="text" placeholder="录音中朗读的文字内容" />
-                </label>
-                <div class="card-actions-end">
-                  <button id="btn-submit-clone" type="submit" class="btn btn-primary">上传并开始声音复刻</button>
-                </div>
-              </form>
-            </div>
+          <div class="voices-toolbar surface-card">
+            <div id="ctrl-voice-filter"></div>
+            <span id="voices-grid-count" class="badge">0 个音色</span>
           </div>
 
-          <div class="surface-card" style="margin-bottom:16px;">
-            <div class="card-head">
-              <div>
-                <h3>系统内置语音档位</h3>
-                <p class="muted">含阿里千问语音、字节豆包官方与免费离线兜底档位</p>
-              </div>
-            </div>
-            <div id="builtin-voices-list" class="voice-cards-grid"></div>
-          </div>
-
-          <div class="two-card-grid">
-            <div class="surface-card">
-              <div class="card-head">
-                <div>
-                  <h3>阿里千问预置音色（Qwen3-TTS / CosyVoice）</h3>
-                  <p class="muted">点击可设为千问默认音色，支持自然普通话教学与 CosyVoice 播讲</p>
-                </div>
-                <span id="voices-qwen-status" class="badge">-</span>
-              </div>
-              <div id="qwen-preset-cards" class="voice-list"></div>
-            </div>
-
-            <div class="surface-card">
-              <div class="card-head">
-                <div>
-                  <h3>字节豆包精选教学音色（Seed-TTS 3.0 / 2.0）</h3>
-                  <p class="muted">点击可设为豆包官方默认音色，3.0 引擎支持逐字毫秒时间戳</p>
-                </div>
-                <span id="voices-volc-status" class="badge">-</span>
-              </div>
-              <div id="volc-preset-cards" class="voice-list"></div>
-            </div>
-          </div>
+          <div id="voices-card-grid" class="voices-three-grid"></div>
         </section>
 
         <!-- ==========================================================
-             VIEW 5: Skills (Agent Workflow Packages + Guide Drawer)
+             VIEW 5: Skills (Left List + Right Preview / Online Editor)
              ========================================================== -->
         <section id="view-skills" class="view-panel" aria-label="Skills 智能体工作流包">
           <div class="view-header">
             <div>
               <h2 class="view-title">Skills · 智能体工作流包</h2>
-              <p class="view-subtitle">查看内置视频生产 Skill 的锁定策略、工具白名单、质量门控与完整 SKILL.md 规范</p>
+              <p class="view-subtitle">在线编辑内置规范或新建自定义视频生产 Skill，实时生效并落盘</p>
             </div>
             <div class="view-header-actions">
-              <button id="btn-refresh-skills" type="button" class="btn btn-ghost btn-sm">刷新 Skills</button>
+              <button id="btn-refresh-skills" type="button" class="btn btn-ghost btn-sm">刷新</button>
+              <button id="btn-new-skill" type="button" class="btn btn-primary btn-sm">+ 新建 Skill</button>
             </div>
           </div>
 
-          <div class="master-detail-layout skills-layout">
-            <div id="skills-card-list" class="skills-card-list"></div>
-
-            <aside id="skill-detail-drawer" class="surface-card detail-drawer skill-detail-drawer" aria-label="Skill 详细规范">
-              <div class="detail-drawer-head">
-                <h3>Skill 规范详情</h3>
-                <span id="skill-detail-version" class="badge badge-accent" hidden>v1.0.0</span>
+          <div class="skills-workspace-layout">
+            <!-- Left: Skill List -->
+            <aside class="surface-card skills-sidebar-card" aria-label="Skill 列表">
+              <div class="skills-list-head">
+                <strong>全部工作流包</strong>
+                <span id="skills-total-badge" class="badge">0 个</span>
               </div>
-              <div id="skill-detail-empty" class="detail-empty">点击左侧任意 Skill 卡片查看工作流 DAG 与完整 SKILL.md 规范</div>
-              <div id="skill-detail-body" class="detail-body" hidden>
-                <h4 id="skill-detail-name" class="detail-heading">-</h4>
-                <p id="skill-detail-desc" class="muted" style="margin-bottom:12px;">-</p>
-                <div class="detail-section-label">执行工作流 DAG</div>
-                <div id="skill-detail-workflow" class="workflow-chain"></div>
-                <div class="detail-section-label">工具白名单与质量验收门</div>
-                <div id="skill-detail-gates" class="pill-wrap"></div>
-                <div class="detail-section-label">SKILL.md 完整规范文档</div>
-                <div id="skill-detail-markdown" class="markdown-doc-box"></div>
-              </div>
+              <div id="skills-card-list" class="skills-nav-list"></div>
             </aside>
+
+            <!-- Right: Preview / Online Editor -->
+            <div id="skill-detail-drawer" class="surface-card skill-main-card" aria-label="Skill 规范与在线编辑">
+              <div id="skill-detail-empty" class="detail-empty">点击左侧任意 Skill 查看规范，或点击右上角「+ 新建 Skill」</div>
+
+              <div id="skill-detail-body" class="skill-detail-shell" hidden>
+                <div class="skill-main-head">
+                  <div class="skill-main-title-group">
+                    <div class="skill-title-badges">
+                      <h3 id="skill-detail-name" class="skill-main-heading">-</h3>
+                      <span id="skill-detail-origin-badge" class="badge badge-accent">内置</span>
+                      <span id="skill-detail-version" class="badge mono">v1.0.0</span>
+                    </div>
+                    <div id="skill-detail-id-line" class="mono muted">-</div>
+                  </div>
+                  <div id="ctrl-skill-mode"></div>
+                </div>
+
+                <!-- Mode A: Preview -->
+                <div id="skill-preview-pane" class="skill-mode-pane">
+                  <p id="skill-detail-desc" class="skill-preview-desc">-</p>
+                  <div class="skill-meta-row" id="skill-detail-constraints"></div>
+                  <div class="detail-section-label">执行工作流 DAG</div>
+                  <div id="skill-detail-workflow" class="workflow-chain"></div>
+                  <div class="detail-section-label">允许工具白名单与质量验收门</div>
+                  <div id="skill-detail-gates" class="pill-wrap"></div>
+                  <div class="detail-section-label">SKILL.md 制作规范与提示词</div>
+                  <div id="skill-detail-markdown" class="markdown-doc-box"></div>
+                </div>
+
+                <!-- Mode B: Online Editor -->
+                <form id="skill-editor-pane" class="skill-mode-pane stacked-form" hidden>
+                  <div class="skill-edit-grid-3">
+                    <label class="field-stack" for="skill-edit-id">
+                      <span>Skill ID（英文小写/连字符）</span>
+                      <input id="skill-edit-id" type="text" placeholder="如 product-launch" required />
+                    </label>
+                    <label class="field-stack" for="skill-edit-name">
+                      <span>Skill 名称</span>
+                      <input id="skill-edit-name" type="text" placeholder="如 发布会产品解读" required />
+                    </label>
+                    <label class="field-stack" for="skill-edit-version">
+                      <span>版本号</span>
+                      <input id="skill-edit-version" type="text" value="1.0.0" placeholder="1.0.0" required />
+                    </label>
+                  </div>
+
+                  <div class="two-col">
+                    <label class="field-stack" for="skill-edit-desc">
+                      <span>简介说明</span>
+                      <input id="skill-edit-desc" type="text" placeholder="一句话说明该 Skill 的目标场景与输出风格" required />
+                    </label>
+                    <label class="field-stack" for="skill-edit-exts">
+                      <span>适用文件扩展名（逗号分隔）</span>
+                      <input id="skill-edit-exts" type="text" placeholder="pptx, pdf 或 md, docx, pdf" />
+                    </label>
+                  </div>
+
+                  <div class="two-col">
+                    <label class="field-stack" for="skill-edit-visual-lock">
+                      <span>原画锁定策略 (source_visual)</span>
+                      <select id="skill-edit-visual-lock">
+                        <option value="locked">locked（严格锁定原版画面）</option>
+                        <option value="generated_from_templates">generated_from_templates（动态模板生成）</option>
+                        <option value="hybrid_optional">hybrid_optional（混合按需锁定）</option>
+                      </select>
+                    </label>
+                    <label class="field-stack" for="skill-edit-narration-lock">
+                      <span>讲稿策略 (narration)</span>
+                      <select id="skill-edit-narration-lock">
+                        <option value="preserve_when_locked">preserve_when_locked（有备注/锁稿不改字）</option>
+                        <option value="creative_with_evidence">creative_with_evidence（基于事实提炼讲解）</option>
+                        <option value="free_rewrite">free_rewrite（自由口语重写）</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="field-stack">
+                    <span>允许工具白名单多选</span>
+                    <div id="skill-edit-tools-grid" class="skill-check-grid"></div>
+                  </div>
+
+                  <div class="field-stack">
+                    <span>质量验收门（可多选或补充自定义项，逗号分隔）</span>
+                    <div id="skill-edit-gates-grid" class="skill-check-grid"></div>
+                    <input id="skill-edit-gates-extra" type="text" placeholder="可选：补充其他验收门名称（逗号分隔）" style="margin-top:6px;" />
+                  </div>
+
+                  <label class="field-stack" for="skill-edit-markdown">
+                    <span>SKILL.md 制作规范与提示词正文</span>
+                    <textarea id="skill-edit-markdown" rows="10" class="mono" placeholder="# Skill 制作规范&#10;&#10;## 规则与要求&#10;- ..."></textarea>
+                  </label>
+
+                  <div class="skill-editor-footer">
+                    <div id="skill-delete-zone">
+                      <button id="btn-delete-skill" type="button" class="btn btn-danger btn-sm" hidden>删除此 Skill</button>
+                      <span id="skill-builtin-notice" class="muted" hidden>内置 Skill 不可删除，但可随时修改规范并保存</span>
+                    </div>
+                    <div class="btn-group">
+                      <button id="btn-cancel-skill-edit" type="button" class="btn btn-ghost btn-sm">取消</button>
+                      <button id="btn-save-skill" type="submit" class="btn btn-primary">保存 Skill</button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
           </div>
         </section>
 
         <!-- ==========================================================
-             VIEW 6: 模型配置 (Unified LLM + TTS Providers Config)
+             VIEW 6: 模型配置 (Master-Detail: 240px 4 Cards + Focused Right Pane)
              ========================================================== -->
         <section id="view-models" class="view-panel" aria-label="模型配置">
           <div class="view-header">
             <div>
               <h2 class="view-title">模型配置</h2>
-              <p class="view-subtitle">统一管理文本大模型、字节豆包语音、阿里千问语音与免费兜底语音凭据</p>
+              <p class="view-subtitle">选择左侧供应商进行独立配置与连通测试，所有凭据仅存于本地 .env</p>
             </div>
             <div class="view-header-actions">
               <span id="settings-polish-status" class="badge">-</span>
@@ -975,191 +1101,219 @@
             </div>
           </div>
 
-          <div class="surface-card models-shell">
-            <div class="models-tabs-bar">
-              <div id="ctrl-model-tab"></div>
-            </div>
-
-            <!-- Panel 1: 文本大模型 -->
-            <div id="model-pane-llm" class="model-pane is-active">
-              <div class="model-pane-head">
-                <h3>文本大模型（AI 讲稿 / 重点标注 / 智能编导 / 润色）</h3>
-                <p class="muted">可零配置复用本机百炼 bl CLI，或填写任意兼容 OpenAI 的接口（DeepSeek / 通义千问 / OpenAI）</p>
-              </div>
-              <div class="stacked-form">
-                <div class="control-block">
-                  <span class="control-label">AI 服务来源</span>
-                  <div id="ctrl-llm-mode"></div>
+          <div class="models-master-detail">
+            <!-- Left 240px Provider Status Rail -->
+            <aside class="models-provider-rail" aria-label="模型与语音供应商列表">
+              <button type="button" class="provider-nav-card is-active" data-provider="llm">
+                <div class="provider-card-top">
+                  <span class="provider-card-name">文本大模型</span>
+                  <span class="provider-status-pill" id="provider-status-llm"><span class="status-dot"></span><span>检测中</span></span>
                 </div>
+                <div class="provider-card-sub">AI 讲稿 · 重点标注 · 智能导演</div>
+              </button>
 
-                <div id="llm-custom-fields" class="stacked-form" hidden>
-                  <label class="field-stack" for="set-llm-api-key">
-                    <span>兼容 OpenAI 的 API Key <span id="badge-llm-key" class="badge" hidden>已配置</span></span>
-                    <input id="set-llm-api-key" type="password" placeholder="留空保持原密钥不变" autocomplete="off" />
-                  </label>
-                  <div class="two-col">
-                    <label class="field-stack" for="set-llm-base-url">
-                      <span>Base URL</span>
-                      <input id="set-llm-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
-                    </label>
-                    <label class="field-stack" for="set-llm-model">
-                      <span>模型名称</span>
-                      <input id="set-llm-model" type="text" placeholder="qwen-plus / deepseek-chat" />
-                    </label>
-                  </div>
+              <button type="button" class="provider-nav-card" data-provider="volc">
+                <div class="provider-card-top">
+                  <span class="provider-card-name">字节豆包语音</span>
+                  <span class="provider-status-pill" id="provider-status-volc"><span class="status-dot"></span><span>未配置</span></span>
                 </div>
-              </div>
-            </div>
+                <div class="provider-card-sub">Seed-TTS 3.0/2.0 · 声音复刻</div>
+              </button>
 
-            <!-- Panel 2: 字节豆包语音 -->
-            <div id="model-pane-volc" class="model-pane">
-              <div class="model-pane-head">
-                <h3>字节豆包语音（Seed-TTS 3.0 / 2.0 & 声音复刻 ICL 2.0）</h3>
-                <p class="muted">配置火山引擎豆包语音 API Key，解锁高拟真官方音色与个人复刻声音</p>
-              </div>
-              <div class="stacked-form">
-                <label class="field-stack" for="set-volc-api-key">
-                  <span>火山豆包语音 API Key <span id="badge-volc-key" class="badge" hidden>已配置</span></span>
-                  <input id="set-volc-api-key" type="password" placeholder="填写后解锁个人复刻声音与豆包官方音色" autocomplete="off" />
-                </label>
+              <button type="button" class="provider-nav-card" data-provider="qwen">
+                <div class="provider-card-top">
+                  <span class="provider-card-name">阿里千问语音</span>
+                  <span class="provider-status-pill" id="provider-status-qwen"><span class="status-dot"></span><span>未配置</span></span>
+                </div>
+                <div class="provider-card-sub">Qwen3-TTS · CosyVoice</div>
+              </button>
 
-                <div class="two-col">
+              <button type="button" class="provider-nav-card" data-provider="free">
+                <div class="provider-card-top">
+                  <span class="provider-card-name">免费本地语音</span>
+                  <span class="provider-status-pill is-ready" id="provider-status-free"><span class="status-dot is-ok"></span><span>已就绪</span></span>
+                </div>
+                <div class="provider-card-sub">macOS 离线 · Edge · Kokoro</div>
+              </button>
+            </aside>
+
+            <!-- Right Focused Single-Provider Panel -->
+            <div class="surface-card models-detail-card">
+              <!-- Pane 1: 文本大模型 -->
+              <div id="model-pane-llm" class="model-pane is-active">
+                <div class="model-pane-head">
+                  <h3>文本大模型</h3>
+                  <p class="muted">用于 PPT 锁稿自动标重点、AI 讲稿润色与文档智能编导，可零配置复用本机百炼 bl CLI</p>
+                </div>
+                <div class="stacked-form model-form-body">
                   <div class="control-block">
-                    <span class="control-label">豆包官方合成引擎（Resource ID）</span>
-                    <div id="ctrl-volc-resource"></div>
+                    <span class="control-label">服务来源</span>
+                    <div id="ctrl-llm-mode"></div>
                   </div>
-                  <label class="field-stack" for="set-volc-clone-speaker">
-                    <span>个人复刻槽位 ID（控制台已训练的 S_xxx）</span>
-                    <input id="set-volc-clone-speaker" type="text" placeholder="如 S_Fea24rEo2（选填）" />
-                  </label>
-                </div>
 
-                <div class="two-col">
-                  <label class="field-stack" for="set-volc-speaker-preset">
-                    <span>豆包默认预置音色</span>
-                    <select id="set-volc-speaker-preset">
-                      <optgroup label="Seed-TTS 3.0 教学男声（支持逐字毫秒时间戳）">
-                        <option value="multi_male_m191_v3_uranus_bigtts">云舟 3.0 · 沉稳清晰（3.0 课程首选）</option>
-                        <option value="multi_male_ruyayichen_v3_uranus_bigtts">儒雅奕辰 3.0 · 温润沉稳（体系课/深度讲书）</option>
-                        <option value="multi_male_jieshuoxiaoming_v3_uranus_bigtts">解说小明 3.0 · 节奏明快（科普/架构解说）</option>
-                        <option value="multi_male_taocheng_v3_uranus_bigtts">小天 3.0 · 阳光自然（实战教程）</option>
-                        <option value="multi_male_ruyaqingnian_v3_uranus_bigtts">儒雅青年 3.0 · 温润有礼（干货分享）</option>
-                      </optgroup>
-                      <optgroup label="Seed-TTS 2.0 教学男声">
-                        <option value="zh_male_m191_uranus_bigtts">云舟 2.0 · 沉稳清晰</option>
-                        <option value="zh_male_ruyayichen_uranus_bigtts">儒雅奕辰 2.0 · 温润沉稳</option>
-                        <option value="zh_male_jieshuoxiaoming_uranus_bigtts">解说小明 2.0 · 节奏明快</option>
-                        <option value="zh_male_taocheng_uranus_bigtts">小天 2.0 · 阳光自然</option>
-                        <option value="zh_male_liufei_uranus_bigtts">刘飞 2.0 · 磁性成熟</option>
-                        <option value="zh_male_ruyaqingnian_uranus_bigtts">儒雅青年 2.0 · 温润有礼</option>
-                        <option value="en_male_tim_uranus_bigtts">Tim 2.0 · 英文/双语教学男声</option>
-                      </optgroup>
-                      <optgroup label="常用女声参考">
-                        <option value="multi_female_tuanzi_v3_uranus_bigtts">团子 3.0 · 亲切自然女声</option>
-                        <option value="zh_female_vv_uranus_bigtts">Vivi 2.0 · 自然通用女声</option>
-                        <option value="zh_female_cancan_uranus_bigtts">知性灿灿 2.0 · 知性讲解女声</option>
-                      </optgroup>
-                      <option value="__custom__">自定义其他音色编码...</option>
-                    </select>
+                  <div id="llm-custom-fields" class="stacked-form" hidden>
+                    <label class="field-stack" for="set-llm-api-key">
+                      <span>API Key <span id="badge-llm-key" class="badge badge-ok" hidden>已配置</span></span>
+                      <input id="set-llm-api-key" type="password" placeholder="输入兼容 OpenAI 的 API Key（留空保持不变）" autocomplete="off" />
+                    </label>
+                    <div class="two-col">
+                      <label class="field-stack" for="set-llm-base-url">
+                        <span>Base URL</span>
+                        <input id="set-llm-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+                      </label>
+                      <label class="field-stack" for="set-llm-model">
+                        <span>模型名称</span>
+                        <input id="set-llm-model" type="text" placeholder="qwen-plus / deepseek-chat" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pane 2: 字节豆包语音 -->
+              <div id="model-pane-volc" class="model-pane">
+                <div class="model-pane-head">
+                  <h3>字节豆包语音</h3>
+                  <p class="muted">只需填写火山豆包语音 API Key 与默认音色，即可解锁 Seed-TTS 3.0/2.0 与个人声音复刻</p>
+                </div>
+                <div class="stacked-form model-form-body">
+                  <label class="field-stack" for="set-volc-api-key">
+                    <span>火山豆包语音 API Key <span id="badge-volc-key" class="badge badge-ok" hidden>已配置</span></span>
+                    <input id="set-volc-api-key" type="password" placeholder="输入 VOLC_API_KEY（留空保持不变）" autocomplete="off" />
                   </label>
+
+                  <div class="two-col">
+                    <div class="control-block">
+                      <span class="control-label">合成引擎版本</span>
+                      <div id="ctrl-volc-resource"></div>
+                    </div>
+                    <label class="field-stack" for="set-volc-speaker-preset">
+                      <span>默认预置音色</span>
+                      <select id="set-volc-speaker-preset">
+                        <optgroup label="Seed-TTS 3.0 教学男声（逐字时间戳）">
+                          <option value="multi_male_m191_v3_uranus_bigtts">云舟 3.0 · 沉稳清晰</option>
+                          <option value="multi_male_ruyayichen_v3_uranus_bigtts">儒雅奕辰 3.0 · 温润沉稳</option>
+                          <option value="multi_male_jieshuoxiaoming_v3_uranus_bigtts">解说小明 3.0 · 节奏明快</option>
+                          <option value="multi_male_taocheng_v3_uranus_bigtts">小天 3.0 · 阳光自然</option>
+                          <option value="multi_male_ruyaqingnian_v3_uranus_bigtts">儒雅青年 3.0 · 温润有礼</option>
+                        </optgroup>
+                        <optgroup label="Seed-TTS 2.0 音色">
+                          <option value="zh_male_m191_uranus_bigtts">云舟 2.0 · 沉稳清晰</option>
+                          <option value="zh_male_ruyayichen_uranus_bigtts">儒雅奕辰 2.0 · 温润沉稳</option>
+                          <option value="zh_male_jieshuoxiaoming_uranus_bigtts">解说小明 2.0 · 节奏明快</option>
+                          <option value="zh_female_cancan_uranus_bigtts">知性灿灿 2.0 · 知性女声</option>
+                        </optgroup>
+                        <optgroup label="常用女声">
+                          <option value="multi_female_tuanzi_v3_uranus_bigtts">团子 3.0 · 亲切自然女声</option>
+                          <option value="zh_female_vv_uranus_bigtts">Vivi 2.0 · 自然通用女声</option>
+                        </optgroup>
+                        <option value="__custom__">自定义音色编码...</option>
+                      </select>
+                    </label>
+                  </div>
+
                   <label id="volc-custom-speaker-wrap" class="field-stack" for="set-volc-speaker" hidden>
                     <span>自定义音色编码（speaker）</span>
                     <input id="set-volc-speaker" type="text" placeholder="如 zh_male_m191_uranus_bigtts" />
                   </label>
+
+                  <label class="field-stack" for="set-volc-clone-speaker">
+                    <span>个人复刻槽位 ID（选填，控制台已训练的 S_xxx）</span>
+                    <input id="set-volc-clone-speaker" type="text" placeholder="如 S_Fea24rEo2" />
+                  </label>
+
+                  <div id="volc-key-probe-result" class="probe-result-line muted"></div>
+
+                  <details class="advanced-drawer">
+                    <summary>旧版控制台兼容参数</summary>
+                    <div class="advanced-grid">
+                      <label class="field-stack" for="set-volc-app-id">
+                        <span>旧版 VOLC_APP_ID</span>
+                        <input id="set-volc-app-id" type="text" placeholder="仅旧版控制台需要" />
+                      </label>
+                      <label class="field-stack" for="set-volc-access-key">
+                        <span>旧版 VOLC_ACCESS_KEY <span id="badge-volc-access" class="badge badge-ok" hidden>已配置</span></span>
+                        <input id="set-volc-access-key" type="password" placeholder="留空保持不变" autocomplete="off" />
+                      </label>
+                      <label class="field-stack" for="set-volc-clone-res">
+                        <span>声音复刻 Resource ID</span>
+                        <input id="set-volc-clone-res" type="text" placeholder="seed-icl-2.0" />
+                      </label>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <!-- Pane 3: 阿里千问语音 -->
+              <div id="model-pane-qwen" class="model-pane">
+                <div class="model-pane-head">
+                  <h3>阿里千问语音</h3>
+                  <p class="muted">接入阿里云百炼 Qwen3-TTS / CosyVoice；留空 API Key 时自动复用本机 ~/.bailian/config.json</p>
                 </div>
 
-                <div class="probe-action-row">
-                  <div id="volc-key-probe-result" class="muted" style="margin:0;">保存 Key 后可一键检测「声音复刻 2.0」「合成 2.0」「合成 3.0」开通状态。</div>
-                  <button id="btn-test-volc-key" type="button" class="btn btn-secondary btn-sm">检测 Key 开通权限</button>
-                </div>
+                <div id="qwen-key-status-callout" class="callout callout-info">正在检测本机百炼千问凭据状态...</div>
 
-                <details class="advanced-drawer">
-                  <summary>高级 / 旧版控制台兼容选项（95% 情况无需修改）</summary>
-                  <div class="advanced-grid">
-                    <label class="field-stack" for="set-volc-app-id">
-                      <span>旧版 VOLC_APP_ID</span>
-                      <input id="set-volc-app-id" type="text" placeholder="仅旧版控制台需要" />
+                <div class="stacked-form model-form-body">
+                  <label class="field-stack" for="set-dashscope-api-key">
+                    <span>DASHSCOPE_API_KEY <span id="badge-dashscope-key" class="badge badge-ok" hidden>已配置</span></span>
+                    <input id="set-dashscope-api-key" type="password" placeholder="留空则自动复用本机 bl 登录凭据" autocomplete="off" />
+                  </label>
+
+                  <div class="two-col">
+                    <label class="field-stack" for="set-qwen-tts-model">
+                      <span>千问语音模型</span>
+                      <select id="set-qwen-tts-model">
+                        <option value="qwen3-tts-flash">qwen3-tts-flash（推荐 · 快速自然）</option>
+                        <option value="qwen3-tts-instruct-flash">qwen3-tts-instruct-flash（支持语气指令）</option>
+                        <option value="cosyvoice-v3-flash">cosyvoice-v3-flash（百炼 CosyVoice v3）</option>
+                        <option value="cosyvoice-v2">cosyvoice-v2（百炼 CosyVoice v2）</option>
+                      </select>
                     </label>
-                    <label class="field-stack" for="set-volc-access-key">
-                      <span>旧版 VOLC_ACCESS_KEY <span id="badge-volc-access" class="badge" hidden>已配置</span></span>
-                      <input id="set-volc-access-key" type="password" placeholder="留空保持不变" autocomplete="off" />
-                    </label>
-                    <label class="field-stack" for="set-volc-clone-res">
-                      <span>声音复刻 Resource ID</span>
-                      <input id="set-volc-clone-res" type="text" placeholder="seed-icl-2.0" />
+                    <label class="field-stack" for="set-qwen-tts-voice">
+                      <span>默认预置音色</span>
+                      <select id="set-qwen-tts-voice"></select>
                     </label>
                   </div>
-                </details>
-              </div>
-            </div>
 
-            <!-- Panel 3: 阿里千问语音 -->
-            <div id="model-pane-qwen" class="model-pane">
-              <div class="model-pane-head">
-                <h3>阿里千问语音（Qwen3-TTS / CosyVoice）</h3>
-                <p class="muted">接入阿里云百炼 DashScope 语音合成；留空 API Key 时自动复用本机 ~/.bailian/config.json 凭据</p>
-              </div>
-
-              <div id="qwen-key-status-callout" class="callout callout-info">正在检测本机百炼千问凭据状态...</div>
-
-              <div class="stacked-form">
-                <label class="field-stack" for="set-dashscope-api-key">
-                  <span>DASHSCOPE_API_KEY（可留空自动复用本机 bl 凭据） <span id="badge-dashscope-key" class="badge" hidden>已配置</span></span>
-                  <input id="set-dashscope-api-key" type="password" placeholder="留空则自动复用 ~/.bailian/config.json 或环境变量" autocomplete="off" />
-                </label>
-
-                <div class="two-col">
-                  <label class="field-stack" for="set-qwen-tts-model">
-                    <span>千问语音模型（QWEN_TTS_MODEL）</span>
-                    <select id="set-qwen-tts-model">
-                      <option value="qwen3-tts-flash">qwen3-tts-flash（推荐 · 快速自然）</option>
-                      <option value="qwen3-tts-instruct-flash">qwen3-tts-instruct-flash（支持语气指令）</option>
-                      <option value="cosyvoice-v3-flash">cosyvoice-v3-flash（百炼 CosyVoice v3）</option>
-                      <option value="cosyvoice-v2">cosyvoice-v2（百炼 CosyVoice v2）</option>
-                    </select>
+                  <label id="qwen-instruction-wrap" class="field-stack" for="set-qwen-tts-instruction">
+                    <span>语气控制指令（仅 instruct 模型生效）</span>
+                    <input id="set-qwen-tts-instruction" type="text" placeholder="例如：请用沉稳清晰、富有感染力的讲师口吻朗读" />
                   </label>
-                  <label class="field-stack" for="set-qwen-tts-voice">
-                    <span>预置音色（QWEN_TTS_VOICE）</span>
-                    <select id="set-qwen-tts-voice"></select>
-                  </label>
-                </div>
 
-                <label id="qwen-instruction-wrap" class="field-stack" for="set-qwen-tts-instruction">
-                  <span>语气控制指令（仅 qwen3-tts-instruct-flash 生效）</span>
-                  <input id="set-qwen-tts-instruction" type="text" placeholder="例如：请用沉稳清晰、富有感染力的课程讲师口吻朗读" />
-                </label>
-
-                <div class="probe-action-row">
-                  <div id="qwen-key-probe-result" class="muted" style="margin:0;">点击右侧按钮发送短句探活请求，验证千问语音连通性与权限。</div>
-                  <button id="btn-test-qwen-key" type="button" class="btn btn-secondary btn-sm">测试千问语音连通</button>
+                  <div id="qwen-key-probe-result" class="probe-result-line muted"></div>
                 </div>
               </div>
-            </div>
 
-            <!-- Panel 4: 免费兜底语音 -->
-            <div id="model-pane-free" class="model-pane">
-              <div class="model-pane-head">
-                <h3>免费兜底语音（Edge TTS / macOS 离线 / 本地 Kokoro）</h3>
-                <p class="muted">零密钥即可随时免费试听与草稿录制，断网时自动使用本地语音</p>
+              <!-- Pane 4: 免费本地语音 -->
+              <div id="model-pane-free" class="model-pane">
+                <div class="model-pane-head">
+                  <h3>免费本地语音</h3>
+                  <p class="muted">无需任何 API Key 即可免费试听与离线出片，断网时自动回退至本机语音</p>
+                </div>
+                <div class="stacked-form model-form-body">
+                  <label class="field-stack" for="set-edge-voice" style="max-width:380px;">
+                    <span>Edge TTS 默认音色（EDGE_DEFAULT_VOICE）</span>
+                    <input id="set-edge-voice" type="text" placeholder="zh-CN-YunxiNeural" />
+                  </label>
+                  <div id="free-voice-status-cards" class="free-voice-grid"></div>
+                </div>
               </div>
-              <div class="stacked-form">
-                <label class="field-stack" for="set-edge-voice">
-                  <span>Edge TTS 默认音色（EDGE_DEFAULT_VOICE）</span>
-                  <input id="set-edge-voice" type="text" placeholder="zh-CN-YunxiNeural" />
-                </label>
-                <div id="free-voice-status-cards" class="voice-cards-grid"></div>
-              </div>
-            </div>
 
-            <div class="models-save-footer">
-              <span class="muted">所有配置统一写入本机根目录 <code class="mono">.env</code>（已加入 .gitignore，密钥仅展示脱敏掩码）。</span>
-              <button id="btn-save-settings" type="button" class="btn btn-primary">保存全部模型配置</button>
+              <!-- Unified Clean Action Footer -->
+              <div class="models-save-footer">
+                <div class="btn-group">
+                  <button id="btn-test-volc-key" type="button" class="btn btn-secondary" hidden>测试连通</button>
+                  <button id="btn-test-qwen-key" type="button" class="btn btn-secondary" hidden>测试连通</button>
+                  <span id="models-footer-note" class="muted" style="margin:0;">配置安全写入本机 <code class="mono">.env</code></span>
+                </div>
+                <button id="btn-save-settings" type="button" class="btn btn-primary">保存当前配置</button>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- ==========================================================
-             VIEW 7: 运行日志 (RayAssure Filter + Table + Detail Drawer)
+             VIEW 7: 运行日志
              ========================================================== -->
         <section id="view-logs" class="view-panel" aria-label="运行日志">
           <div class="view-header">
@@ -1238,13 +1392,13 @@
     </div>
   </div>
 
-  <!-- Clean Modal: New Video Project -->
-  <dialog id="new-project-dialog" class="studio-dialog" aria-labelledby="new-project-dialog-title">
+  <!-- Modal 1: New Video Project (Type-First Visual Selection) -->
+  <dialog id="new-project-dialog" class="studio-dialog studio-dialog-wide" aria-labelledby="new-project-dialog-title">
     <h3 id="new-project-dialog-title">新建视频项目</h3>
-    <p>为你的新视频创建一个独立工作目录，创建后即可直接进入「1. 导入素材」。</p>
+    <p>先选择你的素材类型，进入工作台后仅展示对应的极简导入界面。</p>
     <form id="create-project-form" class="stacked-form">
       <label class="field-stack" for="new-project-slug">
-        <span>项目标识 / 名称</span>
+        <span>项目名称 / 标识</span>
         <input
           id="new-project-slug"
           type="text"
@@ -1253,14 +1407,109 @@
           required
         />
       </label>
+
+      <div class="field-stack">
+        <span>选择项目类型（必选）</span>
+        <div id="new-project-type-cards" class="project-type-grid" role="radiogroup" aria-label="项目类型选择">
+          <button type="button" class="type-select-card is-selected" role="radio" aria-checked="true" data-project-type="ppt">
+            <span class="type-card-icon type-icon-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            </span>
+            <span class="type-card-title">PPT 课件课程</span>
+            <span class="type-card-desc">上传 .pptx/.pdf，锁定原版画面 + 自动重点标注</span>
+          </button>
+
+          <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="markdown">
+            <span class="type-card-icon type-icon-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M7 14V9l2.5 3L12 9v5M16 9v5m0 0-2-2m2 2 2-2"/></svg>
+            </span>
+            <span class="type-card-title">Markdown 专栏</span>
+            <span class="type-card-desc">上传 .md 或直接粘贴文本，自动拆解动态讲解视频</span>
+          </button>
+
+          <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="document">
+            <span class="type-card-icon type-icon-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+            </span>
+            <span class="type-card-title">Word / PDF 文档</span>
+            <span class="type-card-desc">上传 .docx/.pdf 报告手册，AI 智能提炼分镜</span>
+          </button>
+        </div>
+      </div>
+
       <div class="dialog-actions">
         <button id="btn-cancel-new-project" type="button" class="btn btn-ghost">取消</button>
-        <button id="btn-submit-new-project" type="submit" class="btn btn-primary">创建并开始制作</button>
+        <button id="btn-submit-new-project" type="submit" class="btn btn-primary">创建并进入导入 →</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Native Confirm Dialog (preserves exact IDs for api.js confirmDialog) -->
+  <!-- Modal 2: Switch Project Type in Stage 1 -->
+  <dialog id="switch-type-dialog" class="studio-dialog" aria-labelledby="switch-type-dialog-title">
+    <h3 id="switch-type-dialog-title">切换项目素材类型</h3>
+    <p>选错类型时可随时切换，界面将立即切换为对应类型的极简导入卡片。</p>
+    <div id="switch-type-options" class="stacked-form">
+      <button type="button" class="type-switch-row" data-switch-type="ppt">
+        <strong>PPT 课件课程</strong>
+        <span class="muted">上传 .pptx/.pdf，原画锁定 + 自动重点标注</span>
+      </button>
+      <button type="button" class="type-switch-row" data-switch-type="markdown">
+        <strong>Markdown 专栏</strong>
+        <span class="muted">上传 .md 或直接粘贴文本，动态图文讲解</span>
+      </button>
+      <button type="button" class="type-switch-row" data-switch-type="document">
+        <strong>Word / PDF 文档</strong>
+        <span class="muted">上传报告手册，AI 智能导演提炼分镜</span>
+      </button>
+    </div>
+    <div class="dialog-actions" style="margin-top:14px;">
+      <button id="btn-cancel-switch-type" type="button" class="btn btn-ghost">关闭</button>
+    </div>
+  </dialog>
+
+  <!-- Modal 3: Clone Personal Voice (Isolated from Main Voice Library Grid) -->
+  <dialog id="clone-voice-dialog" class="studio-dialog studio-dialog-wide" aria-labelledby="clone-voice-dialog-title">
+    <h3 id="clone-voice-dialog-title">复刻我的声音（豆包 ICL 2.0）</h3>
+    <p>上传 10~20 秒安静环境录制的清晰语音（WAV / MP3 / M4A，≤10MB），复刻完成后可直接试听并激活。</p>
+    <form id="clone-voice-form" class="stacked-form">
+      <label class="field-stack" for="clone-audio-input">
+        <span>录音样本文件</span>
+        <input id="clone-audio-input" type="file" accept=".wav,.mp3,.m4a" required />
+      </label>
+
+      <div class="control-block">
+        <span class="control-label">计费与激活方式</span>
+        <div id="ctrl-clone-mode"></div>
+      </div>
+
+      <div class="two-col">
+        <label class="field-stack" for="clone-alias">
+          <span>本地别名（alias）</span>
+          <input id="clone-alias" type="text" value="my-voice" required />
+        </label>
+        <label id="clone-custom-wrap" class="field-stack" for="clone-custom-id">
+          <span>自定义音色代号（字母开头，8~256位）</span>
+          <input id="clone-custom-id" type="text" placeholder="kunli_voice_01" />
+        </label>
+        <label id="clone-speaker-wrap" class="field-stack" for="clone-speaker-id" hidden>
+          <span>预付费音色槽位 ID（S_xxx）</span>
+          <input id="clone-speaker-id" type="text" placeholder="S_xxxxxx" />
+        </label>
+      </div>
+
+      <label class="field-stack" for="clone-ref-text">
+        <span>参考朗读文本（可选，推荐填写提升复刻清晰度）</span>
+        <input id="clone-ref-text" type="text" placeholder="录音中朗读的文字内容" />
+      </label>
+
+      <div class="dialog-actions">
+        <button id="btn-cancel-clone-modal" type="button" class="btn btn-ghost">取消</button>
+        <button id="btn-submit-clone" type="submit" class="btn btn-primary">上传并开始声音复刻</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 4: Native Confirm Dialog (exact IDs preserved for api.js) -->
   <dialog id="confirm-dialog" class="studio-dialog" aria-labelledby="confirm-dialog-title">
     <h3 id="confirm-dialog-title">确认操作</h3>
     <p id="confirm-dialog-message"></p>
