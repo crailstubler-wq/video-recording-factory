@@ -75,3 +75,25 @@
   --font-serif: "Songti SC", "STSong", "LiSong Pro", "SimSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
   --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
 }
+
+.theme-blueprint-tech {
+  --bg-primary: #08172a;
+  --bg-secondary: #0d233f;
+  --card-bg: rgba(11, 29, 52, 0.78);
+  --card-active-bg: rgba(15, 42, 72, 0.92);
+  --card-border: rgba(103, 232, 249, 0.28);
+  --grid-minor: rgba(103, 232, 249, 0.055);
+  --grid-major: rgba(103, 232, 249, 0.13);
+  --accent: #67e8f9;
+  --accent-strong: #22d3ee;
+  --accent-callout: #fbbf24;
+  --accent-glow: rgba(103, 232, 249, 0.14);
+  --text-primary: #f0f6fc;
+  --text-secondary: #b7cde2;
+  --text-muted: #7e9fc0;
+  --sub-bg: rgba(5, 14, 26, 0.94);
+  --sub-text: #f0f6fc;
+  --sub-border: rgba(103, 232, 249, 0.45);
+  --code-bg: #05101d;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, "PingFang SC", monospace;
+}

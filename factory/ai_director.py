@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -8,6 +10,7 @@ from PIL import Image
 
 from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_object
 from factory.config import FactoryConfig
+from factory.doc_digest import build_structured_source_digest
 from factory.ingest import DOC_EXTS, IMG_EXTS, extract_text_from_file, ingest_project_inputs
 from factory.preview import render_script_preview
 from factory.project_manifest import clear_narration_lock, record_skill_execution, refresh_project_manifest
@@ -27,10 +30,24 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "bullets",
     "split_media",
     "flow",
+    "timeline",
+    "cause_chain",
     "comparison",
     "quote_code",
     "summary",
 }
+
+
+def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def _collect_inputs(project_dir: Path) -> Tuple[List[Tuple[str, str]], List[Dict[str, str]]]:
@@ -74,16 +91,12 @@ def _build_director_prompt(
     docs: List[Tuple[str, str]],
     images: List[Dict[str, str]],
     skill_context: Optional[Dict[str, Any]] = None,
+    digest: Optional[Dict[str, Any]] = None,
 ) -> str:
     style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
-    merged_docs = []
-    remaining = MAX_SOURCE_CHARS
-    for rel, text in docs:
-        if remaining <= 0:
-            break
-        chunk = text[:remaining]
-        merged_docs.append(f"### 素材文件：{rel}\n{chunk}")
-        remaining -= len(chunk)
+    digest_info = digest if digest is not None else build_structured_source_digest(docs, max_chars=MAX_SOURCE_CHARS)
+    source_block = digest_info.get("digest_text") or ""
+    valid_doc_list = "\n".join(f"- {rel}" for rel, _ in docs) or "（无）"
 
     img_block = (
         json.dumps(images, ensure_ascii=False, indent=2)
@@ -103,20 +116,27 @@ def _build_director_prompt(
 可用配图清单（只有清单中存在的 path 才能填进 split_media.media_path）：
 {img_block}
 
+可用文档清单（只有清单中存在的 path 才能填进 scene.evidence[].source）：
+{valid_doc_list}
+
 核心编导要求：
 1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
    - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
    - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
-2. **智能选用全部 8 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+2. **智能选用全部 10 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
    - `hero`：开场封面（tag, title, subtitle）
    - `section`：大章节过渡（chapter_number, title, subtitle, chapters）
    - `bullets`：递进要点卡（title, items: [{{title, detail, badge}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
    - `split_media`：图文对照（title, media_path 必须严格来自上方配图清单, media_caption, media_side: "left"|"right", items, beats）
    - `flow`：流程/架构步骤（title, items: [{{title, detail}}]，beats 按 reveal_index 逐级点亮）
+   - `timeline`：时间轴演进（title, items: [{{value/badge, title, detail}}]，按时间或阶段推进）
+   - `cause_chain`：因果链拆解（title, items: [{{badge/value, title, detail}}]，展示原因→机制→结果）
    - `comparison`：方案/前后对比表（title, left_title, right_title, rows: [{{dimension, left, right}}]，beats 按 reveal_index 逐行展开）
    - `quote_code`：金句（quote, author）或代码走读（code, code_lang, notes, beats[].highlight_lines）
    - `summary`：关键数据/行动总结（title, items: [{{value, title, detail}}]，beats）
-3. **严格合法 JSON 输出**（只输出 JSON 对象，不要任何解释文字）：
+3. **证据引用与事实核验**：
+   - 涉及文档事实或数据的分镜，请附带可选 `evidence: [{{"source": "inputs/...", "section": "小节名", "page": null, "excerpt": "简短原文依据"}}]`；`source` 必须严格来自上方可用文档清单，严禁编造路径或数据。
+4. **严格合法 JSON 输出**（只输出 JSON 对象，不要任何解释文字）：
 {{
   "title": "视频主标题",
   "subtitle": "副标题",
@@ -127,6 +147,9 @@ def _build_director_prompt(
       "tag": "TOPIC",
       "title": "精炼封面主标题",
       "subtitle": "一句话价值点",
+      "evidence": [
+        {{"source": "inputs/example.md", "section": "概览", "page": null, "excerpt": "原文核心依据"}}
+      ],
       "beats": [
         {{
           "id": "b01",
@@ -137,12 +160,50 @@ def _build_director_prompt(
   ]
 }}
 
-原始文档素材：
-{chr(10).join(merged_docs)}
+结构化文档素材摘要（覆盖全部文档，总计 {digest_info.get("digest_chars", len(source_block))}/{digest_info.get("total_source_chars", len(source_block))} 字符）：
+{source_block}
 """
 
 
-def _sanitize_ai_scenes(raw_scenes: object, valid_images: set[str]) -> List[dict]:
+def _sanitize_evidence(raw_evidence: object, valid_sources: Optional[set[str]]) -> List[Dict[str, Any]]:
+    if not isinstance(raw_evidence, list):
+        return []
+    cleaned: List[Dict[str, Any]] = []
+    for item in raw_evidence:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source") or "").replace("\\", "/").strip()
+        if source.startswith("./"):
+            source = source[2:]
+        if not source:
+            continue
+        if valid_sources is not None and source not in valid_sources:
+            # Drop hallucinated/non-existent document citations.
+            continue
+        raw_page = item.get("page")
+        page: Optional[int] = None
+        if isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page > 0:
+            page = raw_page
+        elif isinstance(raw_page, str) and raw_page.strip().isdigit():
+            parsed_page = int(raw_page.strip())
+            if parsed_page > 0:
+                page = parsed_page
+        cleaned.append(
+            {
+                "source": source,
+                "section": str(item.get("section") or "").strip()[:120],
+                "page": page,
+                "excerpt": str(item.get("excerpt") or "").strip()[:240],
+            }
+        )
+    return cleaned
+
+
+def _sanitize_ai_scenes(
+    raw_scenes: object,
+    valid_images: set[str],
+    valid_sources: Optional[set[str]] = None,
+) -> List[dict]:
     if not isinstance(raw_scenes, list) or not raw_scenes:
         raise ValueError("AI 编导未返回有效的 scenes 分镜列表")
 
@@ -196,6 +257,12 @@ def _sanitize_ai_scenes(raw_scenes: object, valid_images: set[str]) -> List[dict
             if not norm_beats:
                 norm_beats = [{"id": "b01", "lines": [{"text": str(sc.get("title") or "继续看下一页内容。")}]}]
             sc["beats"] = norm_beats
+        if "evidence" in sc:
+            valid_ev = _sanitize_evidence(sc.get("evidence"), valid_sources)
+            if valid_ev:
+                sc["evidence"] = valid_ev
+            else:
+                sc.pop("evidence", None)
         cleaned.append(sc)
 
     if not cleaned:
@@ -226,6 +293,7 @@ def generate_ai_script_from_inputs(
         if skill_context is not None
         else build_skill_runtime_context(project_dir, root_dir=config.root_dir)
     )
+    digest_info = build_structured_source_digest(docs, max_chars=MAX_SOURCE_CHARS)
     prompt = _build_director_prompt(
         project_name=project_dir.name,
         brief=brief,
@@ -234,12 +302,14 @@ def generate_ai_script_from_inputs(
         docs=docs,
         images=images,
         skill_context=eff_skill_ctx,
+        digest=digest_info,
     )
     raw_reply = _call_llm_text(prompt, config)
     parsed = _extract_json_object(raw_reply)
 
     valid_images = {img["path"] for img in images}
-    scenes = _sanitize_ai_scenes(parsed.get("scenes"), valid_images)
+    valid_sources = {rel for rel, _ in docs}
+    scenes = _sanitize_ai_scenes(parsed.get("scenes"), valid_images, valid_sources=valid_sources)
     title = str(parsed.get("title") or project_dir.name).strip() or project_dir.name
     subtitle = str(parsed.get("subtitle") or "").strip()
 
@@ -266,6 +336,27 @@ def generate_ai_script_from_inputs(
             pass
 
     save_script(script, script_path)
+    digest_warnings: List[str] = []
+    for meta in digest_info["sources_meta"]:
+        if meta["truncated"]:
+            pct = int(round(meta["coverage_ratio"] * 100))
+            digest_warnings.append(
+                f"文档 {meta['path']} 超出单次摘要预算，已按高信号结构抽取（覆盖率 {pct}%）"
+            )
+    _atomic_write_json(
+        project_dir / "work" / "source_digest.json",
+        {
+            "schema_version": 1,
+            "max_chars": MAX_SOURCE_CHARS,
+            "total_source_chars": digest_info["total_source_chars"],
+            "digest_chars": digest_info["digest_chars"],
+            "omitted_chars": digest_info["omitted_chars"],
+            "coverage_by_source": digest_info["coverage_by_source"],
+            "sources_meta": digest_info["sources_meta"],
+            "numeric_tokens_count": len(digest_info["numeric_tokens"]),
+            "warnings": digest_warnings,
+        },
+    )
     render_script_preview(script, project_dir / "script_preview.md")
     clear_narration_lock(project_dir)
     if eff_skill_ctx is not None:

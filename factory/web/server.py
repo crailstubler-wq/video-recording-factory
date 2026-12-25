@@ -158,6 +158,404 @@ def _update_dotenv_file(dotenv_path: Path, updates: Dict[str, str], clear_keys: 
     dotenv_path.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
 
 
+def _suggest_slug(raw_text: str) -> str:
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(raw_text or "").strip())
+    cleaned = re.sub(r"-+", "-", cleaned).strip("-_").lower()
+    if not cleaned:
+        return "video-project"
+    if not re.match(r"^[a-z0-9\u4e00-\u9fff]", cleaned):
+        cleaned = f"p-{cleaned}"
+    return cleaned[:40]
+
+
+def _normalize_spoken_scenes_dict(raw_script: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    scenes_map: Dict[str, List[Dict[str, Any]]] = {}
+    for sc in raw_script.get("scenes") or []:
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or "")
+        beats_out = []
+        for b in sc.get("beats") or []:
+            if not isinstance(b, dict):
+                continue
+            lines_out = [
+                {
+                    "text": str(ln.get("text") or ""),
+                    "tts_text": str(ln.get("tts_text") or ""),
+                }
+                for ln in (b.get("lines") or [])
+                if isinstance(ln, dict)
+            ]
+            beats_out.append({"beat_id": str(b.get("id") or ""), "lines": lines_out})
+        scenes_map[sid] = beats_out
+    return scenes_map
+
+
+def _normalize_spoken_beats(sc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out = []
+    for b in sc.get("beats") or []:
+        if not isinstance(b, dict):
+            continue
+        out.append(
+            {
+                "id": str(b.get("id") or ""),
+                "lines": [
+                    {
+                        "text": str(ln.get("text") or ""),
+                        "tts_text": str(ln.get("tts_text") or ""),
+                    }
+                    for ln in (b.get("lines") or [])
+                    if isinstance(ln, dict)
+                ],
+            }
+        )
+    return out
+
+
+def _normalize_visual_scene(sc: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract visual-affecting fields of a scene dict (excluding pure tts_text)."""
+    cloned = json.loads(json.dumps(sc))
+    for b in cloned.get("beats") or []:
+        if isinstance(b, dict):
+            for ln in b.get("lines") or []:
+                if isinstance(ln, dict):
+                    ln.pop("tts_text", None)
+    cloned.pop("evidence", None)
+    return cloned
+
+
+def _normalize_tts_meta(raw_script: Dict[str, Any]) -> Dict[str, Any]:
+    tts = dict(((raw_script.get("meta") or {}).get("tts")) or {})
+    return {
+        "profile": str(tts.get("profile") or ""),
+        "provider": str(tts.get("provider") or ""),
+        "voice": str(tts.get("voice") or ""),
+        "resource_id": str(tts.get("resource_id") or ""),
+        "speed": float(tts.get("speed") if tts.get("speed") is not None else 1.0),
+    }
+
+
+def _normalize_non_tts_meta(raw_script: Dict[str, Any]) -> Dict[str, Any]:
+    meta = json.loads(json.dumps(raw_script.get("meta") or {}))
+    meta.pop("tts", None)
+    return meta
+
+
+def _load_layout_audit_by_scene(pdir: Path) -> Dict[str, Dict[str, Any]]:
+    path = pdir / "work" / "layout_audit.json"
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    scenes_val = raw.get("scenes")
+    result: Dict[str, Dict[str, Any]] = {}
+    if isinstance(scenes_val, dict):
+        for sid, entry in scenes_val.items():
+            if isinstance(entry, dict):
+                result[str(sid)] = entry
+    elif isinstance(scenes_val, list):
+        for entry in scenes_val:
+            if isinstance(entry, dict):
+                sid = str(entry.get("scene_id") or entry.get("id") or "").strip()
+                if sid:
+                    result[sid] = entry
+    else:
+        for sid, entry in raw.items():
+            if isinstance(entry, dict) and (
+                "ok" in entry or "coverage" in entry or "issues" in entry or "caption_metrics" in entry
+            ):
+                result[str(sid)] = entry
+    return result
+
+
+def _compute_scene_diagnostics(
+    pdir: Path,
+    script_data: Optional[Dict[str, Any]],
+    ppt_meta: Optional[Dict[str, Any]],
+    qa_report: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, List[Dict[str, str]]], int, List[str]]:
+    scenes = (script_data or {}).get("scenes") or []
+    if not isinstance(scenes, list) or not scenes:
+        return {}, 0, []
+
+    eff_qa = qa_report
+    if not isinstance(eff_qa, dict):
+        for cand in (pdir / "output" / "qa_report.json", pdir / "work" / "qa_report.json"):
+            if cand.is_file():
+                try:
+                    parsed = json.loads(cand.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        eff_qa = parsed
+                        break
+                except (OSError, ValueError):
+                    pass
+
+    audit_map = _load_layout_audit_by_scene(pdir)
+    slides_meta = (ppt_meta or {}).get("slides_meta") if isinstance(ppt_meta, dict) else {}
+    if not isinstance(slides_meta, dict):
+        slides_meta = {}
+
+    ungrounded_by_scene: Dict[str, List[Dict[str, Any]]] = {}
+    if isinstance(eff_qa, dict):
+        checks = eff_qa.get("checks") or {}
+        fg = checks.get("fact_grounding") if isinstance(checks, dict) else None
+        if isinstance(fg, dict):
+            for claim in fg.get("ungrounded_claims") or []:
+                if isinstance(claim, dict):
+                    cid = str(claim.get("scene_id") or claim.get("scene") or "").strip()
+                    if cid:
+                        ungrounded_by_scene.setdefault(cid, []).append(claim)
+                elif isinstance(claim, str):
+                    m = re.match(r"^([A-Za-z0-9_-]+)[:\s/]", claim.strip())
+                    if m:
+                        ungrounded_by_scene.setdefault(m.group(1), []).append({"text": claim})
+
+    pdir_resolved = pdir.resolve()
+    diag_map: Dict[str, List[Dict[str, str]]] = {}
+    attention_ids: List[str] = []
+
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        sid = str(sc.get("id") or "").strip()
+        if not sid:
+            continue
+        items: List[Dict[str, str]] = []
+        beats = [b for b in (sc.get("beats") or []) if isinstance(b, dict)]
+
+        all_lines = [
+            str(ln.get("text") or "").strip()
+            for b in beats
+            for ln in (b.get("lines") or [])
+            if isinstance(ln, dict) and str(ln.get("text") or "").strip()
+        ]
+        if not all_lines:
+            items.append({"level": "warn", "code": "empty_line", "message": "本页暂无口播台词"})
+        else:
+            long_lens = [len(t) for t in all_lines if len(t) > 28]
+            if long_lens:
+                items.append(
+                    {
+                        "level": "warn",
+                        "code": "long_line",
+                        "message": f"有 {len(long_lens)} 句台词超过 28 字（最长 {max(long_lens)} 字），建议拆分",
+                    }
+                )
+
+        if sc.get("template") == "slide_deck":
+            sm = slides_meta.get(sid)
+            if isinstance(sm, dict) and not sm.get("has_notes"):
+                items.append({"level": "warn", "code": "ppt_missing_notes", "message": "原 PPT 无演讲者备注，建议核对讲稿"})
+            if len(beats) >= 2 and not any(b.get("spotlight") for b in beats):
+                items.append(
+                    {
+                        "level": "warn",
+                        "code": "ppt_unhighlighted_multi_beat",
+                        "message": "多节拍 PPT 页尚未设置聚光框",
+                    }
+                )
+
+        for ev in sc.get("evidence") or []:
+            if not isinstance(ev, dict):
+                continue
+            src = str(ev.get("source") or "").strip()
+            if not src:
+                continue
+            fp = (pdir_resolved / src).resolve()
+            if not fp.is_relative_to(pdir_resolved) or not fp.is_file():
+                items.append(
+                    {
+                        "level": "error",
+                        "code": "missing_evidence",
+                        "message": f"引用来源缺失或越界：{src}",
+                    }
+                )
+
+        audit = audit_map.get(sid)
+        if isinstance(audit, dict):
+            cov = audit.get("coverage")
+            if isinstance(cov, dict):
+                hidden = cov.get("hidden_indices") or []
+                if cov.get("ok") is False or len(hidden) > 0:
+                    items.append(
+                        {
+                            "level": "error",
+                            "code": "hidden_items",
+                            "message": f"内容覆盖不全：{len(hidden)} 个要点未展示（索引: {', '.join(str(x) for x in hidden[:6])}）",
+                        }
+                    )
+            cap = audit.get("caption_metrics")
+            if isinstance(cap, dict) and cap.get("below_floor"):
+                min_px = cap.get("min_caption_px")
+                floor_px = cap.get("floor_px")
+                items.append(
+                    {
+                        "level": "warn",
+                        "code": "caption_below_floor",
+                        "message": f"字幕字号低于可读下限（{min_px}px < {floor_px}px）",
+                    }
+                )
+            for issue in audit.get("issues") or []:
+                issue_text = str(issue)
+                if "内容覆盖不全" in issue_text and any(i["code"] == "hidden_items" for i in items):
+                    continue
+                items.append({"level": "error", "code": "layout_issue", "message": issue_text})
+            for warn in audit.get("caption_warnings") or []:
+                items.append({"level": "warn", "code": "caption_warning", "message": str(warn)})
+
+        for claim in ungrounded_by_scene.get(sid, []):
+            label = str(claim.get("claim") or claim.get("raw") or claim.get("text") or claim.get("token") or claim)
+            items.append({"level": "warn", "code": "ungrounded_claim", "message": f"数值待核对：{label}"})
+
+        if items:
+            diag_map[sid] = items
+            attention_ids.append(sid)
+
+    return diag_map, len(attention_ids), attention_ids
+
+
+def _compute_impact_preview(
+    pdir: Path,
+    saved_script: Optional[Dict[str, Any]],
+    candidate_script: Dict[str, Any],
+    *,
+    stage_state: Dict[str, Any],
+    narration_lock: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    cand_obj: Optional[VideoScript] = None
+    try:
+        cand_obj = VideoScript.model_validate(candidate_script)
+        eff_candidate = cand_obj.model_dump()
+    except ValidationError:
+        eff_candidate = candidate_script
+
+    old_scenes = [s for s in ((saved_script or {}).get("scenes") or []) if isinstance(s, dict)]
+    new_scenes = [s for s in (eff_candidate.get("scenes") or []) if isinstance(s, dict)]
+
+    old_by_id = {str(s.get("id") or ""): (idx, s) for idx, s in enumerate(old_scenes) if s.get("id")}
+    old_global_meta = _normalize_non_tts_meta(saved_script) if saved_script else {}
+    new_global_meta = _normalize_non_tts_meta(eff_candidate)
+    global_visual_changed = bool(
+        saved_script is not None
+        and (
+            old_global_meta.get("theme") != new_global_meta.get("theme")
+            or old_global_meta.get("aspect_ratio") != new_global_meta.get("aspect_ratio")
+            or old_global_meta.get("transition") != new_global_meta.get("transition")
+            or old_global_meta.get("transition_ms") != new_global_meta.get("transition_ms")
+            or old_global_meta.get("fps") != new_global_meta.get("fps")
+            or old_global_meta.get("burn_subtitles") != new_global_meta.get("burn_subtitles")
+        )
+    )
+    total_changed_count = bool(saved_script is not None and len(old_scenes) != len(new_scenes))
+
+    changed_scenes: List[str] = []
+    visual_only_scenes: List[str] = []
+    spoken_changed_scenes: List[str] = []
+    reused_scenes: List[str] = []
+
+    for i, new_sc in enumerate(new_scenes):
+        sid = str(new_sc.get("id") or f"scene_{i}")
+        old_entry = old_by_id.get(sid)
+        if old_entry is None:
+            changed_scenes.append(sid)
+            spoken_changed_scenes.append(sid)
+            continue
+
+        old_idx, old_sc = old_entry
+        spoken_diff = _normalize_spoken_beats(old_sc) != _normalize_spoken_beats(new_sc)
+        visual_diff = (
+            global_visual_changed
+            or total_changed_count
+            or _normalize_visual_scene(old_sc) != _normalize_visual_scene(new_sc)
+            or (old_idx != i)
+        )
+
+        if not visual_diff and i >= 1 and new_sc.get("template") == "slide_deck":
+            eff_trans = str(new_sc.get("transition") or "auto").strip().lower()
+            if eff_trans == "auto":
+                eff_trans = str(new_global_meta.get("transition") or "fade").strip().lower()
+            if eff_trans != "none":
+                new_prev = new_scenes[i - 1]
+                prev_old_entry = old_by_id.get(str(new_prev.get("id") or ""))
+                if old_idx == 0 or prev_old_entry is None:
+                    visual_diff = True
+                else:
+                    old_prev = old_scenes[old_idx - 1]
+                    if str(old_prev.get("slide_image") or "") != str(new_prev.get("slide_image") or "") or str(
+                        old_prev.get("id") or ""
+                    ) != str(new_prev.get("id") or ""):
+                        visual_diff = True
+
+        if spoken_diff:
+            changed_scenes.append(sid)
+            spoken_changed_scenes.append(sid)
+        elif visual_diff:
+            changed_scenes.append(sid)
+            visual_only_scenes.append(sid)
+        else:
+            reused_scenes.append(sid)
+
+    narration_lock_will_clear = False
+    if isinstance(narration_lock, dict) and narration_lock.get("active"):
+        if cand_obj is not None:
+            narration_lock_will_clear = bool(narration_lines_changed(pdir, cand_obj))
+        else:
+            raw_locked = narration_lock.get("scenes") or {}
+            norm_locked = {
+                str(k): [
+                    {
+                        "beat_id": str(b.get("beat_id") or ""),
+                        "lines": [
+                            {"text": str(ln.get("text") or ""), "tts_text": str(ln.get("tts_text") or "")}
+                            for ln in (b.get("lines") or [])
+                            if isinstance(ln, dict)
+                        ],
+                    }
+                    for b in (beats or [])
+                    if isinstance(b, dict)
+                ]
+                for k, beats in raw_locked.items()
+            }
+            narration_lock_will_clear = _normalize_spoken_scenes_dict(eff_candidate) != norm_locked
+
+    old_tts = _normalize_tts_meta(saved_script) if saved_script else {}
+    new_tts = _normalize_tts_meta(eff_candidate)
+    tts_changed = saved_script is not None and old_tts != new_tts
+
+    old_script_body = {"meta": old_global_meta, "scenes": old_scenes}
+    new_script_body = {"meta": new_global_meta, "scenes": new_scenes}
+    script_body_changed = saved_script is None or old_script_body != new_script_body
+
+    stage_map = (stage_state or {}).get("stage_map") or {}
+    script_confirmed = bool((stage_map.get("script") or {}).get("completed"))
+    voice_confirmed = bool((stage_map.get("voice") or {}).get("completed"))
+    script_reconfirm_needed = bool(script_body_changed and script_confirmed)
+    voice_reconfirm_needed = bool((tts_changed or script_reconfirm_needed) and voice_confirmed)
+
+    changed_count = len(changed_scenes)
+    reused_count = len(reused_scenes)
+    total_scenes = max(1, len(new_scenes))
+    estimated_rerender_pct = min(100, int(round((changed_count / total_scenes) * 100))) if new_scenes else 0
+
+    return {
+        "changed_scenes": changed_scenes,
+        "visual_only_scenes": visual_only_scenes,
+        "spoken_changed_scenes": spoken_changed_scenes,
+        "reused_scenes": reused_scenes,
+        "changed_count": changed_count,
+        "reused_count": reused_count,
+        "spoken_lines_changed": bool(spoken_changed_scenes) or narration_lock_will_clear,
+        "narration_lock_will_clear": narration_lock_will_clear,
+        "voice_reconfirm_needed": voice_reconfirm_needed,
+        "script_reconfirm_needed": script_reconfirm_needed,
+        "estimated_rerender_pct": estimated_rerender_pct,
+    }
+
+
 def _stat_sig(path: Path) -> str:
     try:
         st = os.stat(path)
@@ -606,6 +1004,13 @@ def create_app(
             else None
         )
 
+        scene_diagnostics, needs_attention_count, needs_attention_scene_ids = _compute_scene_diagnostics(
+            pdir,
+            script_data,
+            ppt_meta,
+            qa_report,
+        )
+
         return {
             "slug": slug,
             "project_type": proj_meta["project_type"],
@@ -625,6 +1030,9 @@ def create_app(
             "has_polish_backup": backup_path.is_file(),
             "outputs": outputs,
             "qa_report": qa_report,
+            "scene_diagnostics": scene_diagnostics,
+            "needs_attention_count": needs_attention_count,
+            "needs_attention_scene_ids": needs_attention_scene_ids,
             "latest_job": jobs.latest_for_slug(slug, pdir),
             "stage_state": compute_stage_state(pdir),
         }
@@ -729,6 +1137,130 @@ def create_app(
     @app.get("/api/projects")
     def api_list_projects():
         return jsonify({"projects": _collect_project_summaries()})
+
+    @app.post("/api/projects/recommend-defaults")
+    def api_recommend_project_defaults():
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        raw_files = body.get("filenames")
+        if raw_files is None:
+            raw_files = body.get("files") or []
+        filenames = [str(f).strip() for f in raw_files if str(f or "").strip()] if isinstance(raw_files, list) else []
+        intent = str(body.get("intent") or "").strip()
+        has_notes = bool(body.get("has_notes"))
+        req_aspect = str(body.get("aspect_ratio") or "").strip()
+        if req_aspect not in ("", "16:9", "9:16"):
+            req_aspect = ""
+
+        rec = recommend_skill(
+            {
+                "files": filenames,
+                "intent": intent,
+                "has_notes": has_notes,
+                "aspect_ratio": req_aspect,
+            },
+            root_dir=_skills_root(),
+        )
+        skill_id = rec["skill_id"]
+        exts = {Path(f).suffix.lower().lstrip(".") for f in filenames if Path(f).suffix}
+        intent_l = intent.lower()
+
+        if (exts & {"pptx", "ppt"}) or skill_id == "ppt-lecture":
+            project_type = "ppt"
+        elif exts & {"md", "markdown", "txt"}:
+            project_type = "markdown"
+        elif exts & {"pdf", "docx", "doc", "html", "htm"}:
+            project_type = "document"
+        elif intent_l:
+            project_type = "markdown"
+        else:
+            project_type = "ppt"
+
+        is_blueprint = any(kw in intent_l for kw in ("架构", "蓝图", "blueprint", "系统设计", "拓扑", "协议", "源码", "工程图"))
+        is_portrait_intent = any(kw in intent_l for kw in ("竖屏", "9:16", "视频号", "小红书", "抖音", "reels", "shorts"))
+        is_editorial_intent = skill_id == "editorial-science" or any(
+            kw in intent_l for kw in ("杂志", "纸感", "editorial", "暖纸", "科普", "热点")
+        )
+
+        if req_aspect:
+            aspect_ratio = req_aspect
+        elif skill_id == "editorial-science" or is_portrait_intent:
+            aspect_ratio = "9:16"
+        else:
+            aspect_ratio = "16:9"
+
+        if is_blueprint:
+            theme = "blueprint-tech"
+        elif skill_id != "ppt-lecture" and is_editorial_intent:
+            theme = "editorial-paper"
+        elif any(kw in intent_l for kw in ("浅色", "商务", "light", "汇报")):
+            theme = "biz-light"
+        elif "暖色" in intent_l:
+            theme = "warm-paper"
+        else:
+            theme = "tech-dark"
+
+        title_seed = Path(filenames[0]).stem if filenames else intent
+        title_hint = title_seed.strip()[:32] if title_seed.strip() else "未命名视频项目"
+        suggested_slug = _suggest_slug(title_seed or (f"{skill_id}-ep01" if skill_id else "video-project"))
+
+        return jsonify(
+            {
+                "suggested_slug": suggested_slug,
+                "title_hint": title_hint,
+                "project_type": project_type,
+                "skill_id": skill_id,
+                "skill_reason": rec["reason"],
+                "aspect_ratio": aspect_ratio,
+                "theme": theme,
+                "alternatives": rec["alternatives"],
+            }
+        )
+
+    @app.post("/api/projects/<slug>/impact-preview")
+    def api_project_impact_preview(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        candidate: Optional[Dict[str, Any]] = None
+        if "script" in body and isinstance(body["script"], dict):
+            candidate = body["script"]
+        elif "yaml" in body and isinstance(body["yaml"], str):
+            try:
+                parsed = yaml.safe_load(body["yaml"])
+            except yaml.YAMLError as exc:
+                raise ValueError(f"YAML 格式无法解析: {exc}") from exc
+            if isinstance(parsed, dict):
+                candidate = parsed
+        if not isinstance(candidate, dict) or not isinstance(candidate.get("scenes"), list):
+            raise ValueError("请提供合法的候选脚本 script 对象（须包含 scenes 数组）")
+
+        saved_script: Optional[Dict[str, Any]] = None
+        script_path = pdir / "script.yaml"
+        if script_path.is_file():
+            try:
+                saved_script = load_script(script_path).model_dump()
+            except Exception:
+                try:
+                    raw_saved = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+                    saved_script = raw_saved if isinstance(raw_saved, dict) else None
+                except Exception:
+                    saved_script = None
+
+        manifest = load_project_manifest(pdir)
+        nlock = (manifest or {}).get("narration_lock") if isinstance(manifest, dict) else None
+        stage_state = compute_stage_state(pdir)
+        return jsonify(
+            _compute_impact_preview(
+                pdir,
+                saved_script,
+                candidate,
+                stage_state=stage_state,
+                narration_lock=nlock,
+            )
+        )
 
     @app.post("/api/projects")
     def api_create_project():

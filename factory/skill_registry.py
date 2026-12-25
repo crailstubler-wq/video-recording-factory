@@ -9,7 +9,7 @@ import stat
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import yaml
 from pydantic import BaseModel, Field
@@ -21,8 +21,50 @@ SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 _PPT_EXTS = {"pptx", "ppt"}
 _DOC_EXTS = {"md", "markdown", "txt", "docx", "doc", "html", "htm"}
 _PPT_INTENT_KEYWORDS = ("ppt", "pptx", "课件", "幻灯片", "原画", "讲稿锁定", "保留备注", "演讲者备注", "逐页")
-_DOC_INTENT_KEYWORDS = ("科普", "图解", "文档", "文章", "报告", "技术解读", "重新设计", "知识讲解")
+_DOC_INTENT_KEYWORDS = (
+    "图解",
+    "文档",
+    "文章",
+    "报告",
+    "技术",
+    "架构",
+    "白皮书",
+    "手册",
+    "论文",
+    "复盘",
+    "技术解读",
+    "重新设计",
+    "知识讲解",
+)
+_EDITORIAL_STRONG_KEYWORDS = (
+    "视频号",
+    "热点",
+    "杂志",
+    "竖屏",
+    "9:16",
+    "小红书",
+    "抖音",
+    "editorial",
+    "science",
+    "纸感",
+    "暖纸",
+    "editorial-paper",
+    "editorial-science",
+    "reels",
+    "shorts",
+)
+_EDITORIAL_WEAK_KEYWORDS = ("科普", "短视频", "爆款", "情绪钩子", "冲突")
 _SLIDE_NAME_KEYWORDS = ("slide", "deck", "ppt", "课件", "讲义", "汇报")
+_STOP_ID_TOKENS = {"skill", "video", "demo", "pro", "ai", "doc", "docs", "mode", "app", "auto"}
+_STOP_CJK_TERMS = {
+    "视频", "讲解", "生成", "制作", "面向", "支持", "适合", "内容", "文档", "课程", "脚本",
+    "自动", "核心", "使用", "打造", "一个", "一期", "一条", "通过", "基于", "进行", "提供",
+    "场景", "风格", "主题", "方式", "需要", "用于", "以及", "可以", "提升", "输出", "高质量",
+}
+_STOP_EN_WORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "video", "videos", "skill",
+    "script", "content", "audio", "render", "auto", "using", "make", "based", "guide", "style",
+}
 
 
 class SkillInputs(BaseModel):
@@ -51,6 +93,7 @@ class SkillManifest(BaseModel):
     name: str = ""
     version: str
     description: str
+    triggers: List[str] = Field(default_factory=list)
     inputs: SkillInputs = Field(default_factory=SkillInputs)
     constraints: SkillConstraints = Field(default_factory=SkillConstraints)
     tools: SkillTools = Field(default_factory=SkillTools)
@@ -403,6 +446,7 @@ def _extract_input_signals(inputs_info: Dict[str, Any]) -> Dict[str, Any]:
         if inputs_info.get(k)
     ]
     intent_text = " ".join(intent_parts).lower()
+    aspect_ratio = str(inputs_info.get("aspect_ratio") or "").strip()
 
     has_pptx = bool(inputs_info.get("has_pptx")) or bool(exts & _PPT_EXTS)
     has_pdf = bool(inputs_info.get("has_pdf")) or ("pdf" in exts)
@@ -427,6 +471,7 @@ def _extract_input_signals(inputs_info: Dict[str, Any]) -> Dict[str, Any]:
         "exts": exts,
         "filenames": filenames,
         "intent": intent_text,
+        "aspect_ratio": aspect_ratio,
         "has_pptx": has_pptx,
         "has_pdf": has_pdf,
         "has_docs": has_docs,
@@ -436,25 +481,135 @@ def _extract_input_signals(inputs_info: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _extract_cjk_terms(text: str) -> Set[str]:
+    terms: Set[str] = set()
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", text or ""):
+        if len(seg) <= 4:
+            if seg not in _STOP_CJK_TERMS:
+                terms.add(seg)
+            # Also add 2-char shingles for 3-4 char phrases like 故障复盘 -> 故障, 复盘
+            if len(seg) >= 3:
+                for i in range(len(seg) - 1):
+                    bg = seg[i : i + 2]
+                    if bg not in _STOP_CJK_TERMS:
+                        terms.add(bg)
+        else:
+            for i in range(len(seg) - 1):
+                bg = seg[i : i + 2]
+                if bg not in _STOP_CJK_TERMS:
+                    terms.add(bg)
+    return terms
+
+
+def _score_custom_skill(skill: Dict[str, Any], sig: Dict[str, Any]) -> Tuple[float, List[str]]:
+    intent = sig["intent"]
+    if not intent and not sig["exts"]:
+        return 0.0, []
+    score = 0.0
+    rules: List[str] = []
+    sid = str(skill.get("id") or "").lower()
+    name = str(skill.get("name") or "").strip().lower()
+    desc = str(skill.get("description") or "").strip().lower()
+    triggers = [str(t or "").strip().lower() for t in (skill.get("triggers") or []) if str(t or "").strip()]
+    accepted = {
+        _normalize_ext(str(ext))
+        for ext in ((skill.get("inputs") or {}).get("accepted") or [])
+        if _normalize_ext(str(ext))
+    }
+
+    text_matched = False
+    if intent:
+        for trig in triggers:
+            if trig in intent:
+                score += 6.5
+                text_matched = True
+                rules.append(f"trigger:{trig}")
+        if sid and sid in intent:
+            score += 6.0
+            text_matched = True
+            rules.append(f"skill_id:{sid}")
+        else:
+            id_tokens = [tok for tok in re.split(r"[-_]+", sid) if len(tok) >= 2 and tok not in _STOP_ID_TOKENS]
+            for tok in id_tokens:
+                if tok in intent:
+                    score += 3.5
+                    text_matched = True
+                    rules.append(f"id_token:{tok}")
+        if name and len(name) >= 2 and name in intent:
+            score += 8.0
+            text_matched = True
+            rules.append(f"name:{name}")
+        else:
+            name_hits = 0
+            for term in sorted(_extract_cjk_terms(name)):
+                if term in intent:
+                    score += 2.6
+                    text_matched = True
+                    name_hits += 1
+                    if name_hits <= 3:
+                        rules.append(f"name_term:{term}")
+                    if name_hits >= 4:
+                        break
+        desc_hits = 0
+        for tok in re.findall(r"[a-z0-9]{3,}", desc):
+            if tok not in _STOP_EN_WORDS and tok in intent:
+                score += 2.0
+                text_matched = True
+                desc_hits += 1
+                if desc_hits <= 3:
+                    rules.append(f"desc_term:{tok}")
+                if desc_hits >= 4:
+                    break
+        if desc_hits < 4:
+            for term in sorted(_extract_cjk_terms(desc)):
+                if term in intent:
+                    score += 1.6
+                    text_matched = True
+                    desc_hits += 1
+                    if desc_hits <= 3:
+                        rules.append(f"desc_term:{term}")
+                    if desc_hits >= 4:
+                        break
+
+    # File extension bonus applies only when there is also an intent/name/trigger signal,
+    # preventing an arbitrary custom skill accepting ['md'] from hijacking generic docs.
+    if text_matched and accepted and (sig["exts"] & accepted):
+        score += 2.0
+        rules.append("accepted_ext_match")
+
+    return score, rules
+
+
 def recommend_skill(
     inputs_info: Optional[Dict[str, Any]],
     root_dir: Path | str | None = None,
 ) -> Dict[str, Any]:
-    """Deterministically route inputs/constraints to the best matching Skill."""
+    """Dynamically route inputs/constraints to the best matching installed Skill."""
     info = inputs_info if isinstance(inputs_info, dict) else {}
     sig = _extract_input_signals(info)
 
-    matched_rules: List[str] = []
-    confidence = "high"
+    available = list_skills(root_dir)
+    available_ids = {s["id"] for s in available}
 
     intent = sig["intent"]
     has_ppt_intent = any(kw in intent for kw in _PPT_INTENT_KEYWORDS)
     has_doc_intent = any(kw in intent for kw in _DOC_INTENT_KEYWORDS)
+    has_editorial_strong = any(kw in intent for kw in _EDITORIAL_STRONG_KEYWORDS)
+    has_editorial_weak = any(kw in intent for kw in _EDITORIAL_WEAK_KEYWORDS)
     has_slide_filename = any(
         any(kw in fname for kw in _SLIDE_NAME_KEYWORDS)
         for fname in sig["filenames"]
     )
 
+    scores: Dict[str, float] = {s["id"]: 0.0 for s in available}
+    rules_map: Dict[str, List[str]] = {s["id"]: [] for s in available}
+
+    recommended_id = ""
+    confidence = "high"
+    reason = ""
+    matched_rules: List[str] = []
+
+    # 1. Hard PPT / locked-visual routing (100% preserved deterministic priority)
     if sig["has_pptx"]:
         recommended_id = "ppt-lecture"
         matched_rules.append("pptx_input")
@@ -467,38 +622,101 @@ def recommend_skill(
         recommended_id = "ppt-lecture"
         matched_rules.append("source_visual_locked")
         reason = "输入显式要求锁定原画或按幻灯片模式呈现，路由至 ppt-lecture。"
-    elif sig["has_pdf"]:
-        if (sig["has_notes"] or has_slide_filename or has_ppt_intent) and not sig["preserve_visual_explicit_false"] and not has_doc_intent:
-            recommended_id = "ppt-lecture"
-            matched_rules.append("pdf_slide_deck")
-            reason = "检测到幻灯片 PDF 课件信号，路由至原画锁定课程 Skill（ppt-lecture）。"
-        elif sig["has_docs"] or sig["preserve_visual_explicit_false"] or has_doc_intent:
-            recommended_id = "knowledge-explainer"
-            matched_rules.append("pdf_document_explainer")
-            reason = "检测到文档/报告图解意图或混合文档输入，路由至知识图解讲解 Skill（knowledge-explainer）。"
-        else:
-            recommended_id = "knowledge-explainer"
-            confidence = "medium"
-            matched_rules.append("pdf_default_explainer")
-            reason = "检测到普通 PDF 文档（未标明原画锁稿课件），默认路由至知识图解讲解 Skill（knowledge-explainer）。"
-    elif sig["has_docs"]:
-        recommended_id = "knowledge-explainer"
-        matched_rules.append("document_input")
-        reason = "检测到 Markdown/文本/Word 等文档素材，路由至知识图解讲解 Skill（knowledge-explainer）。"
-    elif has_ppt_intent:
+    elif sig["has_pdf"] and (sig["has_notes"] or has_slide_filename or has_ppt_intent) and not sig["preserve_visual_explicit_false"] and not has_doc_intent and not has_editorial_strong:
         recommended_id = "ppt-lecture"
-        confidence = "medium"
-        matched_rules.append("intent_ppt_lecture")
-        reason = "根据用户意图中的课件/PPT 关键词，推荐原画锁定课程 Skill（ppt-lecture）。"
+        matched_rules.append("pdf_slide_deck")
+        reason = "检测到幻灯片 PDF 课件信号，路由至原画锁定课程 Skill（ppt-lecture）。"
     else:
-        recommended_id = "knowledge-explainer"
-        confidence = "medium"
-        matched_rules.append("default_explainer")
-        reason = "未检测到 PPT 锁定信号，默认推荐通用文档知识图解讲解 Skill（knowledge-explainer）。"
+        # 2. Score all installed skills dynamically (builtins + editorial-science + custom uploads)
+        for skill in available:
+            sid = skill["id"]
+            if sid == "ppt-lecture":
+                if has_ppt_intent:
+                    scores[sid] += 6.0
+                    rules_map[sid].append("intent_ppt_lecture")
+            elif sid == "knowledge-explainer":
+                if sig["has_docs"]:
+                    scores[sid] += 2.5
+                    rules_map[sid].append("document_input")
+                if sig["has_pdf"]:
+                    scores[sid] += 2.0
+                    rules_map[sid].append(
+                        "pdf_document_explainer"
+                        if (sig["has_docs"] or sig["preserve_visual_explicit_false"] or has_doc_intent)
+                        else "pdf_default_explainer"
+                    )
+                for kw in _DOC_INTENT_KEYWORDS:
+                    if kw in intent:
+                        scores[sid] += 3.0
+                        rules_map[sid].append(f"doc_kw:{kw}")
+                if not sig["has_docs"] and not sig["has_pdf"] and not has_editorial_strong and not has_ppt_intent:
+                    scores[sid] += 0.5
+                    rules_map[sid].append("default_explainer")
+            elif sid == "editorial-science":
+                for kw in _EDITORIAL_STRONG_KEYWORDS:
+                    if kw in intent:
+                        scores[sid] += 5.0
+                        rules_map[sid].append(f"editorial_kw:{kw}")
+                for kw in _EDITORIAL_WEAK_KEYWORDS:
+                    if kw in intent:
+                        scores[sid] += 2.0
+                        rules_map[sid].append(f"editorial_topic:{kw}")
+                if sig["aspect_ratio"] == "9:16":
+                    scores[sid] += 5.0
+                    rules_map[sid].append("portrait_9_16")
+                if (has_editorial_strong or sig["aspect_ratio"] == "9:16") and (sig["has_docs"] or sig["has_pdf"]):
+                    scores[sid] += 1.5
+                    rules_map[sid].append("editorial_doc_input")
+            else:
+                c_score, c_rules = _score_custom_skill(skill, sig)
+                scores[sid] = c_score
+                rules_map[sid] = c_rules
 
-    available = list_skills(root_dir)
+        # Guard explicit custom skill matches vs builtin defaults
+        ranked = sorted(
+            available,
+            key=lambda s: (-scores.get(s["id"], 0.0), 0 if s["id"] == "knowledge-explainer" else 1, s["id"]),
+        )
+        if ranked and scores.get(ranked[0]["id"], 0.0) > 0.0:
+            best = ranked[0]
+            recommended_id = best["id"]
+            best_score = scores[recommended_id]
+            matched_rules = list(dict.fromkeys(rules_map[recommended_id]))
+            if recommended_id == "editorial-science":
+                confidence = "high" if best_score >= 5.0 else "medium"
+                reason = "检测到竖屏/科普/杂志/社媒传播意图，推荐纸感杂志科普 Skill（editorial-science）。"
+            elif recommended_id == "ppt-lecture":
+                confidence = "medium"
+                reason = "根据用户意图中的课件/PPT 关键词，推荐原画锁定课程 Skill（ppt-lecture）。"
+            elif recommended_id == "knowledge-explainer":
+                if sig["has_docs"]:
+                    confidence = "high"
+                    reason = "检测到 Markdown/文本/Word 等文档素材，路由至知识图解讲解 Skill（knowledge-explainer）。"
+                elif sig["has_pdf"]:
+                    is_explicit_doc = sig["has_docs"] or sig["preserve_visual_explicit_false"] or has_doc_intent
+                    confidence = "high" if is_explicit_doc else "medium"
+                    reason = (
+                        "检测到文档/报告图解意图或混合文档输入，路由至知识图解讲解 Skill（knowledge-explainer）。"
+                        if is_explicit_doc
+                        else "检测到普通 PDF 文档（未标明原画锁稿课件），默认路由至知识图解讲解 Skill（knowledge-explainer）。"
+                    )
+                else:
+                    confidence = "medium"
+                    reason = "未检测到 PPT 锁定信号，默认推荐通用文档知识图解讲解 Skill（knowledge-explainer）。"
+            else:
+                confidence = "high" if best_score >= 6.0 else "medium"
+                reason = f"根据意图与素材匹配自定义 Skill「{best.get('name') or recommended_id}」（{recommended_id}）。"
+        else:
+            recommended_id = "knowledge-explainer" if ("knowledge-explainer" in available_ids or not available) else available[0]["id"]
+            confidence = "medium"
+            matched_rules = ["default_explainer"]
+            reason = "未检测到 PPT 锁定信号，默认推荐通用文档知识图解讲解 Skill（knowledge-explainer）。"
+
     skill_obj = get_skill(root_dir, recommended_id)
-    alternatives = [s["id"] for s in available if s["id"] != recommended_id]
+    alt_ranked = sorted(
+        (s["id"] for s in available if s["id"] != recommended_id),
+        key=lambda sid: (-scores.get(sid, 0.0), sid),
+    )
 
     return {
         "skill_id": recommended_id,
@@ -506,7 +724,7 @@ def recommend_skill(
         "reason": reason,
         "confidence": confidence,
         "matched_rules": matched_rules,
-        "alternatives": alternatives,
+        "alternatives": alt_ranked,
         "skill": skill_obj,
     }
 

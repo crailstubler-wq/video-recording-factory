@@ -11,8 +11,10 @@ from typing import Any, Dict, List, Tuple
 
 from PIL import Image, ImageDraw, ImageStat
 
+from factory.doc_digest import check_numeric_grounding
+from factory.ingest import DOC_EXTS, extract_text_from_file
 from factory.project_manifest import load_project_manifest, verify_manifest_integrity
-from factory.schema import TimelineManifest
+from factory.schema import TimelineManifest, load_script
 from factory.stage_gate import _inspect_script
 
 SRT_BLOCK_RE = re.compile(
@@ -430,6 +432,89 @@ def run_qa_checks(
     # 7. Source fingerprint, original slide order, and locked narration provenance gate
     manifest_check = verify_manifest_integrity(project_dir)
     checks["source_and_lock_integrity"] = manifest_check
+
+    # 8. Evidence citations & numeric fact grounding check
+    pdir_resolved = project_dir.resolve()
+    citation_errors: List[str] = []
+    citations_checked = 0
+    ungrounded_claims: List[Dict[str, Any]] = []
+    grounding_warnings: List[str] = []
+    grounding_detail: Dict[str, Any] = {}
+    script_obj = None
+    script_path = pdir_resolved / "script.yaml"
+    if script_path.is_file():
+        try:
+            script_obj = load_script(script_path)
+        except Exception:
+            script_obj = None
+
+    if script_obj is not None:
+        for sc in script_obj.scenes:
+            for ev in getattr(sc, "evidence", None) or []:
+                rel_src = str(getattr(ev, "source", "") or "").replace("\\", "/").strip()
+                if not rel_src:
+                    citation_errors.append(f"{sc.id}: evidence.source 不能为空")
+                    continue
+                fp = (pdir_resolved / rel_src).resolve()
+                if not fp.is_relative_to(pdir_resolved) or not fp.is_file():
+                    citation_errors.append(f"{sc.id}: 引用源文件不存在或越界: {rel_src}")
+                else:
+                    citations_checked += 1
+
+    source_docs: List[Tuple[str, str]] = []
+    inputs_dir = pdir_resolved / "inputs"
+    if inputs_dir.is_dir():
+        for item in sorted(inputs_dir.rglob("*")):
+            if not item.is_file():
+                continue
+            if any(part.startswith(".") for part in item.relative_to(inputs_dir).parts):
+                continue
+            if item.suffix.lower() not in DOC_EXTS:
+                continue
+            try:
+                body = extract_text_from_file(item)
+            except Exception:
+                continue
+            if body.strip():
+                source_docs.append((item.relative_to(pdir_resolved).as_posix(), body.strip()))
+
+    if script_obj is not None and source_docs:
+        script_texts: List[Tuple[str, str]] = []
+        for sc in script_obj.scenes:
+            for b in sc.beats:
+                for ln in b.lines:
+                    script_texts.append((f"{sc.id}/{b.id}", ln.text))
+        grounding_detail = check_numeric_grounding(script_texts, source_docs)
+        ungrounded_claims = list(grounding_detail.get("ungrounded_claims") or [])
+        if ungrounded_claims:
+            preview = ", ".join(f"{c['location']}:{c['raw']}" for c in ungrounded_claims[:5])
+            extra = f" 等共 {len(ungrounded_claims)} 处" if len(ungrounded_claims) > 5 else f"（共 {len(ungrounded_claims)} 处）"
+            grounding_warnings.append(f"口播包含未在文档中匹配到的数字断言，请人工核对: {preview}{extra}")
+
+    if citation_errors:
+        fg_status = "citation_error"
+        fg_passed = False
+    elif not source_docs and citations_checked == 0:
+        fg_status = "no_sources"
+        fg_passed = True
+    elif ungrounded_claims:
+        fg_status = "needs_review"
+        fg_passed = True
+    else:
+        fg_status = "grounded"
+        fg_passed = True
+
+    checks["fact_grounding"] = {
+        "passed": fg_passed,
+        "status": fg_status,
+        "sources_scanned": len(source_docs),
+        "citations_verified": citations_checked,
+        "citation_errors": citation_errors,
+        "ungrounded_claims": ungrounded_claims,
+        "warnings": grounding_warnings,
+        "total_claims": int(grounding_detail.get("total_claims") or 0),
+        "matched_count": int(grounding_detail.get("matched_count") or 0),
+    }
 
     manifest_doc = load_project_manifest(project_dir)
     provenance = {

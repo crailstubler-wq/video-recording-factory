@@ -15,6 +15,8 @@ const TEMPLATES = [
   ["bullets", "要点卡片 (bullets)"],
   ["split_media", "图文对照 (split_media)"],
   ["flow", "流程步骤 (flow)"],
+  ["timeline", "时间轴演进 (timeline)"],
+  ["cause_chain", "因果链拆解 (cause_chain)"],
   ["comparison", "双栏对比 (comparison)"],
   ["quote_code", "金句 / 代码 (quote_code)"],
   ["summary", "指标总结 (summary)"],
@@ -24,6 +26,8 @@ const THEME_OPTIONS = [
   { value: "tech-dark", label: "深色科技", swatch: "#0f172a" },
   { value: "biz-light", label: "浅色商务", swatch: "#e2e8f0" },
   { value: "warm-paper", label: "暖色纸感", swatch: "#f5e6cc" },
+  { value: "editorial-paper", label: "暖纸杂志", swatch: "#F4EFE6" },
+  { value: "blueprint-tech", label: "极简蓝图", swatch: "#08172A" },
 ];
 
 const STYLE_OPTIONS = [
@@ -141,6 +145,9 @@ const state = {
   activeBeatIdx: 0,
   activeLineIdx: 0,
   sceneSearch: "",
+  filterAttentionOnly: false,
+  newProjectSlugEdited: false,
+  newProjectSkillEdited: false,
   unlockPptAdvanced: false,
   yamlMode: false,
   stageSettingsOpen: false,
@@ -299,10 +306,53 @@ function stageBadgeForProject(p) {
   return { text: "1. 导入素材", cls: "" };
 }
 
+let impactPreviewTimer = null;
+function scheduleImpactPreview() {
+  const bar = $("script-impact-bar");
+  if (!bar) return;
+  if (!state.dirty || !state.activeSlug || !state.script) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  clearTimeout(impactPreviewTimer);
+  impactPreviewTimer = setTimeout(async () => {
+    try {
+      const payload = state.yamlMode ? { yaml: $("yaml-textarea").value } : { script: state.script };
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/impact-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!state.dirty) {
+        bar.hidden = true;
+        return;
+      }
+      const parts = [`影响：改 ${res.changed_count} 幕`, `复用 ${res.reused_count} 幕`, `预计重渲 ${res.estimated_rerender_pct}%`];
+      if (res.narration_lock_will_clear) {
+        parts.push(`<span class="badge badge-warn">将清除锁稿</span>`);
+      } else if (state.project?.manifest_summary?.narration_locked) {
+        parts.push(`<span class="badge badge-ok">保留锁稿</span>`);
+      }
+      if (res.script_reconfirm_needed) {
+        parts.push(`<span class="badge badge-warn">需重确认讲稿</span>`);
+      }
+      if (res.voice_reconfirm_needed) {
+        parts.push(`<span class="badge badge-warn">需重确认配音</span>`);
+      }
+      bar.innerHTML = parts.join(" · ");
+      bar.hidden = false;
+    } catch {
+      bar.hidden = true;
+    }
+  }, 300);
+}
+
 function markDirty(flag = true) {
   state.dirty = flag;
   const saveBtn = $("btn-save-script");
   if (saveBtn) saveBtn.textContent = flag ? "保存脚本 *" : "保存脚本";
+  scheduleImpactPreview();
 }
 
 function stopSampleAudio() {
@@ -1330,17 +1380,32 @@ function renderSceneOutline() {
   if (state.activeSceneIdx >= scenes.length) state.activeSceneIdx = Math.max(0, scenes.length - 1);
   const query = state.sceneSearch.trim().toLowerCase();
   const listEl = $("scene-outline-list");
+  const diagMap = state.project?.scene_diagnostics || {};
+  const attentionIds = new Set(Object.keys(diagMap).filter((sid) => (diagMap[sid] || []).length > 0));
+  const attBtn = $("btn-filter-attention");
+  const attCountEl = $("attention-filter-count");
+  if (attCountEl) {
+    attCountEl.textContent = String(attentionIds.size);
+    attCountEl.className = `badge ${attentionIds.size > 0 ? "badge-warn" : ""}`;
+  }
+  if (attBtn) {
+    attBtn.setAttribute("aria-pressed", String(state.filterAttentionOnly));
+    attBtn.classList.toggle("is-active", state.filterAttentionOnly);
+  }
 
   const filtered = scenes
     .map((sc, idx) => ({ sc, idx }))
     .filter(({ sc, idx }) => {
+      if (state.filterAttentionOnly && !attentionIds.has(sc.id)) return false;
       if (!query) return true;
       const hay = `${sc.id} ${idx + 1} ${sc.title || ""} ${sc.template}`.toLowerCase();
       return hay.includes(query);
     });
 
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="outline-empty">没有匹配「${esc(state.sceneSearch.trim())}」的分镜</div>`;
+    listEl.innerHTML = state.filterAttentionOnly
+      ? `<div class="outline-empty">暂无需要处理的分镜问题</div>`
+      : `<div class="outline-empty">没有匹配「${esc(state.sceneSearch.trim())}」的分镜</div>`;
     return;
   }
 
@@ -1353,6 +1418,11 @@ function renderSceneOutline() {
       const thumbHtml = isSlide
         ? `<img class="outline-thumb" src="${thumbUrl}" alt="第 ${idx + 1} 页缩略图" loading="lazy" />`
         : "";
+      const scDiags = diagMap[sc.id] || [];
+      const hasErr = scDiags.some((d) => d.level === "error");
+      const diagBadge = scDiags.length
+        ? `<span class="badge ${hasErr ? "badge-err" : "badge-warn"}" title="${esc(scDiags.map((d) => d.message).join("；"))}" style="margin-left:4px;font-size:10px;padding:1px 5px;">${scDiags.length}</span>`
+        : "";
       return `
         <button
           type="button"
@@ -1363,7 +1433,7 @@ function renderSceneOutline() {
         >
           ${thumbHtml}
           <div class="outline-item-head">
-            <span>${esc(sc.id)} · ${isSlide ? "PPT" : esc(sc.template)}</span>
+            <span>${esc(sc.id)} · ${isSlide ? "PPT" : esc(sc.template)}${diagBadge}</span>
             <span>${lineCount} 句</span>
           </div>
           <div class="outline-item-title">${esc(sc.title || `第 ${idx + 1} 页`)}</div>
@@ -1540,7 +1610,7 @@ function renderSceneForm() {
         </div>`;
     }
 
-    const showItems = ["bullets", "split_media", "flow", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "summary"].includes(sc.template);
     const itemsHtml = showItems
       ? `
         <div class="sub-card">
@@ -1623,6 +1693,30 @@ function renderSceneForm() {
     })
     .join("");
 
+  const evidenceList = Array.isArray(sc.evidence) ? sc.evidence : [];
+  const evidenceChipsHtml = evidenceList.length
+    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        ${evidenceList
+          .map((ev) => {
+            const rawSrc = String(ev?.source || "").trim();
+            const baseName = rawSrc ? rawSrc.split("/").pop() : "来源";
+            const pagePart = ev?.page ? ` · 第 ${esc(ev.page)} 页` : ev?.section ? ` · ${esc(ev.section)}` : "";
+            return `<span class="badge" title="${esc(ev?.excerpt || rawSrc)}" style="font-weight:500;">来源：${esc(baseName)}${pagePart}</span>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+  const activeDiags = (state.project?.scene_diagnostics || {})[sc.id] || [];
+  const diagStripHtml = activeDiags.length
+    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        ${activeDiags
+          .map(
+            (d) => `<span class="badge ${d.level === "error" ? "badge-err" : "badge-warn"}" style="font-weight:500;">${esc(d.message)}</span>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
   container.innerHTML = `
     <div class="scene-card-head">
       <div>
@@ -1639,6 +1733,8 @@ function renderSceneForm() {
         <div id="ctrl-scene-more-menu"></div>
       </div>
     </div>
+    ${evidenceChipsHtml}
+    ${diagStripHtml}
 
     ${headerExtraHtml}
     ${bodyFieldsHtml}
@@ -1855,7 +1951,7 @@ function renderSceneForm() {
 
   container.querySelector("#btn-add-beat")?.addEventListener("click", () => {
     const nextNum = sc.beats.length + 1;
-    const showItems = ["bullets", "split_media", "flow", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "summary"].includes(sc.template);
     sc.beats.push({
       id: `b${String(nextNum).padStart(2, "0")}`,
       reveal_index: showItems ? Math.min(nextNum - 1, Math.max(0, (sc.items || []).length - 1)) : null,
@@ -3611,6 +3707,13 @@ function setNewProjectType(type) {
 function openNewProjectModal() {
   const dlg = $("new-project-dialog");
   $("new-project-slug").value = "";
+  if ($("new-project-intent")) $("new-project-intent").value = "";
+  if ($("new-project-rec-hint")) {
+    $("new-project-rec-hint").hidden = true;
+    $("new-project-rec-hint").textContent = "";
+  }
+  state.newProjectSlugEdited = false;
+  state.newProjectSkillEdited = false;
   setNewProjectType("ppt");
   populateSkillSelects();
   if ($("new-project-skill-select")) $("new-project-skill-select").value = "auto";
@@ -3727,6 +3830,52 @@ function bindEvents() {
 
   document.querySelectorAll("#new-project-type-cards .type-select-card").forEach((card) => {
     card.addEventListener("click", () => setNewProjectType(card.dataset.projectType));
+  });
+
+  $("new-project-slug")?.addEventListener("input", () => {
+    state.newProjectSlugEdited = Boolean($("new-project-slug").value.trim());
+  });
+  $("new-project-skill-select")?.addEventListener("change", () => {
+    state.newProjectSkillEdited = $("new-project-skill-select").value !== "auto";
+  });
+  let newProjRecTimer = null;
+  $("new-project-intent")?.addEventListener("input", () => {
+    const intent = $("new-project-intent").value.trim();
+    const hintEl = $("new-project-rec-hint");
+    clearTimeout(newProjRecTimer);
+    if (!intent) {
+      if (hintEl) hintEl.hidden = true;
+      return;
+    }
+    newProjRecTimer = setTimeout(async () => {
+      try {
+        const rec = await api("/api/projects/recommend-defaults", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ intent }),
+        });
+        if (hintEl) {
+          hintEl.innerHTML = `推荐：<strong>${esc(rec.skill_id)}</strong> · ${esc(rec.aspect_ratio)} · ${esc(rec.theme)} — ${esc(rec.skill_reason || "")}`;
+          hintEl.hidden = false;
+        }
+        const skillSel = $("new-project-skill-select");
+        if (skillSel && !state.newProjectSkillEdited && [...skillSel.options].some((o) => o.value === rec.skill_id)) {
+          skillSel.value = rec.skill_id;
+        }
+        const slugInput = $("new-project-slug");
+        if (slugInput && !state.newProjectSlugEdited && rec.suggested_slug) {
+          slugInput.value = rec.suggested_slug;
+        }
+        if (rec.project_type) setNewProjectType(rec.project_type);
+      } catch {
+        if (hintEl) hintEl.hidden = true;
+      }
+    }, 240);
+  });
+
+  $("btn-filter-attention")?.addEventListener("click", () => {
+    state.filterAttentionOnly = !state.filterAttentionOnly;
+    renderSceneOutline();
   });
 
   $("create-project-form").addEventListener("submit", async (e) => {

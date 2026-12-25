@@ -17,12 +17,14 @@ TemplateType = Literal[
     "bullets",
     "split_media",
     "flow",
+    "timeline",
+    "cause_chain",
     "comparison",
     "quote_code",
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16"]
-ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper"]
+ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper", "blueprint-tech"]
 TransitionType = Literal["fade", "push", "cover", "wipe", "zoom", "none"]
 SceneTransitionType = Literal["auto", "fade", "push", "cover", "wipe", "zoom", "none"]
 
@@ -114,6 +116,13 @@ class ComparisonRow(BaseModel):
     right: str
 
 
+class EvidenceRef(BaseModel):
+    source: str
+    section: str = ""
+    page: Optional[int] = None
+    excerpt: str = ""
+
+
 class Scene(BaseModel):
     id: str
     template: TemplateType
@@ -148,6 +157,7 @@ class Scene(BaseModel):
     code: str = ""
     code_lang: str = ""
     notes: List[str] = Field(default_factory=list)
+    evidence: List[EvidenceRef] = Field(default_factory=list)
     beats: List[Beat] = Field(min_length=1)
 
     @field_validator("id")

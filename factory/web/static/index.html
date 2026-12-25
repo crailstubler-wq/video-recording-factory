@@ -564,6 +564,7 @@
                       <button id="btn-confirm-script" type="button" class="btn btn-primary btn-sm">保存并确认分镜 →</button>
                     </div>
                   </div>
+                  <div id="script-impact-bar" class="muted" style="font-size:12px;padding:6px 4px 0;" hidden></div>
 
                   <!-- Collapsible Low-Frequency Settings Drawer -->
                   <div id="editor-settings-drawer" class="toolbar-settings-drawer" hidden>
@@ -607,6 +608,9 @@
                     <div class="outline-search-wrap">
                       <label for="scene-search-input" class="sr-only">搜索分镜页码或标题</label>
                       <input id="scene-search-input" type="search" placeholder="搜索页码或标题..." autocomplete="off" />
+                      <button id="btn-filter-attention" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" style="margin-top:6px;width:100%;justify-content:center;">
+                        待处理 <span id="attention-filter-count" class="badge" style="margin-left:6px;">0</span>
+                      </button>
                     </div>
                     <div id="scene-outline-list" class="scene-outline-list" role="listbox" aria-label="分镜页面列表"></div>
                     <div class="outline-footer" id="outline-footer">
@@ -1276,6 +1280,17 @@
           </button>
         </div>
       </div>
+
+      <label class="field-stack" for="new-project-intent">
+        <span>制作目标（可选，自动推荐 Skill / 画幅 / 主题）</span>
+        <input
+          id="new-project-intent"
+          type="text"
+          placeholder="例如：视频号竖屏杂志感科普讲解，或 16:9 系统架构蓝图拆解"
+          autocomplete="off"
+        />
+      </label>
+      <div id="new-project-rec-hint" class="callout callout-info" style="font-size:12px;margin:0;padding:8px 10px;" hidden></div>
 
       <label class="field-stack" for="new-project-skill-select">
         <span>关联制作 Skill（默认自动推荐，也可手动指定）</span>

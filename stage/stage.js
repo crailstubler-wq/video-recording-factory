@@ -348,6 +348,57 @@
           </div>
         `;
 
+      case "timeline": {
+        const items = sc.items || [];
+        return `
+          ${renderHeader(sc)}
+          <div class="timeline-track ${items.length <= 4 ? "is-compact" : "is-dense"}">
+            ${items
+              .map(
+                (it, idx) => `
+              <div class="timeline-item anim-item" data-idx="${idx}">
+                <div class="timeline-marker">
+                  <span class="timeline-year">${esc(it.value || it.badge || String(idx + 1).padStart(2, "0"))}</span>
+                  <span class="timeline-dot"></span>
+                </div>
+                <div class="timeline-content">
+                  <div class="bullet-title">${esc(it.title)}</div>
+                  ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        `;
+      }
+
+      case "cause_chain": {
+        const items = sc.items || [];
+        return `
+          ${renderHeader(sc)}
+          <div class="cause-chain-track">
+            ${items
+              .map((it, idx) => {
+                const defaultRole =
+                  idx === 0 ? "原因" : idx === items.length - 1 ? "结果" : "机制";
+                const role = it.badge || it.value || defaultRole;
+                return `
+              <div class="cause-node anim-item" data-idx="${idx}" data-role="${esc(role)}">
+                <div class="cause-meta">
+                  <span class="cause-role">${esc(role)}</span>
+                  <span class="cause-seq">${String(idx + 1).padStart(2, "0")}</span>
+                </div>
+                <div class="cause-body">
+                  <div class="bullet-title">${esc(it.title)}</div>
+                  ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
+                </div>
+              </div>`;
+              })
+              .join("")}
+          </div>
+        `;
+      }
+
       case "comparison":
         return `
           ${renderHeader(sc)}
