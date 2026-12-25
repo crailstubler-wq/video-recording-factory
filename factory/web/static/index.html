@@ -371,6 +371,19 @@
                   </div>
                 </div>
 
+                <!-- Shared Inline Web URL Import Bar (prominent at top for Markdown & Document projects) -->
+                <div id="ingest-url-bar" class="surface-card ingest-url-bar" hidden>
+                  <span class="badge badge-accent" style="flex-shrink:0;">网页抓取</span>
+                  <label for="ingest-url-input" class="sr-only">输入文章网页链接</label>
+                  <input
+                    id="ingest-url-input"
+                    type="url"
+                    placeholder="粘贴文章网页链接 https://... 一键抽取正文与配图（或直接下方上传 .html / .md / .pdf）"
+                    autocomplete="off"
+                  />
+                  <button id="btn-import-url" type="button" class="btn btn-primary btn-sm">抓取文章</button>
+                </div>
+
                 <!-- Focused Card 2: Markdown 专栏 -->
                 <div id="ingest-card-markdown" class="surface-card ingest-focus-card" data-ingest-type="markdown" hidden>
                   <div class="ingest-focus-head">
@@ -500,18 +513,6 @@
                   </div>
                 </div>
 
-                <!-- Shared Inline Web URL Import Bar (visible for Markdown & Document projects) -->
-                <div id="ingest-url-bar" class="surface-card ingest-url-bar" hidden>
-                  <label for="ingest-url-input" class="sr-only">输入文章网页链接</label>
-                  <input
-                    id="ingest-url-input"
-                    type="url"
-                    placeholder="粘贴文章网页链接 https://... 一键抽取正文与配图"
-                    autocomplete="off"
-                  />
-                  <button id="btn-import-url" type="button" class="btn btn-secondary btn-sm">抓取文章</button>
-                </div>
-
                 <!-- Subtle Secondary Bar: Uploaded Assets Collapsible + Blank Script Shortcut -->
                 <div class="ingest-secondary-bar">
                   <button id="btn-create-blank-script" type="button" class="btn-link">或跳过导入，直接创建空白分镜脚本</button>
@@ -563,7 +564,7 @@
                       <div id="ctrl-editor-view"></div>
                     </div>
                     <div class="toolbar-right-group">
-                      <button id="btn-rehearse-words" type="button" class="btn btn-ghost btn-sm" title="无声按自然阅读语速彩排各页文案与节奏">静音彩排</button>
+                      <button id="btn-rehearse-words" type="button" class="btn btn-secondary btn-sm" title="无声按自然阅读语速彩排各页文案与节奏">▶ 静音彩排</button>
                       <button id="btn-toggle-stage-settings" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="editor-settings-drawer">
                         画面与切页设置 ▾
                       </button>
@@ -866,25 +867,11 @@
                   </div>
                   <video id="output-video-player" class="video-player" controls preload="metadata"></video>
                   <div id="download-links" class="download-links"></div>
-                  <div class="cards-export-box">
-                    <div class="cards-export-head">
-                      <strong>封面与图文卡导出</strong>
-                      <div class="btn-group">
-                        <select id="cards-aspect-select" class="compact-select" aria-label="图文卡比例">
-                          <option value="3:4">3:4 小红书</option>
-                          <option value="9:16">9:16 视频号</option>
-                          <option value="16:9">16:9 封面</option>
-                        </select>
-                        <button id="btn-export-cards" type="button" class="btn btn-secondary btn-sm">导出封面 + 图文卡</button>
-                      </div>
-                    </div>
-                    <div id="cards-export-preview" class="cards-export-preview" hidden></div>
-                  </div>
                 </div>
 
                 <div class="surface-card">
                   <div class="card-head">
-                    <h3>自动化质检报告（5 项 QA 门控）</h3>
+                    <h3>自动化质检报告（全链路 QA 门控）</h3>
                     <span id="qa-overall-badge" class="badge">-</span>
                   </div>
                   <div id="qa-checks-grid" class="qa-checks-grid"></div>
@@ -893,6 +880,25 @@
                     <img id="contact-sheet-img" alt="分镜缩略总览图" />
                   </div>
                 </div>
+              </div>
+
+              <!-- Standalone Cover & Knowledge Cards Export (available anytime once script exists, no MP4 build required) -->
+              <div id="cards-export-card" class="surface-card" style="margin-top:16px;" hidden>
+                <div class="cards-export-head">
+                  <div>
+                    <strong>封面与小红书 / 视频号图文卡导出</strong>
+                    <div class="muted" style="font-size:12px;margin-top:2px;">无需等待录制视频，直接按当前分镜一键导出无字幕高清 PNG 卡片与 ZIP 包</div>
+                  </div>
+                  <div class="btn-group">
+                    <select id="cards-aspect-select" class="compact-select" aria-label="图文卡比例">
+                      <option value="3:4">3:4 小红书</option>
+                      <option value="9:16">9:16 视频号</option>
+                      <option value="16:9">16:9 封面</option>
+                    </select>
+                    <button id="btn-export-cards" type="button" class="btn btn-primary btn-sm">导出封面 + 图文卡</button>
+                  </div>
+                </div>
+                <div id="cards-export-preview" class="cards-export-preview" hidden></div>
               </div>
             </div>
           </div>
