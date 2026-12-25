@@ -2488,8 +2488,15 @@ body.theme-blueprint-tech .morph-note {
    3D STUDIO CUTAWAY EXPLAINER (cutaway_3d)
    Dark studio chamber (#04060A) + dual cyan/amber physical semantics
    ============================================================================ */
+#scene-canvas:has(.cutaway-scene) {
+  padding: 20px 24px 12px;
+  justify-content: stretch;
+  align-items: stretch;
+}
 .cutaway-scene {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;

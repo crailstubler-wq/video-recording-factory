@@ -1304,7 +1304,8 @@
     if (sc.template === "cutaway_3d" && window.CutawayEngine) {
       const c = document.getElementById("cutaway-canvas");
       if (c) {
-        const rect = canvas.getBoundingClientRect();
+        const host = c.parentElement || canvas;
+        const rect = host.getBoundingClientRect();
         const cw = Math.max(160, Math.round(rect.width || state.cfg.width || 1080));
         const ch = Math.max(160, Math.round(rect.height || state.cfg.height || 1920));
         if (c.width !== cw || c.height !== ch) {
