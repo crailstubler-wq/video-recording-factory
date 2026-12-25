@@ -39,10 +39,13 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "quote_excerpt",
     "metric_chart",
     "keyword_morph",
+    "cutaway_3d",
     "summary",
 }
 _ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
 _ICON_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+_CUTAWAY_PRESET_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
+_CUTAWAY_SPEC_KEYS = ("shell_label", "peel_from", "peel_to", "camera", "nodes", "flows")
 
 
 def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
@@ -142,7 +145,7 @@ def _build_director_prompt(
 1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
    - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
    - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
-2. **智能选用全部 13 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+2. **智能选用全部 14 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
    - `hero`：开场封面（tag, title, subtitle, 可选 icon）
    - `section`：大章节过渡（chapter_number, title, subtitle, chapters, 可选 icon）
    - `bullets`：递进要点卡（title, items: [{{title, detail, badge, icon}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
@@ -155,6 +158,7 @@ def _build_director_prompt(
    - `quote_excerpt`：原文真迹微距（title, tag, quote: 原文摘录 1~3 句, excerpt_source: 来源标题/页码, excerpt_highlights: 1~3 个随口播逐段高亮的原句片段, beats 按 reveal_index=0,1,2 触发划线）
    - `metric_chart`：动态数据柱状图（title, chart_unit, chart_max, items: [{{title, value, detail, badge, icon}}]，beats 按 reveal_index 逐项增长动画）
    - `keyword_morph`：同位词替换转折（title, morph_prefix, morph_from, morph_to, morph_suffix, subtitle, 保留上下文稳态仅高亮替换核心词）
+   - `cutaway_3d`：3D 剖面原理动画（cutaway_preset: "ac_heat_pump" 或 "custom", cutaway_stage: 1..5, cutaway_spec: 自定义 3D 剖面 {{shell_label, nodes[], flows[]}}, items: 标注卡片）
    - `summary`：关键数据/行动总结（title, items: [{{value, title, detail, icon}}]，beats）
    - 可选 `icon` 图标键（简洁几何图标）：`brain, cpu, shield, lock, database, bolt, warning, chart, layers, spark, search, check, clock, book, code, target, globe, link, eye, rocket`
 3. **证据引用与事实核验**：
@@ -355,6 +359,44 @@ def _sanitize_ai_scenes(
                     sc[mk] = mv
                 else:
                     sc.pop(mk, None)
+        if "cutaway_preset" in sc:
+            preset = str(sc.get("cutaway_preset") or "").strip().lower()
+            if _CUTAWAY_PRESET_RE.match(preset):
+                sc["cutaway_preset"] = preset
+            else:
+                sc.pop("cutaway_preset", None)
+        if "cutaway_stage" in sc:
+            raw_stage = sc.get("cutaway_stage")
+            if isinstance(raw_stage, bool):
+                sc.pop("cutaway_stage", None)
+            else:
+                try:
+                    st_val = int(raw_stage)
+                    sc["cutaway_stage"] = max(1, min(5, st_val))
+                except (TypeError, ValueError):
+                    sc.pop("cutaway_stage", None)
+        if "cutaway_spec" in sc:
+            raw_spec = sc.get("cutaway_spec")
+            if isinstance(raw_spec, dict):
+                clean_spec: Dict[str, Any] = {}
+                for k in _CUTAWAY_SPEC_KEYS:
+                    if k not in raw_spec:
+                        continue
+                    v = raw_spec[k]
+                    if k in ("nodes", "flows"):
+                        if isinstance(v, list):
+                            clean_spec[k] = [dict(entry) for entry in v if isinstance(entry, dict)]
+                    elif k == "camera":
+                        if isinstance(v, dict):
+                            clean_spec[k] = dict(v)
+                    else:
+                        clean_spec[k] = v
+                if clean_spec:
+                    sc["cutaway_spec"] = clean_spec
+                else:
+                    sc.pop("cutaway_spec", None)
+            else:
+                sc.pop("cutaway_spec", None)
         if "excerpt_source" in sc:
             sc["excerpt_source"] = str(sc.get("excerpt_source") or "").strip()[:160]
         if "excerpt_highlights" in sc:

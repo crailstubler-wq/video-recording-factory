@@ -22,6 +22,7 @@ BUILTIN_SKILL_IDS: Set[str] = {
     "social-short",
     "exec-briefing",
     "tech-architecture",
+    "cutaway-science",
 }
 SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
@@ -674,18 +675,21 @@ def recommend_skill(
                 if (has_editorial_strong or sig["aspect_ratio"] == "9:16") and (sig["has_docs"] or sig["has_pdf"]):
                     scores[sid] += 1.5
                     rules_map[sid].append("editorial_doc_input")
-            elif sid in ("social-short", "exec-briefing", "tech-architecture"):
+            elif sid in ("social-short", "exec-briefing", "tech-architecture", "cutaway-science"):
                 intent_compact = re.sub(r"\s+", "", intent)
                 triggers = [str(t or "").strip().lower() for t in (skill.get("triggers") or []) if str(t or "").strip()]
                 trig_hits = 0
                 for trig in triggers:
                     trig_compact = re.sub(r"\s+", "", trig)
                     if trig in intent or (trig_compact and trig_compact in intent_compact):
-                        scores[sid] += 6.0
+                        scores[sid] += 6.5 if sid == "cutaway-science" else 6.0
                         trig_hits += 1
                         rules_map[sid].append(f"trigger:{trig}")
                 if sid == "social-short" and trig_hits > 0 and sig["aspect_ratio"] == "9:16":
                     scores[sid] += 4.0
+                    rules_map[sid].append("portrait_9_16")
+                if sid == "cutaway-science" and trig_hits > 0 and sig["aspect_ratio"] == "9:16":
+                    scores[sid] += 3.0
                     rules_map[sid].append("portrait_9_16")
             else:
                 c_score, c_rules = _score_custom_skill(skill, sig)
@@ -714,6 +718,9 @@ def recommend_skill(
             elif recommended_id == "tech-architecture":
                 confidence = "high" if best_score >= 6.0 else "medium"
                 reason = "检测到技术架构/系统设计/源码原理意图，推荐技术架构解析 Skill（tech-architecture）。"
+            elif recommended_id == "cutaway-science":
+                confidence = "high" if best_score >= 6.5 else "medium"
+                reason = "检测到 3D 剖面/内部结构/机械物理原理科普意图，推荐 3D 剖面原理科普 Skill（cutaway-science）。"
             elif recommended_id == "ppt-lecture":
                 confidence = "medium"
                 reason = "根据用户意图中的课件/PPT 关键词，推荐原画锁定课程 Skill（ppt-lecture）。"

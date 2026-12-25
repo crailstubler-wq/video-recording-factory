@@ -1001,6 +1001,29 @@ function renderSceneForm() {
           <label class="field-stack"><span>原词（将被划线替换）</span><input data-sc-field="morph_from" type="text" value="${esc(sc.morph_from)}" /></label>
           <label class="field-stack"><span>新词（替换呈现）</span><input data-sc-field="morph_to" type="text" value="${esc(sc.morph_to)}" /></label>
         </div>`;
+    } else if (sc.template === "cutaway_3d") {
+      const curPreset = sc.cutaway_preset || "ac_heat_pump";
+      const curStage = Number(sc.cutaway_stage || 1);
+      templateFieldsHtml = `
+        <div class="form-grid-2">
+          <label class="field-stack">
+            <span>剖面预设</span>
+            <select data-sc-field="cutaway_preset">
+              <option value="ac_heat_pump" ${curPreset === "ac_heat_pump" ? "selected" : ""}>空调热量搬运五段式 (ac_heat_pump)</option>
+              <option value="custom" ${curPreset === "custom" ? "selected" : ""}>自定义声明式 3D 剖面 (custom)</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>剖面阶段</span>
+            <select id="cutaway-stage-select">
+              <option value="1" ${curStage === 1 ? "selected" : ""}>1 开头钩子</option>
+              <option value="2" ${curStage === 2 ? "selected" : ""}>2 外壳剖开</option>
+              <option value="3" ${curStage === 3 ? "selected" : ""}>3 核心机制</option>
+              <option value="4" ${curStage === 4 ? "selected" : ""}>4 高潮放热</option>
+              <option value="5" ${curStage === 5 ? "selected" : ""}>5 全景闭环</option>
+            </select>
+          </label>
+        </div>`;
     } else if (sc.template === "comparison") {
       templateFieldsHtml = `
         <div class="form-grid-2">
@@ -1009,7 +1032,7 @@ function renderSceneForm() {
         </div>`;
     }
 
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "summary"].includes(sc.template);
     const itemsHtml = showItems
       ? `
         <div class="sub-card">
@@ -1182,6 +1205,11 @@ function renderSceneForm() {
     markDirty();
     refreshPreview();
   });
+  container.querySelector("#cutaway-stage-select")?.addEventListener("change", (e) => {
+    sc.cutaway_stage = Number(e.target.value) || 1;
+    markDirty();
+    refreshPreview();
+  });
   container.querySelector("#excerpt-highlights-textarea")?.addEventListener("input", (e) => {
     sc.excerpt_highlights = e.target.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     markDirty();
@@ -1299,7 +1327,7 @@ function renderSceneForm() {
   });
   container.querySelector("#btn-add-beat")?.addEventListener("click", () => {
     const nextNum = (sc.beats?.length || 0) + 1;
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "summary"].includes(sc.template);
     sc.beats.push({
       id: `b${String(nextNum).padStart(2, "0")}`,
       reveal_index: showItems ? Math.min(nextNum - 1, Math.max(0, (sc.items || []).length - 1)) : null,

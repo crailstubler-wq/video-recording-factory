@@ -23,6 +23,7 @@ export const TEMPLATE_GROUPS = [
       ["cause_chain", "因果链拆解"],
       ["metric_chart", "数据柱状图"],
       ["keyword_morph", "同位词替换"],
+      ["cutaway_3d", "3D 剖面动画 (cutaway_3d)"],
     ],
   },
   {

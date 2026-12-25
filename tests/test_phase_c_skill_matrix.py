@@ -24,6 +24,7 @@ class TestPhaseCSkillMatrix(unittest.TestCase):
             "social-short",
             "exec-briefing",
             "tech-architecture",
+            "cutaway-science",
         }
         self.assertEqual(BUILTIN_SKILL_IDS, expected)
 

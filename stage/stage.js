@@ -689,6 +689,47 @@
         `;
       }
 
+      case "cutaway_3d": {
+        const items = sc.items || [];
+        const stageNum = sc.cutaway_stage ? `STAGE 0${sc.cutaway_stage}` : "3D CUTAWAY";
+        const kicker = sc.tag || sc.section_title || `${stageNum} · 3D 剖面解析`;
+        return `
+          <div class="cutaway-scene">
+            <canvas id="cutaway-canvas" class="cutaway-canvas"></canvas>
+            <div class="cutaway-hud-top">
+              <div class="cutaway-kicker-row">
+                <span class="cutaway-kicker">${esc(kicker)}</span>
+                <div class="cutaway-legend" aria-label="双色物理语义图例">
+                  <span class="legend-chip is-cold"><i class="legend-dot"></i>低温 / 吸热</span>
+                  <span class="legend-chip is-hot"><i class="legend-dot"></i>高温 / 放热</span>
+                </div>
+              </div>
+              ${sc.title ? `<h2 class="cutaway-title">${esc(sc.title)}</h2>` : ""}
+              ${sc.subtitle ? `<p class="cutaway-sub">${esc(sc.subtitle)}</p>` : ""}
+            </div>
+            ${
+              items.length
+                ? `<div class="cutaway-hud-bottom">${items
+                    .map(
+                      (it, idx) => `
+                  <div class="cutaway-callout anim-item" data-idx="${idx}">
+                    ${iconSlotHTML(it.icon, "inline-item-icon")}
+                    <div class="cutaway-callout-copy">
+                      <div class="cutaway-callout-head">
+                        ${it.badge ? `<span class="cutaway-callout-badge">${esc(it.badge)}</span>` : ""}
+                        <span class="cutaway-callout-title">${esc(it.title)}</span>
+                      </div>
+                      ${it.detail ? `<div class="cutaway-callout-detail">${esc(it.detail)}</div>` : ""}
+                    </div>
+                  </div>`
+                    )
+                    .join("")}</div>`
+                : ""
+            }
+          </div>
+        `;
+      }
+
       case "comparison":
         return `
           ${renderHeader(sc)}
@@ -1257,6 +1298,38 @@
     if (localMs < (beats[0]?.local_start_ms ?? 0) && beats.length > 0) {
       // Pre-reveal index 0 slightly during lead-in if there's only 1 beat
       if (beats.length === 1) maxRevealedIdx = 0;
+    }
+
+    // Render deterministic 3D Studio Cutaway canvas when template is cutaway_3d
+    if (sc.template === "cutaway_3d" && window.CutawayEngine) {
+      const c = document.getElementById("cutaway-canvas");
+      if (c) {
+        const rect = canvas.getBoundingClientRect();
+        const cw = Math.max(160, Math.round(rect.width || state.cfg.width || 1080));
+        const ch = Math.max(160, Math.round(rect.height || state.cfg.height || 1920));
+        if (c.width !== cw || c.height !== ch) {
+          c.width = cw;
+          c.height = ch;
+        }
+        const topHud = canvas.querySelector(".cutaway-hud-top");
+        const botHud = canvas.querySelector(".cutaway-hud-bottom");
+        const topPad = topHud ? Math.ceil(topHud.getBoundingClientRect().bottom - rect.top) + 12 : Math.round(ch * 0.14);
+        const botH = botHud ? Math.ceil(botHud.getBoundingClientRect().height) + 28 : 24;
+        const viewY = clamp(topPad, 0, ch - 120);
+        const viewH = Math.max(120, ch - viewY - botH);
+        const ctx = c.getContext("2d");
+        if (ctx) {
+          window.CutawayEngine.render(ctx, {
+            width: cw,
+            height: ch,
+            dpr: 1,
+            view: { x: 0, y: viewY, w: cw, h: viewH },
+            scene: sc,
+            durationMs: tl.duration_ms || 4000,
+            localMs,
+          });
+        }
+      }
     }
 
     // Update animated list items (plus quote_excerpt ink sweeps, metric_chart bars, keyword_morph)

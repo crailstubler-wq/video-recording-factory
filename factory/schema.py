@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -24,6 +24,7 @@ TemplateType = Literal[
     "quote_excerpt",
     "metric_chart",
     "keyword_morph",
+    "cutaway_3d",
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16"]
@@ -183,6 +184,10 @@ class Scene(BaseModel):
     morph_from: str = ""
     morph_to: str = ""
     morph_suffix: str = ""
+    # cutaway_3d (3D Studio Cutaway Explainer) fields
+    cutaway_preset: str = ""
+    cutaway_stage: Optional[int] = Field(default=None, ge=1, le=5)
+    cutaway_spec: Optional[Dict[str, Any]] = None
     # comparison fields
     left_title: str = "传统方案"
     right_title: str = "优化方案"
@@ -212,6 +217,7 @@ class Scene(BaseModel):
         "morph_from",
         "morph_to",
         "morph_suffix",
+        "cutaway_preset",
         mode="before",
     )
     @classmethod

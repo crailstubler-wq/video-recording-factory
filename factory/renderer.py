@@ -50,9 +50,10 @@ def is_frame_active(
     transition_ms: int = 0,
     video_frame_count: int = 0,
     burn_subtitles: bool = True,
+    continuous_animation: bool = False,
 ) -> bool:
     """Returns True if visual animation or subtitle state can change on this frame; False when pixel-identical to frame_idx - 1."""
-    if frame_idx <= 0:
+    if continuous_animation or frame_idx <= 0:
         return True
     if video_frame_count > 0 and frame_idx < video_frame_count:
         return True
@@ -414,6 +415,7 @@ def _render_single_scene_slice(
     )
     vframes = video_frames or []
     vframe_count = len(vframes)
+    continuous_anim = scene_dict.get("template") == "cutaway_3d"
     beat_effect_schedule: List[tuple[int, int]] = []
     if svg_active_mode:
         raw_beats = scene_dict.get("beats") or []
@@ -453,6 +455,7 @@ def _render_single_scene_slice(
                     transition_ms=tr_ms,
                     video_frame_count=vframe_count,
                     burn_subtitles=burn_subtitles,
+                    continuous_animation=continuous_anim,
                 )
                 or not last_jpeg
             )
