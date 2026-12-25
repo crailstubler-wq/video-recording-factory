@@ -38,6 +38,8 @@ const ctrls = {};
 let preview = null;
 let dashboardInFlight = null;
 let impactPreviewTimer = null;
+let seriesPresets = [];
+const DEFAULT_SERIES_SELECTION = new Set(["short_9x16", "exec_16x9"]);
 
 function formatDuration(startSec, endSec) {
   if (!startSec) return "-";
@@ -1833,6 +1835,126 @@ function renderExportPanel() {
   }
 
   renderCardsPackPreview(p.slug, p.cards_pack);
+  renderVisualCriticBox(p);
+  renderSeriesDeriveCard(p);
+}
+
+function renderVisualCriticBox(project) {
+  const box = $("visual-critic-box");
+  if (!box) return;
+  const vc = project?.visual_critic;
+  if (!vc || typeof vc !== "object") {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const modeLabel = vc.mode === "vlm" ? "VLM 视觉鉴赏" : "确定性巡检";
+  const score = vc.score ?? "-";
+  const scoreCls = Number(score) >= 85 ? "badge-ok" : Number(score) >= 65 ? "badge-warn" : "badge-err";
+  const suggestions = Array.isArray(vc.suggestions) ? vc.suggestions : [];
+  const noteHtml = vc.vlm_note ? `<span class="muted" style="font-size:11.5px;">${esc(vc.vlm_note)}</span>` : "";
+  const listHtml = suggestions.length
+    ? `<div class="critic-sug-list">${suggestions
+        .map((s, i) => {
+          const sid = String(s.scene_id || "").trim();
+          const sevCls = ["error", "high", "critical"].includes(String(s.severity || "").toLowerCase())
+            ? "badge-err"
+            : "badge-warn";
+          const actionText = s.action ? ` · 建议：${s.action}` : "";
+          return `<button type="button" class="critic-sug-row" data-critic-idx="${i}" data-critic-scene="${esc(sid)}">
+            <span class="badge ${sevCls}" style="flex-shrink:0;">${esc(sid || s.dimension || "全局")}</span>
+            <span>${esc(s.issue || s.message || "")}${esc(actionText)}</span>
+          </button>`;
+        })
+        .join("")}</div>`
+    : `<div class="muted" style="font-size:12px;">未发现明显版式或节奏问题。</div>`;
+  box.innerHTML = `
+    <div class="critic-head-row">
+      <div class="btn-group" style="align-items:center;">
+        <span class="badge ${scoreCls}">${esc(String(score))} / 100 · ${esc(modeLabel)}</span>
+        ${noteHtml}
+      </div>
+    </div>
+    ${vc.summary ? `<p class="critic-summary-text">${esc(vc.summary)}</p>` : ""}
+    ${listHtml}
+  `;
+  box.querySelectorAll("[data-critic-scene]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = btn.dataset.criticScene;
+      if (!sid || !state.script?.scenes) return;
+      const idx = state.script.scenes.findIndex((sc) => sc.id === sid);
+      if (idx >= 0) {
+        switchStep("edit");
+        selectSceneByIndex(idx);
+      }
+    });
+  });
+  box.hidden = false;
+}
+
+function renderSeriesDeriveCard(project) {
+  const card = $("series-derive-card");
+  const chipsEl = $("series-variant-chips");
+  const membersBar = $("series-members-bar");
+  if (!card || !chipsEl || !membersBar) return;
+
+  const series = project?.series;
+  const members = Array.isArray(series?.members) ? series.members : [];
+  if (members.length) {
+    membersBar.innerHTML =
+      `<span class="muted" style="font-size:11.5px;font-weight:700;">同系列版本</span>` +
+      members
+        .map((m) => {
+          const isCur = m.slug === project.slug;
+          const stText = m.has_video ? (m.qa_passed ? "已出片 ✓" : "已出片") : m.has_script ? "编排中" : "待导入";
+          return `<button type="button" class="series-member-pill ${isCur ? "is-current" : ""}" data-series-slug="${esc(m.slug)}" ${isCur ? 'aria-current="true"' : ""}>
+            <span>${esc(m.variant_label || m.slug)}</span>
+            <span class="mono muted">${esc(m.aspect_ratio || "")}</span>
+            <span class="badge ${m.has_video ? "badge-ok" : ""}" style="font-size:10.5px;padding:1px 6px;">${esc(stText)}</span>
+          </button>`;
+        })
+        .join("");
+    membersBar.querySelectorAll("[data-series-slug]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetSlug = btn.dataset.seriesSlug;
+        if (!targetSlug || targetSlug === state.activeSlug) return;
+        const member = members.find((x) => x.slug === targetSlug);
+        openProjectWorkspace(targetSlug, member?.has_script ? "edit" : "ingest");
+      });
+    });
+    membersBar.hidden = false;
+  } else {
+    membersBar.hidden = true;
+    membersBar.innerHTML = "";
+  }
+
+  if (!seriesPresets.length) {
+    chipsEl.innerHTML = `<div class="muted" style="font-size:12px;">正在加载衍生预设...</div>`;
+    return;
+  }
+  const existingKeys = new Set(
+    Array.from(chipsEl.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value)
+  );
+  const selected = chipsEl.dataset.initialized === "1" ? existingKeys : DEFAULT_SERIES_SELECTION;
+  chipsEl.dataset.initialized = "1";
+  chipsEl.innerHTML = seriesPresets
+    .map((p) => {
+      const checked = selected.has(p.key);
+      return `<label class="series-chip ${checked ? "is-checked" : ""}">
+        <input type="checkbox" name="series-variant" value="${esc(p.key)}" ${checked ? "checked" : ""} />
+        <span class="series-chip-body">
+          <span class="series-chip-title">${esc(p.label)}</span>
+          <span class="series-chip-meta mono">${esc(p.aspect_ratio)} · ${esc(p.target_duration_sec ? `${p.target_duration_sec}s` : "")}</span>
+          <span class="series-chip-meta">${esc(p.desc || "")}</span>
+        </span>
+      </label>`;
+    })
+    .join("");
+  chipsEl.querySelectorAll(".series-chip input[type='checkbox']").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      inp.closest(".series-chip")?.classList.toggle("is-checked", inp.checked);
+    });
+  });
 }
 
 /* ============================================================
@@ -3377,6 +3499,68 @@ function bindEvents() {
     }
   });
 
+  $("btn-run-visual-critic")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const btn = $("btn-run-visual-critic");
+    btn.disabled = true;
+    btn.textContent = "巡检中...";
+    try {
+      if (state.dirty) await saveCurrentScript(true);
+      const report = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/visual-critic`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_vlm: true }),
+      });
+      const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+      state.project = detail;
+      renderVisualCriticBox(detail);
+      renderSceneOutline();
+      showToast(`视觉审美巡检完成：${report.score ?? "-"} 分`, "ok");
+    } catch (err) {
+      showToast(`视觉巡检失败：${err.message}`, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "视觉审美巡检";
+    }
+  });
+
+  $("btn-derive-series")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const checked = Array.from(
+      document.querySelectorAll('#series-variant-chips input[type="checkbox"]:checked')
+    ).map((el) => el.value);
+    if (!checked.length) {
+      showToast("请至少选择一个衍生版本。", "warn");
+      return;
+    }
+    const btn = $("btn-derive-series");
+    btn.disabled = true;
+    btn.textContent = "衍生生成中...";
+    try {
+      if (state.dirty) await saveCurrentScript(true);
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/derive-series`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variants: checked, mode: "auto", generate_scripts: true }),
+      });
+      if (state.project) state.project.series = res.series || null;
+      renderSeriesDeriveCard(state.project);
+      const listData = await api("/api/projects").catch(() => null);
+      if (listData) {
+        state.projects = listData.projects || [];
+        renderWorksListView();
+        updateSidebarBadges({ projectCount: state.projects.length });
+      }
+      const count = (res.created || []).length;
+      showToast(`已生成 ${count} 个衍生版本，点击上方版本标签即可切换编辑！`, "ok");
+    } catch (err) {
+      showToast(`衍生失败：${err.message}`, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "一键生成衍生版本";
+    }
+  });
+
   // Queue View
   $("btn-refresh-tasks").addEventListener("click", () => loadTasks().catch((e) => showToast(e.message, "err")));
   $("task-kind-filter").addEventListener("change", (e) => { state.taskKindFilter = e.target.value; loadTasks().catch(() => {}); });
@@ -3560,13 +3744,15 @@ function bindEvents() {
 }
 
 async function loadBootstrap() {
-  const [dash, projData, voicesData, settingsData, skillsData] = await Promise.all([
+  const [dash, projData, voicesData, settingsData, skillsData, seriesPresetsData] = await Promise.all([
     api("/api/dashboard"),
     api("/api/projects"),
     api("/api/voices"),
     api("/api/settings"),
     api("/api/skills"),
+    api("/api/series/presets").catch(() => ({ presets: [] })),
   ]);
+  seriesPresets = Array.isArray(seriesPresetsData?.presets) ? seriesPresetsData.presets : [];
   state.dashboard = dash;
   state.taskStats = dash.task_stats || {};
   state.logStats = dash.log_stats || { INFO: 0, WARN: 0, ERROR: 0 };

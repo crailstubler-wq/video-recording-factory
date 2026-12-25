@@ -1176,6 +1176,53 @@ def create_app(
             qa_report,
         )
 
+        # Optional Phase C visual critic report (zero overhead when absent)
+        visual_critic_data = None
+        vc_path = pdir / "work" / "visual_critic.json"
+        if vc_path.is_file():
+            try:
+                parsed_vc = json.loads(vc_path.read_text(encoding="utf-8"))
+                if isinstance(parsed_vc, dict):
+                    visual_critic_data = parsed_vc
+            except (OSError, ValueError):
+                visual_critic_data = None
+        if visual_critic_data and isinstance(visual_critic_data.get("suggestions"), list):
+            valid_scene_ids = [
+                str(sc.get("id") or "").strip()
+                for sc in ((script_data or {}).get("scenes") or [])
+                if isinstance(sc, dict) and str(sc.get("id") or "").strip()
+            ]
+            valid_scene_set = set(valid_scene_ids)
+            for sug in visual_critic_data.get("suggestions") or []:
+                if not isinstance(sug, dict):
+                    continue
+                sid_vc = str(sug.get("scene_id") or "").strip()
+                if not sid_vc or (valid_scene_set and sid_vc not in valid_scene_set):
+                    continue
+                sev = str(sug.get("severity") or "warn").strip().lower()
+                level = "error" if sev in ("error", "high", "critical") else "warn"
+                issue = str(sug.get("issue") or sug.get("message") or "").strip()
+                action = str(sug.get("action") or "").strip()
+                if not issue:
+                    continue
+                msg = f"{issue}（建议：{action}）" if action else issue
+                scene_diagnostics.setdefault(sid_vc, []).append(
+                    {"level": level, "code": "visual_critic", "message": msg}
+                )
+            att_set = {sid for sid, items in scene_diagnostics.items() if items}
+            needs_attention_scene_ids = [sid for sid in valid_scene_ids if sid in att_set] or sorted(att_set)
+            needs_attention_count = len(needs_attention_scene_ids)
+
+        # Optional Phase C series lineage (only imports/reads when series_meta.json exists)
+        series_data = None
+        if (pdir / "work" / "series_meta.json").is_file():
+            try:
+                from factory.series import get_project_series
+
+                series_data = get_project_series(root_dir, slug)
+            except Exception:
+                series_data = None
+
         cards_pack = None
         pack_zip = output_dir / "cards_pack.zip"
         if pack_zip.is_file():
@@ -1248,6 +1295,8 @@ def create_app(
             "outputs": outputs,
             "cards_pack": cards_pack,
             "qa_report": qa_report,
+            "visual_critic": visual_critic_data,
+            "series": series_data,
             "preflight": preflight,
             "scene_diagnostics": scene_diagnostics,
             "needs_attention_count": needs_attention_count,
@@ -1853,6 +1902,77 @@ def create_app(
             detail={"aspect": aspect, "count": result.get("count", 0), "zip_path": result.get("zip_path")},
         )
         return jsonify(result)
+
+    @app.get("/api/series/presets")
+    def api_series_presets():
+        from factory.series import SERIES_VARIANT_PRESETS
+
+        return jsonify({"presets": SERIES_VARIANT_PRESETS})
+
+    @app.get("/api/projects/<slug>/series")
+    def api_get_project_series(slug: str):
+        _project_dir(slug, must_exist=True)
+        from factory.series import get_project_series
+
+        return jsonify({"series": get_project_series(root_dir, slug)})
+
+    @app.post("/api/projects/<slug>/derive-series")
+    def api_derive_series(slug: str):
+        t0 = time.monotonic()
+        _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        raw_variants = body.get("variants")
+        if not isinstance(raw_variants, list) or not [v for v in raw_variants if str(v).strip()]:
+            raise ValueError("请至少选择一个衍生版本（variants 不能为空）")
+        variants = [str(v).strip() for v in raw_variants if str(v).strip()]
+        mode = str(body.get("mode") or "auto").strip().lower()
+        if mode not in ("auto", "rule"):
+            raise ValueError("mode 仅支持 auto 或 rule")
+        generate_scripts = bool(body.get("generate_scripts", True))
+        from factory.series import derive_series_variants
+
+        result = derive_series_variants(
+            root_dir,
+            slug,
+            variants,
+            config=_cfg(),
+            generate_scripts=generate_scripts,
+            mode=mode,
+        )
+        _log_api(
+            "INFO",
+            "system",
+            f"已衍生 {len(result.get('created') or [])} 个系列版本：{', '.join(variants)}",
+            project=slug,
+            t0=t0,
+            detail={"series_id": result.get("series_id"), "variants": variants, "mode": mode},
+        )
+        return jsonify(result), 201
+
+    @app.post("/api/projects/<slug>/visual-critic")
+    def api_visual_critic(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        if not (pdir / "script.yaml").is_file():
+            raise FileNotFoundError("当前项目还没有 script.yaml，请先导入素材或生成分镜脚本")
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        use_vlm = bool(body.get("use_vlm", True))
+        from factory.visual_critic import critique_contact_sheet
+
+        report = critique_contact_sheet(pdir, config=_cfg(), use_vlm=use_vlm)
+        _log_api(
+            "INFO",
+            "qa",
+            f"视觉审美巡检完成：{report.get('score', '-')} 分（{report.get('mode', 'heuristic')}）",
+            project=slug,
+            t0=t0,
+            detail={"score": report.get("score"), "mode": report.get("mode"), "suggestions": len(report.get("suggestions") or [])},
+        )
+        return jsonify(report)
 
     @app.post("/api/projects/<slug>/upload-slide-video")
     def api_upload_slide_video(slug: str):

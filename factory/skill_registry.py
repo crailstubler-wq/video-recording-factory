@@ -15,7 +15,14 @@ import yaml
 from pydantic import BaseModel, Field
 
 DEFAULT_ROOT_DIR = Path(__file__).resolve().parent.parent
-BUILTIN_SKILL_IDS: Set[str] = {"ppt-lecture", "knowledge-explainer", "editorial-science"}
+BUILTIN_SKILL_IDS: Set[str] = {
+    "ppt-lecture",
+    "knowledge-explainer",
+    "editorial-science",
+    "social-short",
+    "exec-briefing",
+    "tech-architecture",
+}
 SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 
 _PPT_EXTS = {"pptx", "ppt"}
@@ -667,6 +674,19 @@ def recommend_skill(
                 if (has_editorial_strong or sig["aspect_ratio"] == "9:16") and (sig["has_docs"] or sig["has_pdf"]):
                     scores[sid] += 1.5
                     rules_map[sid].append("editorial_doc_input")
+            elif sid in ("social-short", "exec-briefing", "tech-architecture"):
+                intent_compact = re.sub(r"\s+", "", intent)
+                triggers = [str(t or "").strip().lower() for t in (skill.get("triggers") or []) if str(t or "").strip()]
+                trig_hits = 0
+                for trig in triggers:
+                    trig_compact = re.sub(r"\s+", "", trig)
+                    if trig in intent or (trig_compact and trig_compact in intent_compact):
+                        scores[sid] += 6.0
+                        trig_hits += 1
+                        rules_map[sid].append(f"trigger:{trig}")
+                if sid == "social-short" and trig_hits > 0 and sig["aspect_ratio"] == "9:16":
+                    scores[sid] += 4.0
+                    rules_map[sid].append("portrait_9_16")
             else:
                 c_score, c_rules = _score_custom_skill(skill, sig)
                 scores[sid] = c_score
@@ -685,6 +705,15 @@ def recommend_skill(
             if recommended_id == "editorial-science":
                 confidence = "high" if best_score >= 5.0 else "medium"
                 reason = "检测到竖屏/科普/杂志/社媒传播意图，推荐纸感杂志科普 Skill（editorial-science）。"
+            elif recommended_id == "social-short":
+                confidence = "high" if best_score >= 6.0 else "medium"
+                reason = "检测到短时快讲/抖音/小红书短视频意图，推荐 60 秒竖屏短视频 Skill（social-short）。"
+            elif recommended_id == "exec-briefing":
+                confidence = "high" if best_score >= 6.0 else "medium"
+                reason = "检测到高管汇报/管理层决策/复盘简报意图，推荐高管决策汇报 Skill（exec-briefing）。"
+            elif recommended_id == "tech-architecture":
+                confidence = "high" if best_score >= 6.0 else "medium"
+                reason = "检测到技术架构/系统设计/源码原理意图，推荐技术架构解析 Skill（tech-architecture）。"
             elif recommended_id == "ppt-lecture":
                 confidence = "medium"
                 reason = "根据用户意图中的课件/PPT 关键词，推荐原画锁定课程 Skill（ppt-lecture）。"

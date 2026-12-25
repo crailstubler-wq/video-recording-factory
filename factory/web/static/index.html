@@ -517,9 +517,13 @@
                       <div class="qa-section-block">
                         <div class="card-head" style="margin-bottom:8px;">
                           <h4>全链路自动质检</h4>
-                          <span id="qa-overall-badge" class="badge">-</span>
+                          <div class="btn-group" style="align-items:center;">
+                            <button id="btn-run-visual-critic" type="button" class="btn btn-ghost btn-sm">视觉审美巡检</button>
+                            <span id="qa-overall-badge" class="badge">-</span>
+                          </div>
                         </div>
                         <div id="qa-checks-grid" class="qa-checks-grid"></div>
+                        <div id="visual-critic-box" class="visual-critic-box" hidden></div>
                       </div>
 
                       <div class="contact-sheet-wrap" id="contact-sheet-wrap" hidden>
@@ -555,6 +559,19 @@
                       点击上方按钮即可生成每页高清 PNG 图文卡、封面图 cover.png 及打包 ZIP
                     </div>
                   </div>
+                </div>
+
+                <!-- Phase C: One-Source Multi-Video Series Derivation -->
+                <div id="series-derive-card" class="surface-card series-derive-card">
+                  <div class="card-head">
+                    <div>
+                      <h3>一源多视频 · 一键衍生系列版本</h3>
+                      <p class="muted">共用原始素材零额外磁盘占用，一键派生不同画幅、视觉风格与叙事节奏的独立成片</p>
+                    </div>
+                    <button id="btn-derive-series" type="button" class="btn btn-secondary">一键生成衍生版本</button>
+                  </div>
+                  <div id="series-members-bar" class="series-members-bar" hidden></div>
+                  <div id="series-variant-chips" class="series-chips-grid" role="group" aria-label="选择要衍生的系列版本"></div>
                 </div>
               </div>
             </div>
