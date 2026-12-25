@@ -96,6 +96,115 @@
     }
   }
 
+  function resolveExcerptSource(sc) {
+    if (sc && String(sc.excerpt_source || "").trim()) {
+      return String(sc.excerpt_source).trim();
+    }
+    if (sc && String(sc.author || "").trim()) {
+      return String(sc.author).trim();
+    }
+    const ev = sc && Array.isArray(sc.evidence) && sc.evidence.length > 0 ? sc.evidence[0] : null;
+    if (ev && String(ev.source || "").trim()) {
+      const parts = [String(ev.source).trim()];
+      if (String(ev.section || "").trim()) parts.push(String(ev.section).trim());
+      if (ev.page !== null && ev.page !== undefined && String(ev.page).trim() !== "") {
+        parts.push(`第 ${String(ev.page).trim()} 页`);
+      }
+      return parts.join(" · ");
+    }
+    return "";
+  }
+
+  function populateQuoteExcerpt(canvas, sc) {
+    if (!canvas || !sc || sc.template !== "quote_excerpt") return;
+    const srcEl = canvas.querySelector("[data-excerpt-source]");
+    const quoteEl = canvas.querySelector("[data-excerpt-quote]");
+    const metaEl = canvas.querySelector("[data-excerpt-meta]");
+    const srcText = resolveExcerptSource(sc);
+    if (srcEl) srcEl.textContent = srcText;
+    if (!quoteEl) return;
+
+    while (quoteEl.firstChild) quoteEl.removeChild(quoteEl.firstChild);
+    const rawQuote = String(sc.quote || sc.subtitle || "").trim();
+    if (!rawQuote) return;
+
+    const rawHighlights = Array.isArray(sc.excerpt_highlights)
+      ? sc.excerpt_highlights.map((s) => String(s || "").trim()).filter(Boolean)
+      : [];
+
+    const appendMark = (text, idx) => {
+      const mark = document.createElement("mark");
+      mark.className = "excerpt-hl anim-item";
+      mark.setAttribute("data-idx", String(idx));
+      mark.style.backgroundSize = "0% 100%";
+      mark.style.setProperty("--hl-progress", "0");
+      mark.textContent = text;
+      quoteEl.appendChild(mark);
+    };
+
+    let markCount = 0;
+    if (rawHighlights.length > 0) {
+      const spans = [];
+      let cursor = 0;
+      const overlaps = (start, end) => spans.some((sp) => start < sp.end && end > sp.start);
+      rawHighlights.forEach((phrase, idx) => {
+        let pos = rawQuote.indexOf(phrase, cursor);
+        if (pos === -1 || overlaps(pos, pos + phrase.length)) {
+          pos = rawQuote.indexOf(phrase, 0);
+          while (pos !== -1 && overlaps(pos, pos + phrase.length)) {
+            pos = rawQuote.indexOf(phrase, pos + 1);
+          }
+        }
+        if (pos !== -1) {
+          spans.push({ start: pos, end: pos + phrase.length, idx, text: phrase });
+          cursor = Math.max(cursor, pos + phrase.length);
+        }
+      });
+      spans.sort((a, b) => a.start - b.start);
+      let outCursor = 0;
+      spans.forEach((sp) => {
+        if (sp.start > outCursor) {
+          quoteEl.appendChild(document.createTextNode(rawQuote.slice(outCursor, sp.start)));
+        }
+        appendMark(sp.text, sp.idx);
+        outCursor = sp.end;
+      });
+      if (outCursor < rawQuote.length) {
+        quoteEl.appendChild(document.createTextNode(rawQuote.slice(outCursor)));
+      }
+      markCount = spans.length;
+    } else if (rawQuote.includes("**") || rawQuote.includes("[[")) {
+      const MARK_RE = /\*\*([^*\n]+?)\*\*|\[\[([^\]\n]+?)\]\]/g;
+      let lastIdx = 0;
+      let match;
+      while ((match = MARK_RE.exec(rawQuote)) !== null) {
+        if (match.index > lastIdx) {
+          quoteEl.appendChild(document.createTextNode(rawQuote.slice(lastIdx, match.index)));
+        }
+        appendMark(match[1] !== undefined ? match[1] : match[2], markCount);
+        markCount += 1;
+        lastIdx = MARK_RE.lastIndex;
+      }
+      if (lastIdx < rawQuote.length) {
+        quoteEl.appendChild(document.createTextNode(rawQuote.slice(lastIdx)));
+      }
+    } else {
+      appendMark(rawQuote, 0);
+      markCount = 1;
+    }
+
+    if (metaEl) {
+      if (markCount > 0) {
+        metaEl.textContent =
+          state.cfg.theme === "blueprint-tech"
+            ? `HIGHLIGHTS // ${String(markCount).padStart(2, "0")}`
+            : `核心划线 · ${markCount} 处`;
+      } else {
+        metaEl.textContent = "";
+      }
+    }
+  }
+
   function applyEditorialHighlights(root) {
     if (!root || state.cfg.theme !== "editorial-paper") return;
     const MARK_RE = /\*\*([^*\n]+?)\*\*|\[\[([^\]\n]+?)\]\]/g;
@@ -456,6 +565,28 @@
           </div>
         `;
 
+      case "quote_excerpt": {
+        const kicker = sc.tag || (state.cfg.theme === "blueprint-tech" ? "REF // SOURCE EXCERPT" : "原文摘录");
+        return `
+          ${sc.title || sc.section_title ? renderHeader({ section_title: sc.section_title, title: sc.title }) : ""}
+          <div class="excerpt-stage">
+            <article class="excerpt-card">
+              <div class="excerpt-masthead">
+                <span class="excerpt-kicker">${esc(kicker)}</span>
+                <span class="excerpt-source" data-excerpt-source="1"></span>
+              </div>
+              <div class="excerpt-body-wrap">
+                <blockquote class="excerpt-quote" data-excerpt-quote="1"></blockquote>
+              </div>
+              <div class="excerpt-footer">
+                <span class="excerpt-rule-mark"></span>
+                <span class="excerpt-meta-note" data-excerpt-meta="1"></span>
+              </div>
+            </article>
+          </div>
+        `;
+      }
+
       case "summary":
       default:
         return `
@@ -673,6 +804,7 @@
 
     const html = buildSceneHTML(sceneData);
     canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
+    populateQuoteExcerpt(canvas, sceneData);
     applyEditorialHighlights(canvas);
     autoFitSceneCanvas(canvas, sceneData);
     window.__seek(0);
@@ -943,10 +1075,32 @@
       if (beats.length === 1) maxRevealedIdx = 0;
     }
 
-    // Update animated list items
+    // Update animated list items (and Vox-style quote_excerpt highlight ink sweeps)
     const items = canvas.querySelectorAll(".anim-item");
     items.forEach((el) => {
       const idx = parseInt(el.getAttribute("data-idx") || "0", 10);
+      if (el.classList.contains("excerpt-hl")) {
+        // Excerpt text stays 100% readable from frame 0; only the ink highlight sweeps left-to-right.
+        el.style.opacity = "1";
+        el.style.transform = "none";
+        if (idx > maxRevealedIdx) {
+          el.style.setProperty("--hl-progress", "0");
+          el.style.backgroundSize = "0% 100%";
+          el.classList.remove("is-active", "is-hl-done");
+        } else {
+          const matchingBeat = beats.find((b, bi) => (b.reveal_index ?? bi) >= idx);
+          const rawP = matchingBeat
+            ? (localMs - matchingBeat.local_start_ms) / Math.max(1, matchingBeat.anim_end_ms - matchingBeat.local_start_ms)
+            : 1;
+          const p = easeOutCubic(rawP);
+          const pct = clamp(p, 0, 1) * 100;
+          el.style.setProperty("--hl-progress", clamp(p, 0, 1).toFixed(4));
+          el.style.backgroundSize = `${pct.toFixed(2)}% 100%`;
+          el.classList.toggle("is-hl-done", p >= 0.999);
+          el.classList.toggle("is-active", idx === maxRevealedIdx && p > 0);
+        }
+        return;
+      }
       if (idx > maxRevealedIdx) {
         el.style.opacity = "0";
         el.style.transform = "translateY(22px)";
@@ -966,6 +1120,19 @@
         }
       }
     });
+
+    // Subtle deterministic macro camera drift for quote_excerpt clipping card
+    if (sc.template === "quote_excerpt") {
+      const excerptCard = canvas.querySelector(".excerpt-card");
+      if (excerptCard) {
+        const drift = clamp(localMs / dur, 0, 1);
+        const macroScale = 1.0 + 0.028 * easeInOutCubic(drift);
+        const tilt = state.cfg.theme === "editorial-paper" ? -0.45 * (1 - drift * 0.4) : 0;
+        excerptCard.style.transform = tilt
+          ? `rotate(${tilt.toFixed(3)}deg) scale(${macroScale.toFixed(5)})`
+          : `scale(${macroScale.toFixed(5)})`;
+      }
+    }
 
     // Within-slide PPT click-step crossfade (zero black flash)
     const stepImgs = canvas.querySelectorAll(".deck-step-img");

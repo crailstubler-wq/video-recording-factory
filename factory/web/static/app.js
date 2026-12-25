@@ -19,8 +19,31 @@ const TEMPLATES = [
   ["cause_chain", "因果链拆解 (cause_chain)"],
   ["comparison", "双栏对比 (comparison)"],
   ["quote_code", "金句 / 代码 (quote_code)"],
+  ["quote_excerpt", "原文真迹微距 (quote_excerpt)"],
   ["summary", "指标总结 (summary)"],
 ];
+
+const LAUNCH_THEME_META = {
+  auto: { label: "自动匹配", desc: "根据上传素材与讲解目标自动挑选最契合的视觉语言与排版风格。" },
+  "editorial-paper": { label: "暖纸杂志", desc: "暖米纸纹理配宋体大字与陶土红撞色，适合深度热点与知识科普。" },
+  "blueprint-tech": { label: "极简蓝图", desc: "深海工程蓝与精细毫米网格，锐利留白，适合系统架构与原理拆解。" },
+  "tech-dark": { label: "深色科技", desc: "高对比深色舞台与清晰层级，适合技术课程与常规教程发布。" },
+  "biz-light": { label: "浅色商务", desc: "克制浅灰网格与出版级排版，适合季度汇报、白皮书与培训。" },
+  "warm-paper": { label: "暖色纸感", desc: "柔和米色调与温和对比度，适合轻松知识分享与故事讲解。" },
+};
+
+const LAUNCH_DURATION_LABELS = {
+  "": "智能时长",
+  "30": "30s 速览",
+  "45": "45s 精讲",
+  "75": "75s 深度",
+};
+
+const LAUNCH_TIER_META = {
+  custom: { label: "自由定制", hint: "进入四阶段精细工作台，自由核对讲稿、重点聚光与配音试听" },
+  express: { label: "精品快制", hint: "沿用预设风格、时长与音效方案进入制作，减少重复配置" },
+  preview: { label: "快速预览", hint: "默认启用仅带字幕极速版（skip_clean），最快核对节奏与画面" },
+};
 
 const THEME_OPTIONS = [
   { value: "tech-dark", label: "深色科技", swatch: "#0f172a" },
@@ -110,6 +133,16 @@ const state = {
   projectSearch: "",
   projectTypeFilter: "",
   newProjectType: "ppt",
+  launchConfig: {
+    theme: "auto",
+    aspect_ratio: "16:9",
+    target_duration_sec: null,
+    production_tier: "custom",
+    bgm: "none",
+    sfx: false,
+  },
+  launchThemeEdited: false,
+  launchAspectEdited: false,
   voices: { builtins: [], cloned: [] },
   voiceFilter: "all",
   defaultVoiceCardKey: "",
@@ -1373,6 +1406,13 @@ function syncMetaControls() {
   ctrls.metaTheme.setValue(meta.theme || "tech-dark");
   $("meta-transition").value = meta.transition || "fade";
   $("meta-transition-ms").value = meta.transition_ms ?? 420;
+  if ($("meta-bgm")) $("meta-bgm").value = meta.bgm || "none";
+  if ($("meta-sfx")) $("meta-sfx").checked = Boolean(meta.sfx);
+  if ($("build-bgm-select")) $("build-bgm-select").value = meta.bgm || state.project?.launch_config?.bgm || "none";
+  if ($("build-sfx-toggle")) $("build-sfx-toggle").checked = Boolean(meta.sfx ?? state.project?.launch_config?.sfx);
+  if ($("build-skip-clean") && !state.project?.latest_job && state.project?.launch_config?.production_tier === "preview") {
+    $("build-skip-clean").checked = true;
+  }
 }
 
 function renderSceneOutline() {
@@ -1601,6 +1641,21 @@ function renderSceneForm() {
         <label class="field-stack">
           <span>代码片段（选填）</span>
           <textarea data-sc-field="code" rows="4" class="mono">${esc(sc.code)}</textarea>
+        </label>`;
+    } else if (sc.template === "quote_excerpt") {
+      const hlText = Array.isArray(sc.excerpt_highlights) ? sc.excerpt_highlights.join("\n") : "";
+      templateFieldsHtml = `
+        <label class="field-stack">
+          <span>原文摘录（1~4 句，微距纸张呈现）</span>
+          <textarea data-sc-field="quote" rows="3" placeholder="粘贴需要强调的报告/论文/规范原文段落...">${esc(sc.quote)}</textarea>
+        </label>
+        <label class="field-stack">
+          <span>来源标题 / 页码 (excerpt_source)</span>
+          <input data-sc-field="excerpt_source" type="text" placeholder="例如：2026 年度架构白皮书 · 第 12 页" value="${esc(sc.excerpt_source)}" />
+        </label>
+        <label class="field-stack">
+          <span>逐段高亮原句片段（每行一条，随节拍依次划线）</span>
+          <textarea id="excerpt-highlights-textarea" rows="3" placeholder="每行填写一个需要高亮扫过的原文短语">${esc(hlText)}</textarea>
         </label>`;
     } else if (sc.template === "comparison") {
       templateFieldsHtml = `
@@ -1845,6 +1900,15 @@ function renderSceneForm() {
   });
   container.querySelector("#btn-preview-transition")?.addEventListener("click", () => {
     preview.playTransitionPreview();
+  });
+
+  container.querySelector("#excerpt-highlights-textarea")?.addEventListener("input", (e) => {
+    sc.excerpt_highlights = e.target.value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    markDirty();
+    refreshPreview();
   });
 
   container.querySelectorAll("[data-sc-field]").forEach((el) => {
@@ -3704,6 +3768,45 @@ function setNewProjectType(type) {
   });
 }
 
+function updateLaunchModalUI() {
+  const lc = state.launchConfig;
+  document.querySelectorAll("#launch-theme-grid [data-launch-theme]").forEach((btn) => {
+    const selected = btn.dataset.launchTheme === lc.theme;
+    btn.classList.toggle("is-selected", selected);
+    btn.setAttribute("aria-checked", String(selected));
+  });
+  const themeMeta = LAUNCH_THEME_META[lc.theme] || LAUNCH_THEME_META.auto;
+  if ($("launch-theme-desc")) $("launch-theme-desc").textContent = themeMeta.desc;
+
+  document.querySelectorAll("#launch-aspect-pills [data-launch-aspect]").forEach((btn) => {
+    const active = btn.dataset.launchAspect === lc.aspect_ratio;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+
+  const durKey = lc.target_duration_sec ? String(lc.target_duration_sec) : "";
+  document.querySelectorAll("#launch-duration-pills [data-launch-duration]").forEach((btn) => {
+    const active = btn.dataset.launchDuration === durKey;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+
+  document.querySelectorAll("#launch-tier-pills [data-launch-tier]").forEach((btn) => {
+    const active = btn.dataset.launchTier === lc.production_tier;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", String(active));
+  });
+  const tierMeta = LAUNCH_TIER_META[lc.production_tier] || LAUNCH_TIER_META.custom;
+  if ($("launch-tier-hint")) $("launch-tier-hint").textContent = tierMeta.hint;
+  if ($("launch-bgm-select")) $("launch-bgm-select").value = lc.bgm || "none";
+  if ($("launch-sfx-toggle")) $("launch-sfx-toggle").checked = Boolean(lc.sfx);
+
+  const durLabel = LAUNCH_DURATION_LABELS[durKey] || `${durKey}s`;
+  if ($("launch-summary-line")) {
+    $("launch-summary-line").textContent = `${lc.aspect_ratio} · ${durLabel} · ${themeMeta.label} · ${tierMeta.label}`;
+  }
+}
+
 function openNewProjectModal() {
   const dlg = $("new-project-dialog");
   $("new-project-slug").value = "";
@@ -3714,9 +3817,20 @@ function openNewProjectModal() {
   }
   state.newProjectSlugEdited = false;
   state.newProjectSkillEdited = false;
+  state.launchThemeEdited = false;
+  state.launchAspectEdited = false;
+  state.launchConfig = {
+    theme: "auto",
+    aspect_ratio: "16:9",
+    target_duration_sec: null,
+    production_tier: "custom",
+    bgm: "none",
+    sfx: false,
+  };
   setNewProjectType("ppt");
   populateSkillSelects();
   if ($("new-project-skill-select")) $("new-project-skill-select").value = "auto";
+  updateLaunchModalUI();
   dlg.showModal();
   $("new-project-slug").focus();
 }
@@ -3832,6 +3946,42 @@ function bindEvents() {
     card.addEventListener("click", () => setNewProjectType(card.dataset.projectType));
   });
 
+  document.querySelectorAll("#launch-theme-grid [data-launch-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.launchThemeEdited = true;
+      state.launchConfig.theme = btn.dataset.launchTheme;
+      updateLaunchModalUI();
+    });
+  });
+  document.querySelectorAll("#launch-aspect-pills [data-launch-aspect]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.launchAspectEdited = true;
+      state.launchConfig.aspect_ratio = btn.dataset.launchAspect;
+      updateLaunchModalUI();
+    });
+  });
+  document.querySelectorAll("#launch-duration-pills [data-launch-duration]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const raw = btn.dataset.launchDuration;
+      state.launchConfig.target_duration_sec = raw ? Number(raw) : null;
+      updateLaunchModalUI();
+    });
+  });
+  document.querySelectorAll("#launch-tier-pills [data-launch-tier]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.launchConfig.production_tier = btn.dataset.launchTier;
+      updateLaunchModalUI();
+    });
+  });
+  $("launch-bgm-select")?.addEventListener("change", (e) => {
+    state.launchConfig.bgm = e.target.value;
+    updateLaunchModalUI();
+  });
+  $("launch-sfx-toggle")?.addEventListener("change", (e) => {
+    state.launchConfig.sfx = Boolean(e.target.checked);
+    updateLaunchModalUI();
+  });
+
   $("new-project-slug")?.addEventListener("input", () => {
     state.newProjectSlugEdited = Boolean($("new-project-slug").value.trim());
   });
@@ -3867,6 +4017,13 @@ function bindEvents() {
           slugInput.value = rec.suggested_slug;
         }
         if (rec.project_type) setNewProjectType(rec.project_type);
+        if (!state.launchAspectEdited && rec.aspect_ratio) {
+          state.launchConfig.aspect_ratio = rec.aspect_ratio;
+        }
+        if (!state.launchThemeEdited && rec.theme) {
+          state.launchConfig.theme = rec.theme;
+        }
+        updateLaunchModalUI();
       } catch {
         if (hintEl) hintEl.hidden = true;
       }
@@ -3884,11 +4041,16 @@ function bindEvents() {
     if (!slug) return;
     const project_type = state.newProjectType || "ppt";
     const skill_id = $("new-project-skill-select")?.value || "auto";
+    const focus_brief = $("new-project-intent")?.value.trim() || "";
+    const launch_config = {
+      ...state.launchConfig,
+      focus_brief,
+    };
     try {
       await api("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug, project_type, skill_id }),
+        body: JSON.stringify({ slug, project_type, skill_id, launch_config }),
       });
       $("new-project-dialog").close();
       const listData = await api("/api/projects");
@@ -4254,6 +4416,30 @@ function bindEvents() {
       markDirty();
       refreshPreview();
     }
+  });
+  $("meta-bgm")?.addEventListener("change", (e) => {
+    if (!state.script) return;
+    state.script.meta.bgm = e.target.value;
+    if ($("build-bgm-select")) $("build-bgm-select").value = e.target.value;
+    markDirty();
+  });
+  $("meta-sfx")?.addEventListener("change", (e) => {
+    if (!state.script) return;
+    state.script.meta.sfx = Boolean(e.target.checked);
+    if ($("build-sfx-toggle")) $("build-sfx-toggle").checked = Boolean(e.target.checked);
+    markDirty();
+  });
+  $("build-bgm-select")?.addEventListener("change", (e) => {
+    if (!state.script) return;
+    state.script.meta.bgm = e.target.value;
+    if ($("meta-bgm")) $("meta-bgm").value = e.target.value;
+    markDirty();
+  });
+  $("build-sfx-toggle")?.addEventListener("change", (e) => {
+    if (!state.script) return;
+    state.script.meta.sfx = Boolean(e.target.checked);
+    if ($("meta-sfx")) $("meta-sfx").checked = Boolean(e.target.checked);
+    markDirty();
   });
 
   $("btn-highlight-only").addEventListener("click", () => {

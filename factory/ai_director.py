@@ -34,8 +34,10 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "cause_chain",
     "comparison",
     "quote_code",
+    "quote_excerpt",
     "summary",
 }
+_ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
 
 
 def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
@@ -92,6 +94,7 @@ def _build_director_prompt(
     images: List[Dict[str, str]],
     skill_context: Optional[Dict[str, Any]] = None,
     digest: Optional[Dict[str, Any]] = None,
+    target_duration_sec: Optional[int] = None,
 ) -> str:
     style_desc = POLISH_STYLES.get(style, POLISH_STYLES["lecture"])
     digest_info = digest if digest is not None else build_structured_source_digest(docs, max_chars=MAX_SOURCE_CHARS)
@@ -105,13 +108,24 @@ def _build_director_prompt(
     )
     user_brief = brief.strip() or "提炼文档核心价值，做成逻辑清晰、节奏流畅的高质量中文讲解视频。"
     skill_section = f"\n\n{skill_context['prompt_block']}\n" if skill_context and skill_context.get("prompt_block") else ""
+    duration_section = ""
+    if target_duration_sec is not None:
+        sec = max(15, min(1800, int(target_duration_sec)))
+        min_chars = max(40, int(round(sec * 3.4)))
+        max_chars = max(min_chars + 20, int(round(sec * 4.2)))
+        min_scenes = max(3, min(12, sec // 12))
+        max_scenes = max(min_scenes + 1, min(16, int(round(sec / 7.5))))
+        duration_section = (
+            f"\n目标成片时长：约 {sec} 秒；全片总口播控制在 ~{min_chars}~{max_chars} 汉字、"
+            f"约 {min_scenes}~{max_scenes} 幕，每幕紧凑直奔核心。"
+        )
 
     return f"""你是顶级中文知识讲解视频编导。请通读用户提供的素材文档与图片清单，结合用户的录制需求，编排一份完整的结构化视频分镜脚本 JSON。
 
 项目名称：{project_name}
 画幅比例：{aspect_ratio}
 用户录制需求：{user_brief}
-口播口吻：{style_desc}{skill_section}
+口播口吻：{style_desc}{duration_section}{skill_section}
 
 可用配图清单（只有清单中存在的 path 才能填进 split_media.media_path）：
 {img_block}
@@ -123,7 +137,7 @@ def _build_director_prompt(
 1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
    - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
    - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
-2. **智能选用全部 10 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+2. **智能选用全部 11 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
    - `hero`：开场封面（tag, title, subtitle）
    - `section`：大章节过渡（chapter_number, title, subtitle, chapters）
    - `bullets`：递进要点卡（title, items: [{{title, detail, badge}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
@@ -133,6 +147,7 @@ def _build_director_prompt(
    - `cause_chain`：因果链拆解（title, items: [{{badge/value, title, detail}}]，展示原因→机制→结果）
    - `comparison`：方案/前后对比表（title, left_title, right_title, rows: [{{dimension, left, right}}]，beats 按 reveal_index 逐行展开）
    - `quote_code`：金句（quote, author）或代码走读（code, code_lang, notes, beats[].highlight_lines）
+   - `quote_excerpt`：原文真迹微距（title, tag, quote: 原文摘录 1~3 句, excerpt_source: 来源标题/页码, excerpt_highlights: 1~3 个随口播逐段高亮的原句片段, beats 按 reveal_index=0,1,2 触发划线）
    - `summary`：关键数据/行动总结（title, items: [{{value, title, detail}}]，beats）
 3. **证据引用与事实核验**：
    - 涉及文档事实或数据的分镜，请附带可选 `evidence: [{{"source": "inputs/...", "section": "小节名", "page": null, "excerpt": "简短原文依据"}}]`；`source` 必须严格来自上方可用文档清单，严禁编造路径或数据。
@@ -257,6 +272,18 @@ def _sanitize_ai_scenes(
             if not norm_beats:
                 norm_beats = [{"id": "b01", "lines": [{"text": str(sc.get("title") or "继续看下一页内容。")}]}]
             sc["beats"] = norm_beats
+        if "excerpt_source" in sc:
+            sc["excerpt_source"] = str(sc.get("excerpt_source") or "").strip()[:160]
+        if "excerpt_highlights" in sc:
+            raw_hl = sc.get("excerpt_highlights")
+            if isinstance(raw_hl, list):
+                cleaned_hl = [str(h).strip() for h in raw_hl if isinstance(h, str) and h.strip()][:4]
+                if cleaned_hl:
+                    sc["excerpt_highlights"] = cleaned_hl
+                else:
+                    sc.pop("excerpt_highlights", None)
+            else:
+                sc.pop("excerpt_highlights", None)
         if "evidence" in sc:
             valid_ev = _sanitize_evidence(sc.get("evidence"), valid_sources)
             if valid_ev:
@@ -280,6 +307,9 @@ def generate_ai_script_from_inputs(
     theme: ThemeType = "tech-dark",
     style: str = "lecture",
     skill_context: Optional[Dict[str, Any]] = None,
+    target_duration_sec: Optional[int] = None,
+    bgm: str = "none",
+    sfx: bool = False,
 ) -> VideoScript:
     """AI Smart Director: analyzes inputs/ docs & images and crafts a multi-template VideoScript."""
     project_dir = Path(project_dir).resolve()
@@ -287,6 +317,14 @@ def generate_ai_script_from_inputs(
     docs, images = _collect_inputs(project_dir)
     if not docs:
         raise ValueError("inputs/ 目录下未找到可解析的文档素材（支持 .md / .txt / .pdf / .docx）")
+
+    eff_target_sec: Optional[int] = None
+    if target_duration_sec is not None:
+        eff_target_sec = max(15, min(1800, int(target_duration_sec)))
+    eff_bgm = str(bgm or "none").strip().lower() or "none"
+    if eff_bgm not in _ALLOWED_BGM_PRESETS:
+        raise ValueError(f"不支持的 BGM 预设 '{bgm}'，可选: {', '.join(sorted(_ALLOWED_BGM_PRESETS))}")
+    eff_sfx = bool(sfx)
 
     eff_skill_ctx = (
         skill_context
@@ -303,6 +341,7 @@ def generate_ai_script_from_inputs(
         images=images,
         skill_context=eff_skill_ctx,
         digest=digest_info,
+        target_duration_sec=eff_target_sec,
     )
     raw_reply = _call_llm_text(prompt, config)
     parsed = _extract_json_object(raw_reply)
@@ -321,6 +360,9 @@ def generate_ai_script_from_inputs(
                 "aspect_ratio": aspect_ratio,
                 "fps": 30,
                 "theme": theme,
+                "bgm": eff_bgm,
+                "sfx": eff_sfx,
+                "target_duration_sec": eff_target_sec,
                 "tts": {"profile": tts_profile, "speed": 1.0},
             },
             "scenes": scenes,

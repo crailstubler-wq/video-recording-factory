@@ -595,6 +595,19 @@
                       <span>时长(ms)</span>
                       <input id="meta-transition-ms" type="number" min="0" max="1500" step="50" value="420" style="width:74px;" />
                     </label>
+                    <label class="field-compact" for="meta-bgm">
+                      <span>背景音</span>
+                      <select id="meta-bgm">
+                        <option value="none">无背景音</option>
+                        <option value="warm-piano">暖纸钢琴</option>
+                        <option value="tech-pulse">科技脉冲</option>
+                        <option value="minimal-doc">极简纪实</option>
+                      </select>
+                    </label>
+                    <label class="field-compact" for="meta-sfx" style="cursor:pointer;">
+                      <input id="meta-sfx" type="checkbox" />
+                      <span>转场轻音效</span>
+                    </label>
                     <div class="toolbar-control">
                       <span class="control-label-inline">润色口吻</span>
                       <div id="ctrl-polish-style"></div>
@@ -779,6 +792,22 @@
                     <span class="control-label">本次录制画幅覆盖</span>
                     <div id="ctrl-build-aspect"></div>
                   </div>
+                  <label class="field-stack" for="build-bgm-select">
+                    <span>背景音乐 BGM（自动闪避人声）</span>
+                    <select id="build-bgm-select">
+                      <option value="none">无背景音</option>
+                      <option value="warm-piano">暖纸钢琴（Editorial）</option>
+                      <option value="tech-pulse">科技脉冲（Blueprint）</option>
+                      <option value="minimal-doc">极简纪实（Documentary）</option>
+                    </select>
+                  </label>
+                  <label class="checkbox-card" for="build-sfx-toggle">
+                    <input id="build-sfx-toggle" type="checkbox" />
+                    <span>
+                      <strong>转场轻音效（Micro-SFX）</strong>
+                      <small class="muted">幕间切换叠加轻微呼吸木质点击声</small>
+                    </span>
+                  </label>
                   <label class="checkbox-card" for="build-skip-clean">
                     <input id="build-skip-clean" type="checkbox" />
                     <span>
@@ -1236,72 +1265,182 @@
     </div>
   </div>
 
-  <!-- Modal 1: New Video Project (Type-First Visual Selection) -->
-  <dialog id="new-project-dialog" class="studio-dialog studio-dialog-wide" aria-labelledby="new-project-dialog-title">
-    <h3 id="new-project-dialog-title">新建视频项目</h3>
-    <p>先选择你的素材类型，进入工作台后仅展示对应的极简导入界面。</p>
-    <form id="create-project-form" class="stacked-form">
-      <label class="field-stack" for="new-project-slug">
-        <span>项目名称 / 标识</span>
-        <input
-          id="new-project-slug"
-          type="text"
-          placeholder="例如：ai-course-01 或 季度汇报视频"
-          autocomplete="off"
-          required
-        />
-      </label>
-
-      <div class="field-stack">
-        <span>选择项目类型（必选）</span>
-        <div id="new-project-type-cards" class="project-type-grid" role="radiogroup" aria-label="项目类型选择">
-          <button type="button" class="type-select-card is-selected" role="radio" aria-checked="true" data-project-type="ppt">
-            <span class="type-card-icon type-icon-blue" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-            </span>
-            <span class="type-card-title">PPT 课件课程</span>
-            <span class="type-card-desc">上传 .pptx/.pdf，锁定原版画面 + 自动重点标注</span>
-          </button>
-
-          <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="markdown">
-            <span class="type-card-icon type-icon-green" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M7 14V9l2.5 3L12 9v5M16 9v5m0 0-2-2m2 2 2-2"/></svg>
-            </span>
-            <span class="type-card-title">Markdown 专栏</span>
-            <span class="type-card-desc">上传 .md 或直接粘贴文本，自动拆解动态讲解视频</span>
-          </button>
-
-          <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="document">
-            <span class="type-card-icon type-icon-amber" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
-            </span>
-            <span class="type-card-title">Word / PDF 文档</span>
-            <span class="type-card-desc">上传 .docx/.pdf 报告手册，AI 智能提炼分镜</span>
-          </button>
+  <!-- Modal 1: Sip-Inspired Single-Screen Production Launchpad -->
+  <dialog id="new-project-dialog" class="studio-dialog launch-dialog" aria-labelledby="new-project-dialog-title">
+    <form id="create-project-form" class="launch-form">
+      <div class="launch-header">
+        <span class="launch-header-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </span>
+        <div class="launch-header-copy">
+          <h3 id="new-project-dialog-title">讲解视频 · 视频制片</h3>
+          <p>一屏完成素材类型、视觉风格、画幅与时长设定，立即进入制作</p>
         </div>
       </div>
 
-      <label class="field-stack" for="new-project-intent">
-        <span>制作目标（可选，自动推荐 Skill / 画幅 / 主题）</span>
-        <input
-          id="new-project-intent"
-          type="text"
-          placeholder="例如：视频号竖屏杂志感科普讲解，或 16:9 系统架构蓝图拆解"
-          autocomplete="off"
-        />
-      </label>
-      <div id="new-project-rec-hint" class="callout callout-info" style="font-size:12px;margin:0;padding:8px 10px;" hidden></div>
+      <div class="launch-body">
+        <div class="launch-top-row">
+          <label class="field-stack" for="new-project-slug">
+            <span class="launch-label">项目名称 / 标识</span>
+            <input
+              id="new-project-slug"
+              type="text"
+              placeholder="例如：llm-hallucination-ep01 或 季度汇报"
+              autocomplete="off"
+              required
+            />
+          </label>
+        </div>
 
-      <label class="field-stack" for="new-project-skill-select">
-        <span>关联制作 Skill（默认自动推荐，也可手动指定）</span>
-        <select id="new-project-skill-select">
-          <option value="auto">智能自动推荐（按素材类型自动匹配）</option>
-        </select>
-      </label>
+        <div class="launch-section">
+          <span class="launch-label">素材类型</span>
+          <div id="new-project-type-cards" class="project-type-grid launch-type-grid" role="radiogroup" aria-label="项目类型选择">
+            <button type="button" class="type-select-card is-selected" role="radio" aria-checked="true" data-project-type="ppt">
+              <span class="type-card-icon type-icon-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              </span>
+              <span class="type-card-text">
+                <span class="type-card-title">PPT 课件课程</span>
+                <span class="type-card-desc">原版画面锁定 · 聚光标注</span>
+              </span>
+            </button>
 
-      <div class="dialog-actions">
-        <button id="btn-cancel-new-project" type="button" class="btn btn-ghost">取消</button>
-        <button id="btn-submit-new-project" type="submit" class="btn btn-primary">创建并进入导入 →</button>
+            <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="markdown">
+              <span class="type-card-icon type-icon-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v12H4z"/><path d="M7 14V9l2.5 3L12 9v5M16 9v5m0 0-2-2m2 2 2-2"/></svg>
+              </span>
+              <span class="type-card-text">
+                <span class="type-card-title">Markdown 专栏</span>
+                <span class="type-card-desc">粘贴文稿或传 .md 拆解</span>
+              </span>
+            </button>
+
+            <button type="button" class="type-select-card" role="radio" aria-checked="false" data-project-type="document">
+              <span class="type-card-icon type-icon-amber" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+              </span>
+              <span class="type-card-text">
+                <span class="type-card-title">Word / PDF 文档</span>
+                <span class="type-card-desc">报告手册 · AI 证据编导</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="launch-section">
+          <span class="launch-label">视觉风格</span>
+          <div id="launch-theme-grid" class="launch-theme-grid" role="radiogroup" aria-label="视觉风格选择">
+            <button type="button" class="launch-theme-card is-selected" role="radio" aria-checked="true" data-launch-theme="auto">
+              <span class="launch-theme-swatch swatch-auto" aria-hidden="true"></span>
+              <span class="launch-theme-name">自动匹配</span>
+              <span class="launch-theme-sub">按素材与目标自动选风格</span>
+            </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="editorial-paper">
+              <span class="launch-theme-swatch swatch-editorial" aria-hidden="true"></span>
+              <span class="launch-theme-name">暖纸杂志</span>
+              <span class="launch-theme-sub">宋体留白 · 砖红高亮</span>
+            </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="blueprint-tech">
+              <span class="launch-theme-swatch swatch-blueprint" aria-hidden="true"></span>
+              <span class="launch-theme-name">极简蓝图</span>
+              <span class="launch-theme-sub">工程网格 · 架构拆解</span>
+            </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="tech-dark">
+              <span class="launch-theme-swatch swatch-dark" aria-hidden="true"></span>
+              <span class="launch-theme-name">深色科技</span>
+              <span class="launch-theme-sub">高对比度 · 课程标准</span>
+            </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="biz-light">
+              <span class="launch-theme-swatch swatch-light" aria-hidden="true"></span>
+              <span class="launch-theme-name">浅色商务</span>
+              <span class="launch-theme-sub">克制网格 · 汇报出版</span>
+            </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="warm-paper">
+              <span class="launch-theme-swatch swatch-warm" aria-hidden="true"></span>
+              <span class="launch-theme-name">暖色纸感</span>
+              <span class="launch-theme-sub">柔和米调 · 轻松知识</span>
+            </button>
+          </div>
+          <div id="launch-theme-desc" class="launch-theme-desc">根据上传素材与讲解目标自动挑选最契合的视觉语言与排版风格。</div>
+        </div>
+
+        <div class="launch-pill-matrix">
+          <div class="launch-pill-row">
+            <span class="launch-pill-label">输出画幅</span>
+            <div id="launch-aspect-pills" class="launch-pills" role="radiogroup" aria-label="输出画幅">
+              <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-aspect="9:16">9:16 竖屏</button>
+              <button type="button" class="launch-pill is-active" role="radio" aria-checked="true" data-launch-aspect="16:9">16:9 横屏</button>
+            </div>
+          </div>
+
+          <div class="launch-pill-row">
+            <span class="launch-pill-label">目标时长</span>
+            <div id="launch-duration-pills" class="launch-pills" role="radiogroup" aria-label="目标时长">
+              <button type="button" class="launch-pill is-active" role="radio" aria-checked="true" data-launch-duration="">智能时长</button>
+              <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-duration="30">30s 速览</button>
+              <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-duration="45">45s 精讲</button>
+              <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-duration="75">75s 深度</button>
+            </div>
+          </div>
+
+          <div class="launch-pill-row">
+            <span class="launch-pill-label">制作档位</span>
+            <div class="launch-tier-col">
+              <div id="launch-tier-pills" class="launch-pills" role="radiogroup" aria-label="制作档位">
+                <button type="button" class="launch-pill is-active" role="radio" aria-checked="true" data-launch-tier="custom">自由定制</button>
+                <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-tier="express">精品快制</button>
+                <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-tier="preview">快速预览</button>
+              </div>
+              <div id="launch-tier-hint" class="launch-tier-hint">进入四阶段精细工作台，自由核对讲稿、重点聚光与配音试听</div>
+            </div>
+          </div>
+        </div>
+
+        <label class="field-stack" for="new-project-intent">
+          <span class="launch-label">讲解侧重点（可选，实时智能推荐）</span>
+          <input
+            id="new-project-intent"
+            type="text"
+            placeholder="例如：重点讲清底层机制、面向零基础读者、突出三个核心数据..."
+            autocomplete="off"
+          />
+        </label>
+        <div id="new-project-rec-hint" class="launch-rec-hint" hidden></div>
+
+        <details class="launch-advanced-details">
+          <summary>配音、Skill、背景音乐 BGM 与转场音效 <span>∨</span></summary>
+          <div class="launch-advanced-body">
+            <label class="field-stack" for="new-project-skill-select">
+              <span>关联制作 Skill</span>
+              <select id="new-project-skill-select">
+                <option value="auto">智能自动推荐（按素材类型自动匹配）</option>
+              </select>
+            </label>
+            <div class="launch-adv-row">
+              <label class="field-stack" for="launch-bgm-select" style="flex:1;">
+                <span>背景音乐 BGM（自动闪避人声）</span>
+                <select id="launch-bgm-select">
+                  <option value="none">无背景音</option>
+                  <option value="warm-piano">暖纸钢琴（Warm Piano）</option>
+                  <option value="tech-pulse">科技脉冲（Tech Pulse）</option>
+                  <option value="minimal-doc">极简纪实（Minimal Doc）</option>
+                </select>
+              </label>
+              <label class="launch-sfx-check" for="launch-sfx-toggle">
+                <input id="launch-sfx-toggle" type="checkbox" />
+                <span>转场轻音效（Micro-SFX）</span>
+              </label>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="launch-dialog-footer">
+        <span id="launch-summary-line" class="launch-summary-line">16:9 · 智能时长 · 自动匹配 · 自由定制</span>
+        <div class="btn-group">
+          <button id="btn-cancel-new-project" type="button" class="btn btn-ghost">取消</button>
+          <button id="btn-submit-new-project" type="submit" class="btn launch-cta-btn">▷ 开始制片</button>
+        </div>
       </div>
     </form>
   </dialog>

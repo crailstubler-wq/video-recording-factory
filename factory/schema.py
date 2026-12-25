@@ -21,10 +21,13 @@ TemplateType = Literal[
     "cause_chain",
     "comparison",
     "quote_code",
+    "quote_excerpt",
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16"]
 ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper", "blueprint-tech"]
+BgmPresetType = Literal["none", "warm-piano", "tech-pulse", "minimal-doc"]
+ProductionTierType = Literal["custom", "express", "preview"]
 TransitionType = Literal["fade", "push", "cover", "wipe", "zoom", "none"]
 SceneTransitionType = Literal["auto", "fade", "push", "cover", "wipe", "zoom", "none"]
 
@@ -51,6 +54,10 @@ class ScriptMeta(BaseModel):
     theme: ThemeType = "tech-dark"
     transition: TransitionType = "fade"
     transition_ms: int = Field(default=420, ge=0, le=1500)
+    bgm: BgmPresetType = "none"
+    bgm_volume: float = Field(default=0.14, ge=0.0, le=0.5)
+    sfx: bool = False
+    target_duration_sec: Optional[int] = Field(default=None, ge=15, le=1800)
     tts: TTSOptions = Field(default_factory=TTSOptions)
     pacing: PacingOptions = Field(default_factory=PacingOptions)
 
@@ -151,9 +158,11 @@ class Scene(BaseModel):
     left_title: str = "传统方案"
     right_title: str = "优化方案"
     rows: List[ComparisonRow] = Field(default_factory=list)
-    # quote_code fields
+    # quote_code / quote_excerpt fields
     quote: str = ""
     author: str = ""
+    excerpt_source: str = ""
+    excerpt_highlights: List[str] = Field(default_factory=list)
     code: str = ""
     code_lang: str = ""
     notes: List[str] = Field(default_factory=list)

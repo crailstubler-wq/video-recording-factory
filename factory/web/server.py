@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -61,6 +62,20 @@ from factory.tts.volc_clone import clone_personal_voice
 from factory.web.jobs import BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
+LAUNCH_THEMES = {"auto", "editorial-paper", "blueprint-tech", "tech-dark", "biz-light", "warm-paper"}
+LAUNCH_ASPECTS = {"16:9", "9:16"}
+LAUNCH_TIERS = {"custom", "express", "preview"}
+LAUNCH_BGMS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
+LAUNCH_CONFIG_KEYS = {
+    "theme",
+    "aspect_ratio",
+    "target_duration_sec",
+    "production_tier",
+    "focus_brief",
+    "bgm",
+    "bgm_volume",
+    "sfx",
+}
 PROJECT_TYPE_DEFAULT_SKILL: Dict[str, str] = {
     "ppt": "ppt-lecture",
     "markdown": "knowledge-explainer",
@@ -556,6 +571,108 @@ def _compute_impact_preview(
     }
 
 
+def _normalize_launch_config(
+    raw: Optional[Dict[str, Any]],
+    existing: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    base: Dict[str, Any] = {
+        "theme": "auto",
+        "aspect_ratio": "16:9",
+        "target_duration_sec": None,
+        "production_tier": "custom",
+        "focus_brief": "",
+        "bgm": "none",
+        "bgm_volume": 0.14,
+        "sfx": False,
+    }
+    if isinstance(existing, dict):
+        base.update({k: existing[k] for k in LAUNCH_CONFIG_KEYS if k in existing})
+    if isinstance(raw, dict):
+        if "theme" in raw and raw["theme"] is not None:
+            theme = str(raw["theme"]).strip()
+            if theme not in LAUNCH_THEMES:
+                raise ValueError(f"不支持的视觉风格 '{theme}'")
+            base["theme"] = theme
+        if "aspect_ratio" in raw and raw["aspect_ratio"] is not None:
+            ar = str(raw["aspect_ratio"]).strip()
+            if ar not in LAUNCH_ASPECTS:
+                raise ValueError("aspect_ratio 仅支持 16:9 或 9:16")
+            base["aspect_ratio"] = ar
+        if "target_duration_sec" in raw:
+            td = raw["target_duration_sec"]
+            if td is None or td == "" or str(td).strip().lower() in ("auto", "null", "none"):
+                base["target_duration_sec"] = None
+            else:
+                try:
+                    val = int(td)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("target_duration_sec 必须为整数秒或 null") from exc
+                if val < 15 or val > 1800:
+                    raise ValueError("target_duration_sec 需在 15~1800 秒之间")
+                base["target_duration_sec"] = val
+        if "production_tier" in raw and raw["production_tier"] is not None:
+            tier = str(raw["production_tier"]).strip()
+            if tier not in LAUNCH_TIERS:
+                raise ValueError("production_tier 仅支持 custom、express 或 preview")
+            base["production_tier"] = tier
+        if "focus_brief" in raw and raw["focus_brief"] is not None:
+            base["focus_brief"] = str(raw["focus_brief"]).strip()[:500]
+        if "bgm" in raw and raw["bgm"] is not None:
+            bgm = str(raw["bgm"]).strip()
+            if bgm not in LAUNCH_BGMS:
+                raise ValueError(f"不支持的背景音乐预设 '{bgm}'")
+            base["bgm"] = bgm
+        if "bgm_volume" in raw and raw["bgm_volume"] is not None:
+            try:
+                vol = float(raw["bgm_volume"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("bgm_volume 必须为 0.0~0.5 之间的数值") from exc
+            base["bgm_volume"] = max(0.0, min(0.5, round(vol, 3)))
+        if "sfx" in raw and raw["sfx"] is not None:
+            base["sfx"] = bool(raw["sfx"])
+    return base
+
+
+def _load_launch_config(pdir: Path) -> Dict[str, Any]:
+    path = pdir / "work" / "launch_config.json"
+    if not path.is_file():
+        return _normalize_launch_config(None)
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return _normalize_launch_config(parsed if isinstance(parsed, dict) else None)
+    except Exception:
+        return _normalize_launch_config(None)
+
+
+def _save_launch_config(pdir: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    norm = _normalize_launch_config(cfg)
+    path = pdir / "work" / "launch_config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(norm, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return norm
+
+
+def _resolve_auto_theme(intent: str, skill_id: str) -> str:
+    intent_l = (intent or "").lower()
+    if any(kw in intent_l for kw in ("架构", "蓝图", "blueprint", "系统设计", "拓扑", "协议", "源码", "工程图")):
+        return "blueprint-tech"
+    if skill_id != "ppt-lecture" and (
+        skill_id == "editorial-science"
+        or any(kw in intent_l for kw in ("杂志", "纸感", "editorial", "暖纸", "科普", "热点"))
+    ):
+        return "editorial-paper"
+    if any(kw in intent_l for kw in ("浅色", "商务", "light", "汇报")):
+        return "biz-light"
+    if "暖色" in intent_l:
+        return "warm-paper"
+    return "tech-dark"
+
+
 def _stat_sig(path: Path) -> str:
     try:
         st = os.stat(path)
@@ -1016,6 +1133,7 @@ def create_app(
             "project_type": proj_meta["project_type"],
             "skill_id": proj_meta["skill_id"],
             "skill_mode": proj_meta["skill_mode"],
+            "launch_config": _load_launch_config(pdir),
             "manifest_summary": manifest_summary,
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
@@ -1272,12 +1390,18 @@ def create_app(
             raise ValueError("project_type 仅支持 ppt、markdown 或 document")
         raw_skill = str(body.get("skill_id") or "").strip()
         skill_mode = "auto" if (not raw_skill or raw_skill.lower() == "auto") else "manual"
+        raw_launch = body.get("launch_config") if isinstance(body.get("launch_config"), dict) else {}
+        inline_launch = {k: body[k] for k in LAUNCH_CONFIG_KEYS if k in body}
+        merged_launch = {**inline_launch, **raw_launch}
+        launch_cfg = _normalize_launch_config(merged_launch) if merged_launch else None
         pdir = _project_dir(slug, must_exist=False)
         if pdir.exists():
             _log_api("WARN", "system", f"创建项目失败：项目 '{slug}' 已存在", project=slug, t0=t0)
             return jsonify({"error": f"项目 '{slug}' 已存在"}), 409
         (pdir / "inputs").mkdir(parents=True, exist_ok=True)
         meta = _save_project_meta(pdir, project_type, raw_skill, skill_mode=skill_mode)
+        if launch_cfg is not None:
+            _save_launch_config(pdir, launch_cfg)
         ingest_project_inputs(pdir)
         _log_api(
             "INFO",
@@ -1285,9 +1409,22 @@ def create_app(
             f"创建视频项目: {slug}（type={project_type}, skill={meta['skill_id']}）",
             project=slug,
             t0=t0,
-            detail=meta,
+            detail={**meta, **({"launch_config": launch_cfg} if launch_cfg is not None else {})},
         )
         return jsonify(_project_detail(pdir)), 201
+
+    @app.route("/api/projects/<slug>/launch-config", methods=["PUT", "POST"])
+    def api_update_launch_config(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        raw_patch = body.get("launch_config") if isinstance(body.get("launch_config"), dict) else body
+        existing = _load_launch_config(pdir)
+        updated = _save_launch_config(pdir, _normalize_launch_config(raw_patch, existing=existing))
+        _log_api("INFO", "system", f"更新项目制片预设: {slug}", project=slug, t0=t0, detail=updated)
+        return jsonify(_project_detail(pdir))
 
     @app.put("/api/projects/<slug>/meta")
     def api_update_project_meta(slug: str):
@@ -1618,20 +1755,55 @@ def create_app(
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
+        lcfg = _load_launch_config(pdir)
+        proj_meta = _load_project_meta(pdir)
+        eff_aspect = str(body.get("aspect_ratio") or lcfg["aspect_ratio"] or "16:9")
+        raw_theme = str(body.get("theme") or lcfg["theme"] or "auto")
+        eff_theme = (
+            _resolve_auto_theme(str(body.get("brief") or lcfg["focus_brief"] or ""), proj_meta["skill_id"])
+            if raw_theme == "auto"
+            else raw_theme
+        )
+        eff_bgm = str(body.get("bgm") if body.get("bgm") is not None else lcfg["bgm"])
+        if eff_bgm not in LAUNCH_BGMS:
+            raise ValueError(f"不支持的背景音乐预设 '{eff_bgm}'")
+        eff_bgm_vol = float(body["bgm_volume"]) if body.get("bgm_volume") is not None else float(lcfg["bgm_volume"])
+        eff_bgm_vol = max(0.0, min(0.5, eff_bgm_vol))
+        eff_sfx = bool(body["sfx"]) if body.get("sfx") is not None else bool(lcfg["sfx"])
+        eff_target_dur = (
+            body.get("target_duration_sec")
+            if "target_duration_sec" in body
+            else lcfg["target_duration_sec"]
+        )
         script = generate_draft_from_inputs(
             pdir,
             title=str(body.get("title") or ""),
             tts_profile=str(body.get("tts_profile") or "draft"),
-            aspect_ratio=body.get("aspect_ratio") or "16:9",
-            theme=body.get("theme") or "tech-dark",
+            aspect_ratio=eff_aspect,
+            theme=eff_theme,
         )
+        meta_dirty = False
+        if eff_bgm != "none" or script.meta.bgm != eff_bgm:
+            script.meta.bgm = eff_bgm
+            meta_dirty = True
+        if abs(script.meta.bgm_volume - eff_bgm_vol) > 1e-6:
+            script.meta.bgm_volume = eff_bgm_vol
+            meta_dirty = True
+        if script.meta.sfx != eff_sfx:
+            script.meta.sfx = eff_sfx
+            meta_dirty = True
+        if eff_target_dur is not None:
+            script.meta.target_duration_sec = int(eff_target_dur)
+            meta_dirty = True
+        if meta_dirty:
+            save_script(script, pdir / "script.yaml")
         _log_api(
             "INFO",
             "ingest",
             f"规则初稿生成完成（共 {len(script.scenes)} 幕）",
             project=slug,
             t0=t0,
-            detail={"scene_count": len(script.scenes)},
+            detail={"scene_count": len(script.scenes), "theme": eff_theme, "aspect_ratio": eff_aspect, "bgm": eff_bgm, "sfx": eff_sfx},
         )
         return jsonify(_project_detail(pdir))
 
@@ -1640,11 +1812,59 @@ def create_app(
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
         body = request.get_json(silent=True) or {}
-        brief = str(body.get("brief") or "")
+        lcfg = _load_launch_config(pdir)
+        proj_meta = _load_project_meta(pdir)
+        brief = str(body.get("brief") if body.get("brief") is not None else lcfg["focus_brief"] or "")
         tts_profile = str(body.get("tts_profile") or "draft")
-        aspect_ratio = body.get("aspect_ratio") or "16:9"
-        theme = body.get("theme") or "tech-dark"
+        aspect_ratio = str(body.get("aspect_ratio") or lcfg["aspect_ratio"] or "16:9")
+        raw_theme = str(body.get("theme") or lcfg["theme"] or "auto")
+        theme = (
+            _resolve_auto_theme(brief, proj_meta["skill_id"])
+            if raw_theme == "auto"
+            else raw_theme
+        )
         style = str(body.get("style") or "lecture")
+        eff_bgm = str(body.get("bgm") if body.get("bgm") is not None else lcfg["bgm"])
+        if eff_bgm not in LAUNCH_BGMS:
+            raise ValueError(f"不支持的背景音乐预设 '{eff_bgm}'")
+        eff_bgm_vol = float(body["bgm_volume"]) if body.get("bgm_volume") is not None else float(lcfg["bgm_volume"])
+        eff_bgm_vol = max(0.0, min(0.5, eff_bgm_vol))
+        eff_sfx = bool(body["sfx"]) if body.get("sfx") is not None else bool(lcfg["sfx"])
+        eff_target_dur = (
+            body.get("target_duration_sec")
+            if "target_duration_sec" in body
+            else lcfg["target_duration_sec"]
+        )
+        if eff_target_dur is not None and str(eff_target_dur).strip() != "":
+            eff_target_dur = int(eff_target_dur)
+        else:
+            eff_target_dur = None
+
+        dir_params = inspect.signature(generate_ai_script_from_inputs).parameters
+        extra_kwargs: Dict[str, Any] = {}
+        if "target_duration_sec" in dir_params:
+            extra_kwargs["target_duration_sec"] = eff_target_dur
+        if "bgm" in dir_params:
+            extra_kwargs["bgm"] = eff_bgm
+        if "sfx" in dir_params:
+            extra_kwargs["sfx"] = eff_sfx
+
+        def _apply_audio_meta(script_obj: VideoScript) -> None:
+            dirty = False
+            if script_obj.meta.bgm != eff_bgm:
+                script_obj.meta.bgm = eff_bgm
+                dirty = True
+            if abs(script_obj.meta.bgm_volume - eff_bgm_vol) > 1e-6:
+                script_obj.meta.bgm_volume = eff_bgm_vol
+                dirty = True
+            if script_obj.meta.sfx != eff_sfx:
+                script_obj.meta.sfx = eff_sfx
+                dirty = True
+            if eff_target_dur is not None and script_obj.meta.target_duration_sec != eff_target_dur:
+                script_obj.meta.target_duration_sec = eff_target_dur
+                dirty = True
+            if dirty:
+                save_script(script_obj, pdir / "script.yaml")
 
         if _wants_async(body):
             cfg = _cfg()
@@ -1660,7 +1880,9 @@ def create_app(
                     aspect_ratio=aspect_ratio,
                     theme=theme,
                     style=style,
+                    **extra_kwargs,
                 )
+                _apply_audio_meta(script)
                 check_cancel()
                 emit_progress(
                     100,
@@ -1690,7 +1912,9 @@ def create_app(
                 aspect_ratio=aspect_ratio,
                 theme=theme,
                 style=style,
+                **extra_kwargs,
             )
+            _apply_audio_meta(script)
         except RuntimeError as exc:
             _log_api("ERROR", "ai", f"AI 智能编导失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": str(exc)}), 502
@@ -1700,7 +1924,7 @@ def create_app(
             f"AI 智能编导完成（共 {len(script.scenes)} 幕）",
             project=slug,
             t0=t0,
-            detail={"scene_count": len(script.scenes), "style": style},
+            detail={"scene_count": len(script.scenes), "style": style, "bgm": eff_bgm, "sfx": eff_sfx, "target_duration_sec": eff_target_dur},
         )
         return jsonify(_project_detail(pdir))
 
@@ -2009,9 +2233,13 @@ def create_app(
             )
             return jsonify({"error": msg, "missing_stages": missing_ids, "stage_state": stage_state}), 409
         body = request.get_json(silent=True) or {}
+        lcfg = _load_launch_config(pdir)
         tts_profile = str(body.get("tts") or "").strip()
         aspect = str(body.get("aspect") or "").strip()
-        skip_clean = bool(body.get("skip_clean", False))
+        if "skip_clean" in body and body.get("skip_clean") is not None:
+            skip_clean = bool(body.get("skip_clean"))
+        else:
+            skip_clean = lcfg.get("production_tier") == "preview"
         try:
             job = jobs.submit(
                 slug=slug,

@@ -3,9 +3,10 @@ from __future__ import annotations
 import subprocess
 import wave
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from factory.schema import TimelineManifest
+from factory.audio_fx import build_mixed_audio_m4a
+from factory.schema import TimelineManifest, load_script
 
 
 def _concat_scene_wavs(manifest: TimelineManifest, project_dir: Path, dst_wav: Path) -> Path:
@@ -84,6 +85,10 @@ def assemble_final_videos(
     project_dir: Path,
     rendered_slices: Dict[str, List[Path]],
     srt_path: Path,
+    *,
+    bgm: Optional[str] = None,
+    bgm_volume: Optional[float] = None,
+    sfx: Optional[bool] = None,
 ) -> Dict[str, Path]:
     project_dir = Path(project_dir)
     if not manifest.scenes or len(rendered_slices.get("burned", [])) != len(manifest.scenes):
@@ -97,8 +102,44 @@ def assemble_final_videos(
     output_dir.mkdir(parents=True, exist_ok=True)
     slug = project_dir.name
 
+    eff_bgm = bgm
+    eff_bgm_volume = bgm_volume
+    eff_sfx = sfx
+    if eff_bgm is None or eff_bgm_volume is None or eff_sfx is None:
+        script_path = project_dir / "script.yaml"
+        meta_bgm, meta_vol, meta_sfx = "none", 0.14, False
+        if script_path.is_file():
+            try:
+                loaded_meta = load_script(script_path).meta
+                meta_bgm = str(getattr(loaded_meta, "bgm", "none") or "none")
+                meta_vol = float(getattr(loaded_meta, "bgm_volume", 0.14))
+                meta_sfx = bool(getattr(loaded_meta, "sfx", False))
+            except Exception:
+                pass
+        if eff_bgm is None:
+            eff_bgm = meta_bgm
+        if eff_bgm_volume is None:
+            eff_bgm_volume = meta_vol
+        if eff_sfx is None:
+            eff_sfx = meta_sfx
+
+    eff_bgm = str(eff_bgm or "none").strip().lower() or "none"
+    eff_bgm_volume = float(eff_bgm_volume if eff_bgm_volume is not None else 0.14)
+    eff_sfx = bool(eff_sfx)
+
     master_wav = _concat_scene_wavs(manifest, project_dir, work_dir / "master_raw.wav")
-    master_m4a = _normalize_audio_to_aac(master_wav, work_dir / "master_norm.m4a")
+    if eff_bgm == "none" and not eff_sfx:
+        master_m4a = _normalize_audio_to_aac(master_wav, work_dir / "master_norm.m4a")
+    else:
+        master_m4a = build_mixed_audio_m4a(
+            master_wav,
+            work_dir / "master_norm.m4a",
+            manifest=manifest,
+            work_dir=work_dir,
+            bgm=eff_bgm,
+            bgm_volume=eff_bgm_volume,
+            sfx=eff_sfx,
+        )
 
     burned_list = _write_concat_list(rendered_slices["burned"], work_dir / "concat_burned.txt")
     burned_mp4 = output_dir / f"{slug}.mp4"
