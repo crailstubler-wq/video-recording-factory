@@ -393,7 +393,7 @@
                   <!-- Tab 1: Upload .md -->
                   <div id="md-upload-pane">
                     <div id="md-dropzone" class="dropzone dropzone-hero" tabindex="0" role="button" aria-label="上传 Markdown 文件或配图">
-                      <input id="md-file-input" type="file" accept=".md,.txt,.png,.jpg,.jpeg,.webp" multiple hidden />
+                      <input id="md-file-input" type="file" accept=".md,.txt,.html,.htm,.png,.jpg,.jpeg,.webp" multiple hidden />
                       <div class="dropzone-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
                       </div>
@@ -455,7 +455,7 @@
                   </div>
 
                   <div id="doc-dropzone" class="dropzone dropzone-hero" tabindex="0" role="button" aria-label="选择或拖入 Word 或 PDF 文档">
-                    <input id="doc-file-input" type="file" accept=".docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp" multiple hidden />
+                    <input id="doc-file-input" type="file" accept=".docx,.pdf,.txt,.md,.html,.htm,.png,.jpg,.jpeg,.webp" multiple hidden />
                     <div class="dropzone-icon" aria-hidden="true">
                       <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
                     </div>
@@ -498,6 +498,18 @@
                   <div class="card-actions-end">
                     <button id="btn-generate-doc-script" type="button" class="btn btn-primary btn-lg">一键 AI 智能导演生成 →</button>
                   </div>
+                </div>
+
+                <!-- Shared Inline Web URL Import Bar (visible for Markdown & Document projects) -->
+                <div id="ingest-url-bar" class="surface-card ingest-url-bar" hidden>
+                  <label for="ingest-url-input" class="sr-only">输入文章网页链接</label>
+                  <input
+                    id="ingest-url-input"
+                    type="url"
+                    placeholder="粘贴文章网页链接 https://... 一键抽取正文与配图"
+                    autocomplete="off"
+                  />
+                  <button id="btn-import-url" type="button" class="btn btn-secondary btn-sm">抓取文章</button>
                 </div>
 
                 <!-- Subtle Secondary Bar: Uploaded Assets Collapsible + Blank Script Shortcut -->
@@ -551,6 +563,7 @@
                       <div id="ctrl-editor-view"></div>
                     </div>
                     <div class="toolbar-right-group">
+                      <button id="btn-rehearse-words" type="button" class="btn btn-ghost btn-sm" title="无声按自然阅读语速彩排各页文案与节奏">静音彩排</button>
                       <button id="btn-toggle-stage-settings" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="editor-settings-drawer">
                         画面与切页设置 ▾
                       </button>
@@ -843,10 +856,30 @@
                 <div class="surface-card">
                   <div class="card-head">
                     <h3>成片回放与交付物</h3>
-                    <div id="ctrl-playback-variant"></div>
+                    <div class="btn-group" style="align-items:center;">
+                      <button id="btn-mute-review" type="button" class="btn btn-ghost btn-sm" aria-pressed="false">静音审画</button>
+                      <div id="ctrl-playback-variant"></div>
+                    </div>
+                  </div>
+                  <div id="mute-review-badge" class="callout callout-info" style="font-size:12px;padding:6px 10px;margin-bottom:8px;" hidden>
+                    静音审画中：确认无声也能看懂重点
                   </div>
                   <video id="output-video-player" class="video-player" controls preload="metadata"></video>
                   <div id="download-links" class="download-links"></div>
+                  <div class="cards-export-box">
+                    <div class="cards-export-head">
+                      <strong>封面与图文卡导出</strong>
+                      <div class="btn-group">
+                        <select id="cards-aspect-select" class="compact-select" aria-label="图文卡比例">
+                          <option value="3:4">3:4 小红书</option>
+                          <option value="9:16">9:16 视频号</option>
+                          <option value="16:9">16:9 封面</option>
+                        </select>
+                        <button id="btn-export-cards" type="button" class="btn btn-secondary btn-sm">导出封面 + 图文卡</button>
+                      </div>
+                    </div>
+                    <div id="cards-export-preview" class="cards-export-preview" hidden></div>
+                  </div>
                 </div>
 
                 <div class="surface-card">
@@ -1532,6 +1565,34 @@
         <button id="btn-submit-upload-skill" type="submit" class="btn btn-primary">校验并安装 Skill</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Modal 6: Mute Script Rehearsal (Cinetic "clear on mute" pacing check) -->
+  <dialog id="rehearse-dialog" class="studio-dialog rehearse-dialog" aria-labelledby="rehearse-dialog-title">
+    <div class="rehearse-head">
+      <div>
+        <h3 id="rehearse-dialog-title">静音节拍彩排</h3>
+        <p style="margin:2px 0 0;">按自然阅读语速（约 3.8 字/秒）无声预览，检查静音是否可读及废话重复</p>
+      </div>
+      <span id="rehearse-counter" class="badge mono">0 / 0</span>
+    </div>
+    <div class="progress-track" style="margin:12px 0;">
+      <div id="rehearse-progress-fill" class="progress-fill" style="width:0%"></div>
+    </div>
+    <div class="rehearse-stage">
+      <div id="rehearse-scene-meta" class="mono muted" style="font-size:12px;">-</div>
+      <div id="rehearse-headline" class="rehearse-headline">-</div>
+      <div id="rehearse-line" class="rehearse-line">-</div>
+      <div id="rehearse-warnings" class="rehearse-warnings" hidden></div>
+    </div>
+    <div class="dialog-actions" style="justify-content:space-between;margin-top:16px;">
+      <div class="btn-group">
+        <button id="btn-rehearse-prev" type="button" class="btn btn-ghost btn-sm">← 上一句</button>
+        <button id="btn-rehearse-toggle" type="button" class="btn btn-primary btn-sm">暂停</button>
+        <button id="btn-rehearse-next" type="button" class="btn btn-ghost btn-sm">下一句 →</button>
+      </div>
+      <button id="btn-rehearse-close" type="button" class="btn btn-secondary btn-sm">关闭彩排</button>
+    </div>
   </dialog>
 
   <script type="module" src="/static/app.js"></script>

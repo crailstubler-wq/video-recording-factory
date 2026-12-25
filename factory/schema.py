@@ -22,6 +22,8 @@ TemplateType = Literal[
     "comparison",
     "quote_code",
     "quote_excerpt",
+    "metric_chart",
+    "keyword_morph",
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16"]
@@ -115,6 +117,7 @@ class BulletItem(BaseModel):
     detail: str = ""
     badge: str = ""
     value: str = ""
+    icon: str = ""
 
 
 class ComparisonRow(BaseModel):
@@ -139,6 +142,7 @@ class Scene(BaseModel):
     chapters: List[str] = Field(default_factory=list)
     title: str = ""
     subtitle: str = ""
+    icon: str = ""
     # slide_deck fields
     slide_image: str = ""
     slide_video: str = ""
@@ -152,8 +156,15 @@ class Scene(BaseModel):
     media_path: str = ""
     media_caption: str = ""
     media_side: Literal["left", "right"] = "right"
-    # bullets / flow / summary items
+    # bullets / flow / summary / metric_chart items
     items: List[BulletItem] = Field(default_factory=list)
+    chart_unit: str = ""
+    chart_max: Optional[float] = None
+    # keyword_morph (Cinetic shared-baseline morph) fields
+    morph_prefix: str = ""
+    morph_from: str = ""
+    morph_to: str = ""
+    morph_suffix: str = ""
     # comparison fields
     left_title: str = "传统方案"
     right_title: str = "优化方案"

@@ -2031,3 +2031,454 @@ body.theme-blueprint-tech .excerpt-footer {
 body.theme-blueprint-tech .excerpt-rule-mark {
   background: var(--accent-callout);
 }
+
+/* =====================================================================
+ * Built-in Minimalist SVG Icon Anchors
+ * ===================================================================== */
+.item-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.item-icon-slot:empty {
+  display: none;
+}
+
+.stage-svg-icon {
+  width: 28px;
+  height: 28px;
+  display: block;
+}
+
+.scene-hero-icon {
+  width: 58px;
+  height: 58px;
+  margin-bottom: 22px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--accent-glow);
+  border: 1.5px solid var(--card-border);
+}
+
+.scene-hero-icon .stage-svg-icon {
+  width: 32px;
+  height: 32px;
+}
+
+body.theme-editorial-paper .scene-hero-icon {
+  border-radius: 0;
+  background: transparent;
+  border: 1px solid rgba(185, 56, 34, 0.35);
+}
+
+body.theme-blueprint-tech .scene-hero-icon {
+  border-radius: 2px;
+  border: 1px solid var(--accent);
+  background: rgba(103, 232, 249, 0.1);
+}
+
+.bullet-badge .stage-svg-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.flow-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.item-title-row .bullet-title {
+  margin-bottom: 0;
+}
+
+.cause-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.metric-icon-slot {
+  margin-bottom: 14px;
+  width: 44px;
+  height: 44px;
+}
+
+.metric-icon-slot .stage-svg-icon {
+  width: 38px;
+  height: 38px;
+}
+
+/* =====================================================================
+ * Dynamic Metric Comparison Chart Template (metric_chart, all themes)
+ * ===================================================================== */
+.metric-chart-wrap {
+  width: 100%;
+  padding: 20px 0;
+}
+
+.metric-chart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+body.aspect-9-16 .metric-chart-list {
+  gap: 34px;
+}
+
+.chart-row {
+  padding: 22px 26px;
+  border-radius: 16px;
+  background: var(--card-bg);
+  border: 1.5px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chart-row.is-active {
+  border-color: var(--accent);
+  background: var(--card-active-bg);
+}
+
+.chart-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.chart-label-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.chart-label {
+  font-size: 32px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.chart-badge {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-glow);
+  white-space: nowrap;
+}
+
+.chart-value {
+  font-size: 38px;
+  font-weight: 850;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chart-track {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.chart-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+}
+
+.chart-detail {
+  font-size: 24px;
+  color: var(--text-secondary);
+  line-height: 1.44;
+}
+
+/* Editorial Paper chart styling */
+body.theme-editorial-paper .chart-row {
+  padding: 26px 18px 28px 20px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--rule-subtle);
+  border-left: 4px solid transparent;
+}
+
+body.theme-editorial-paper .chart-row.is-active {
+  background: var(--card-active-bg);
+  border-left-color: var(--accent);
+}
+
+body.theme-editorial-paper .chart-label {
+  font-family: var(--font-serif);
+  font-size: 34px;
+  font-weight: 700;
+}
+
+body.theme-editorial-paper .chart-value {
+  font-family: var(--font-serif);
+  font-size: 42px;
+  color: var(--accent);
+}
+
+body.theme-editorial-paper .chart-badge {
+  border-radius: 0;
+  background: transparent;
+  border: 1px solid rgba(185, 56, 34, 0.35);
+  font-size: 18px;
+  letter-spacing: 0.1em;
+}
+
+body.theme-editorial-paper .chart-track {
+  height: 18px;
+  border-radius: 0;
+  background: rgba(31, 27, 24, 0.09);
+}
+
+body.theme-editorial-paper .chart-fill {
+  background: rgba(31, 27, 24, 0.68);
+}
+
+body.theme-editorial-paper .chart-row.is-active .chart-fill {
+  background: var(--accent);
+}
+
+/* Blueprint Tech chart styling */
+body.theme-blueprint-tech .chart-row {
+  border-radius: 2px;
+  border-width: 1px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) top left / 12px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) top left / 2px 12px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom right / 12px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) bottom right / 2px 12px no-repeat,
+    var(--card-bg);
+}
+
+body.theme-blueprint-tech .chart-row.is-active {
+  border-color: var(--accent-callout);
+  background:
+    linear-gradient(var(--accent-callout), var(--accent-callout)) top left / 12px 2px no-repeat,
+    linear-gradient(var(--accent-callout), var(--accent-callout)) top left / 2px 12px no-repeat,
+    linear-gradient(var(--accent-callout), var(--accent-callout)) bottom right / 12px 2px no-repeat,
+    linear-gradient(var(--accent-callout), var(--accent-callout)) bottom right / 2px 12px no-repeat,
+    var(--card-active-bg);
+}
+
+body.theme-blueprint-tech .chart-value,
+body.theme-blueprint-tech .chart-badge {
+  font-family: var(--font-mono);
+}
+
+body.theme-blueprint-tech .chart-badge {
+  border-radius: 2px;
+  border: 1px solid rgba(103, 232, 249, 0.4);
+}
+
+body.theme-blueprint-tech .chart-track {
+  height: 20px;
+  border-radius: 1px;
+  border: 1px solid rgba(103, 232, 249, 0.25);
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(103, 232, 249, 0.08) 0 1px,
+      transparent 1px 25%
+    ),
+    rgba(6, 18, 34, 0.65);
+}
+
+body.theme-blueprint-tech .chart-fill {
+  background: var(--accent);
+}
+
+body.theme-blueprint-tech .chart-row.is-active .chart-fill {
+  background: linear-gradient(90deg, var(--accent), var(--accent-callout));
+}
+
+body.theme-blueprint-tech .chart-row.is-active .chart-value {
+  color: var(--accent-callout);
+}
+
+/* =====================================================================
+ * Cinetic Shared-Baseline Keyword Morph (keyword_morph, all themes)
+ * ===================================================================== */
+.morph-stage {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 38px;
+  padding: 58px 18px 34px;
+}
+
+.morph-statement {
+  font-size: 64px;
+  font-weight: 800;
+  line-height: 1.45;
+  color: var(--text-primary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 14px 10px;
+}
+
+body.aspect-9-16 .morph-statement {
+  font-size: 54px;
+  line-height: 1.5;
+  gap: 16px 8px;
+}
+
+.morph-suffix.is-punct {
+  margin-left: -6px;
+}
+
+.morph-slot {
+  position: relative;
+  display: inline-grid;
+  align-items: baseline;
+  justify-items: start;
+  padding: 0 6px;
+}
+
+.morph-from-wrap {
+  grid-area: 1 / 1;
+  position: relative;
+  display: inline-block;
+  color: var(--text-muted);
+  transform-origin: left center;
+  will-change: transform, opacity;
+  white-space: nowrap;
+}
+
+.morph-strike {
+  position: absolute;
+  left: -4px;
+  top: 52%;
+  height: 5px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.morph-to {
+  grid-area: 1 / 1;
+  display: inline-block;
+  color: var(--accent);
+  font-weight: 850;
+  border-bottom: 5px solid var(--accent);
+  padding-bottom: 4px;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+.morph-subtitle {
+  font-size: 32px;
+  color: var(--text-secondary);
+  line-height: 1.52;
+  padding-top: 24px;
+  border-top: 1px solid var(--card-border);
+}
+
+.morph-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.morph-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  padding: 20px 24px;
+  border-radius: 12px;
+  background: var(--card-bg);
+  border: 1.5px solid var(--card-border);
+}
+
+.morph-note-title {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.morph-note-detail {
+  font-size: 25px;
+  color: var(--text-secondary);
+}
+
+/* Editorial Paper morph */
+body.theme-editorial-paper .morph-statement {
+  font-family: var(--font-serif);
+  font-size: 74px;
+  font-weight: 700;
+}
+
+body.theme-editorial-paper.aspect-9-16 .morph-statement {
+  font-size: 56px;
+}
+
+body.theme-editorial-paper .morph-from-wrap {
+  color: #7e7366;
+}
+
+body.theme-editorial-paper .morph-strike {
+  height: 4px;
+  background: var(--accent);
+}
+
+body.theme-editorial-paper .morph-to {
+  color: var(--accent);
+  background: rgba(185, 56, 34, 0.08);
+  padding: 2px 12px 4px;
+  border-bottom: 4px solid var(--accent);
+}
+
+body.theme-editorial-paper .morph-subtitle {
+  font-family: var(--font-sans);
+  border-top-color: rgba(31, 27, 24, 0.22);
+}
+
+body.theme-editorial-paper .morph-note {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  border-left: 3px solid var(--accent);
+  border-bottom: 1px solid var(--rule-subtle);
+  padding: 18px 20px;
+}
+
+/* Blueprint Tech morph */
+body.theme-blueprint-tech .morph-to {
+  color: var(--accent-callout);
+  background: rgba(251, 191, 36, 0.12);
+  padding: 2px 12px 4px;
+  border-bottom: 4px solid var(--accent-callout);
+}
+
+body.theme-blueprint-tech .morph-strike {
+  background: var(--accent);
+}
+
+body.theme-blueprint-tech .morph-note {
+  border-radius: 2px;
+  border-width: 1px;
+}

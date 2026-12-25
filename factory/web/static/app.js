@@ -17,6 +17,8 @@ const TEMPLATES = [
   ["flow", "流程步骤 (flow)"],
   ["timeline", "时间轴演进 (timeline)"],
   ["cause_chain", "因果链拆解 (cause_chain)"],
+  ["metric_chart", "数据柱状图 (metric_chart)"],
+  ["keyword_morph", "同位词替换 (keyword_morph)"],
   ["comparison", "双栏对比 (comparison)"],
   ["quote_code", "金句 / 代码 (quote_code)"],
   ["quote_excerpt", "原文真迹微距 (quote_excerpt)"],
@@ -1262,6 +1264,7 @@ function renderFocusedIngestCard() {
   $("ingest-card-ppt").hidden = ptype !== "ppt";
   $("ingest-card-markdown").hidden = ptype !== "markdown";
   $("ingest-card-document").hidden = ptype !== "document";
+  if ($("ingest-url-bar")) $("ingest-url-bar").hidden = ptype === "ppt";
 
   const inputs = p.inputs || [];
   $("inputs-count").textContent = `${inputs.length} 个已上传素材`;
@@ -1659,6 +1662,28 @@ function renderSceneForm() {
           <span>逐段高亮原句片段（每行一条，随节拍依次划线）</span>
           <textarea id="excerpt-highlights-textarea" rows="3" placeholder="每行填写一个需要高亮扫过的原文短语">${esc(hlText)}</textarea>
         </label>`;
+    } else if (sc.template === "metric_chart") {
+      templateFieldsHtml = `
+        <div class="form-grid-2">
+          <label class="field-stack">
+            <span>数值单位 (chart_unit，选填)</span>
+            <input data-sc-field="chart_unit" type="text" placeholder="例如：% / ms / 倍" value="${esc(sc.chart_unit)}" />
+          </label>
+          <label class="field-stack">
+            <span>最大值基准 (chart_max，选填)</span>
+            <input id="chart-max-input" type="number" step="any" min="0" placeholder="自动取最大项" value="${sc.chart_max ?? ""}" />
+          </label>
+        </div>`;
+    } else if (sc.template === "keyword_morph") {
+      templateFieldsHtml = `
+        <div class="form-grid-2">
+          <label class="field-stack"><span>前缀锚词 (morph_prefix)</span><input data-sc-field="morph_prefix" type="text" placeholder="例如：模型不是在" value="${esc(sc.morph_prefix)}" /></label>
+          <label class="field-stack"><span>后缀锚词 (morph_suffix)</span><input data-sc-field="morph_suffix" type="text" placeholder="例如：而是续写概率" value="${esc(sc.morph_suffix)}" /></label>
+        </div>
+        <div class="form-grid-2">
+          <label class="field-stack"><span>原词（将被划线替换）</span><input data-sc-field="morph_from" type="text" placeholder="例如：查询事实" value="${esc(sc.morph_from)}" /></label>
+          <label class="field-stack"><span>新词（替换呈现）</span><input data-sc-field="morph_to" type="text" placeholder="例如：预测下一个字" value="${esc(sc.morph_to)}" /></label>
+        </div>`;
     } else if (sc.template === "comparison") {
       templateFieldsHtml = `
         <div class="form-grid-2">
@@ -1667,7 +1692,7 @@ function renderSceneForm() {
         </div>`;
     }
 
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "summary"].includes(sc.template);
     const itemsHtml = showItems
       ? `
         <div class="sub-card">
@@ -1679,8 +1704,16 @@ function renderSceneForm() {
             .map(
               (it, idx) => `
             <div class="form-grid-2" style="align-items:center;">
-              <input type="text" data-item-idx="${idx}" data-item-field="title" placeholder="要点标题" value="${esc(it.title)}" />
               <div style="display:flex;gap:6px;">
+                <input type="text" style="width:82px;" data-item-idx="${idx}" data-item-field="icon" placeholder="图标key" title="可选 SVG 图标名，如 brain / cpu / shield / chart" value="${esc(it.icon || "")}" />
+                <input type="text" style="flex:1;" data-item-idx="${idx}" data-item-field="title" placeholder="要点标题" value="${esc(it.title)}" />
+              </div>
+              <div style="display:flex;gap:6px;">
+                ${
+                  sc.template === "metric_chart"
+                    ? `<input type="text" style="width:84px;" data-item-idx="${idx}" data-item-field="value" placeholder="数值" value="${esc(it.value || "")}" />`
+                    : ""
+                }
                 <input type="text" style="flex:1;" data-item-idx="${idx}" data-item-field="detail" placeholder="详细说明" value="${esc(it.detail)}" />
                 <button type="button" class="btn btn-danger btn-sm" data-del-item="${idx}">删</button>
               </div>
@@ -1904,6 +1937,13 @@ function renderSceneForm() {
     preview.playTransitionPreview();
   });
 
+  container.querySelector("#chart-max-input")?.addEventListener("input", (e) => {
+    const raw = e.target.value.trim();
+    sc.chart_max = raw === "" ? null : Number(raw);
+    markDirty();
+    refreshPreview();
+  });
+
   container.querySelector("#excerpt-highlights-textarea")?.addEventListener("input", (e) => {
     sc.excerpt_highlights = e.target.value
       .split(/\r?\n/)
@@ -2017,7 +2057,7 @@ function renderSceneForm() {
 
   container.querySelector("#btn-add-beat")?.addEventListener("click", () => {
     const nextNum = sc.beats.length + 1;
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "summary"].includes(sc.template);
     sc.beats.push({
       id: `b${String(nextNum).padStart(2, "0")}`,
       reveal_index: showItems ? Math.min(nextNum - 1, Math.max(0, (sc.items || []).length - 1)) : null,
@@ -2749,9 +2789,14 @@ function renderDeliverySection() {
       duration_sync: "音画时长同步",
       subtitles_integrity: "SRT 字幕一致性",
       visual_frames: "分镜画面非黑屏",
+      full_decode: "成片完整解码校验",
       audio_non_silent: "音频有效非静音",
       layout_integrity: "画面防溢字与防遮挡",
+      content_coverage: "要点完整覆盖",
+      voice_consistency: "全片音色一致性",
       source_and_lock_integrity: "素材指纹与原稿保护",
+      fact_grounding: "引用证据与数值核对",
+      visual_pace: "视觉节奏检测",
     };
     $("qa-checks-grid").innerHTML = Object.entries(qa.checks || {})
       .map(([k, v]) => {
@@ -2759,8 +2804,13 @@ function renderDeliverySection() {
         if (k === "duration_sync") detail = `音画差 ${v.av_delta_ms ?? "-"}ms · 时间轴差 ${v.timeline_delta_ms ?? "-"}ms`;
         else if (k === "subtitles_integrity") detail = `共 ${v.cue_count ?? 0} 条字幕${v.errors?.length ? ` · ${v.errors[0]}` : ""}`;
         else if (k === "visual_frames") detail = v.passed ? "抽帧全部正常" : (v.blank_scenes?.join(", ") || v.errors?.[0] || "异常");
+        else if (k === "full_decode") detail = v.passed ? "音视频流零错误完整解码" : (v.errors?.[0] || "解码异常");
         else if (k === "audio_non_silent") detail = `峰值电平 ${v.peak ?? 0}`;
         else if (k === "layout_integrity") detail = v.passed ? `已检测 ${v.audited_scenes ?? 0} 页，无溢出或遮挡` : (v.issues?.[0] || "存在溢字或遮挡");
+        else if (k === "content_coverage") detail = v.passed ? "全部要点已完整呈现" : (v.errors?.[0] || "存在未展示要点");
+        else if (k === "voice_consistency") detail = v.passed ? "无降级回退，音色一致" : (v.errors?.[0] || "检测到中途音色回退");
+        else if (k === "fact_grounding") detail = v.passed ? (v.ungrounded_claims?.length ? `有 ${v.ungrounded_claims.length} 处数值待人工核对` : "证据与数值核对通过") : (v.errors?.[0] || "引用来源缺失");
+        else if (k === "visual_pace") detail = v.weak_segments?.length ? `检测到 ${v.weak_segments.length} 段长静止画面（最长 ${v.max_static_sec ?? 0}s）` : `画面节奏流畅（最长静止 ${v.max_static_sec ?? 0}s）`;
         else if (k === "source_and_lock_integrity") {
           if (v.passed) {
             const parts = [];
@@ -2791,6 +2841,122 @@ function renderDeliverySection() {
   } else {
     $("contact-sheet-wrap").hidden = true;
   }
+
+  renderCardsPackPreview(p.slug, p.cards_pack);
+}
+
+function renderCardsPackPreview(slug, pack) {
+  const box = $("cards-export-preview");
+  if (!box) return;
+  if (!pack || !pack.zip_path) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const thumbs = (pack.cards || [])
+    .slice(0, 12)
+    .map(
+      (rel) => `<a href="${projectFileUrl(slug, rel)}" target="_blank" rel="noopener"><img src="${projectFileUrl(slug, rel)}?v=${Date.now()}" alt="图文卡 ${esc(rel)}" loading="lazy" /></a>`
+    )
+    .join("");
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+      <span class="muted" style="font-size:12px;">已导出 ${pack.count || (pack.cards || []).length} 张图文卡${pack.aspect ? `（${esc(pack.aspect)}）` : ""}</span>
+      <a class="btn btn-primary btn-sm" href="${projectFileUrl(slug, pack.zip_path, true)}">↓ 下载图文卡包 (.zip)</a>
+    </div>
+    ${thumbs ? `<div class="cards-thumb-grid">${thumbs}</div>` : ""}
+  `;
+  box.hidden = false;
+}
+
+const rehearseState = {
+  items: [],
+  idx: 0,
+  paused: false,
+  timer: null,
+};
+
+const REHEARSE_FILLERS = ["接下来我们看", "下面我们来看", "这一页讲的是", "如图所示", "我们可以看到", "简单来说就是"];
+
+function stopRehearseTimer() {
+  if (rehearseState.timer) {
+    clearTimeout(rehearseState.timer);
+    rehearseState.timer = null;
+  }
+}
+
+function renderRehearseStep() {
+  const items = rehearseState.items;
+  if (!items.length) return;
+  rehearseState.idx = Math.max(0, Math.min(items.length - 1, rehearseState.idx));
+  const cur = items[rehearseState.idx];
+  $("rehearse-counter").textContent = `${rehearseState.idx + 1} / ${items.length}`;
+  $("rehearse-progress-fill").style.width = `${Math.round(((rehearseState.idx + 1) / items.length) * 100)}%`;
+  $("rehearse-scene-meta").textContent = `${cur.sceneId} · ${cur.template} · 预计 ${cur.durSec.toFixed(1)}s`;
+  $("rehearse-headline").textContent = cur.title || cur.sceneId;
+  $("rehearse-line").textContent = cur.text;
+  const warnBox = $("rehearse-warnings");
+  if (cur.warnings.length) {
+    warnBox.innerHTML = cur.warnings.map((w) => `<span class="badge badge-warn">${esc(w)}</span>`).join("");
+    warnBox.hidden = false;
+  } else {
+    warnBox.hidden = true;
+    warnBox.innerHTML = "";
+  }
+  $("btn-rehearse-toggle").textContent = rehearseState.paused ? "继续" : "暂停";
+}
+
+function scheduleRehearseAdvance() {
+  stopRehearseTimer();
+  if (rehearseState.paused || !$("rehearse-dialog")?.open) return;
+  const cur = rehearseState.items[rehearseState.idx];
+  if (!cur) return;
+  rehearseState.timer = setTimeout(() => {
+    if (rehearseState.idx + 1 < rehearseState.items.length) {
+      rehearseState.idx += 1;
+      renderRehearseStep();
+      scheduleRehearseAdvance();
+    } else {
+      rehearseState.paused = true;
+      renderRehearseStep();
+    }
+  }, Math.max(1200, Math.round(cur.durSec * 1000)));
+}
+
+function openMuteRehearsal() {
+  const scenes = state.script?.scenes || [];
+  const items = [];
+  for (const sc of scenes) {
+    const title = String(sc.title || "").trim();
+    for (const b of sc.beats || []) {
+      for (const ln of b.lines || []) {
+        const text = String(ln.text || "").trim();
+        if (!text) continue;
+        const warnings = [];
+        if (REHEARSE_FILLERS.some((f) => text.includes(f))) warnings.push("含口水预告/过渡词，可更直接");
+        if (title && text === title) warnings.push("机械复读屏幕标题");
+        if (text.length > 28) warnings.push(`偏长 (${text.length}字)`);
+        items.push({
+          sceneId: sc.id,
+          template: sc.template,
+          title,
+          text,
+          durSec: Math.max(1.4, text.length / 3.8),
+          warnings,
+        });
+      }
+    }
+  }
+  if (!items.length) {
+    showToast("当前脚本暂无可彩排的口播台词。", "warn");
+    return;
+  }
+  rehearseState.items = items;
+  rehearseState.idx = 0;
+  rehearseState.paused = false;
+  renderRehearseStep();
+  $("rehearse-dialog").showModal();
+  scheduleRehearseAdvance();
 }
 
 /* ============================================================
@@ -4038,6 +4204,102 @@ function bindEvents() {
   $("btn-filter-attention")?.addEventListener("click", () => {
     state.filterAttentionOnly = !state.filterAttentionOnly;
     renderSceneOutline();
+  });
+
+  // Phase B: One-click Web URL article import
+  const triggerUrlImport = async () => {
+    if (!state.activeSlug) return;
+    const input = $("ingest-url-input");
+    const btn = $("btn-import-url");
+    const url = input?.value.trim() || "";
+    if (!url) {
+      showToast("请先粘贴文章网页链接（http:// 或 https://）。", "warn");
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "抓取中...";
+    try {
+      const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/import-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      state.project = detail;
+      input.value = "";
+      renderFocusedIngestCard();
+      const ex = detail.extracted || {};
+      showToast(`已抓取「${ex.title || url}」并保存为 ${ex.saved_file || "inputs/*.md"}`, "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "抓取文章";
+    }
+  };
+  $("btn-import-url")?.addEventListener("click", triggerUrlImport);
+  $("ingest-url-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerUrlImport();
+    }
+  });
+
+  // Phase B: Cinetic mute script rehearsal dialog
+  $("btn-rehearse-words")?.addEventListener("click", openMuteRehearsal);
+  $("btn-rehearse-prev")?.addEventListener("click", () => {
+    rehearseState.idx = Math.max(0, rehearseState.idx - 1);
+    renderRehearseStep();
+    scheduleRehearseAdvance();
+  });
+  $("btn-rehearse-next")?.addEventListener("click", () => {
+    rehearseState.idx = Math.min(rehearseState.items.length - 1, rehearseState.idx + 1);
+    renderRehearseStep();
+    scheduleRehearseAdvance();
+  });
+  $("btn-rehearse-toggle")?.addEventListener("click", () => {
+    rehearseState.paused = !rehearseState.paused;
+    renderRehearseStep();
+    scheduleRehearseAdvance();
+  });
+  $("btn-rehearse-close")?.addEventListener("click", () => {
+    stopRehearseTimer();
+    $("rehearse-dialog").close();
+  });
+  $("rehearse-dialog")?.addEventListener("close", stopRehearseTimer);
+
+  // Phase B: Mute review toggle & Knowledge Card PNG Pack export
+  $("btn-mute-review")?.addEventListener("click", () => {
+    const player = $("output-video-player");
+    const btn = $("btn-mute-review");
+    const badge = $("mute-review-badge");
+    if (!player || !btn) return;
+    player.muted = !player.muted;
+    btn.classList.toggle("is-mute-active", player.muted);
+    btn.setAttribute("aria-pressed", String(player.muted));
+    if (badge) badge.hidden = !player.muted;
+  });
+  $("btn-export-cards")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const btn = $("btn-export-cards");
+    const aspect = $("cards-aspect-select")?.value || "3:4";
+    btn.disabled = true;
+    btn.textContent = "导出中...";
+    try {
+      if (state.dirty) await saveCurrentScript(true);
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/export-cards`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aspect }),
+      });
+      if (state.project) state.project.cards_pack = res;
+      renderCardsPackPreview(state.activeSlug, res);
+      showToast(`已导出 ${res.count || 0} 张图文卡（${aspect}）与封面！`, "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "导出封面 + 图文卡";
+    }
   });
 
   $("create-project-form").addEventListener("submit", async (e) => {

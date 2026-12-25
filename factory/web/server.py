@@ -86,7 +86,7 @@ DEFAULT_VOICE_SAMPLE_TEXT = "大家好，欢迎使用视频录制工厂，这是
 PPT_EXTS = {".pptx", ".pdf"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v"}
-UPLOAD_DOC_IMG_EXTS = DOC_EXTS | IMG_EXTS | {".pptx"}
+UPLOAD_DOC_IMG_EXTS = DOC_EXTS | IMG_EXTS | {".pptx", ".html", ".htm"}
 ALLOWED_FILE_PREFIXES = (
     "inputs/",
     "work/ppt_slides/",
@@ -315,6 +315,7 @@ def _compute_scene_diagnostics(
         slides_meta = {}
 
     ungrounded_by_scene: Dict[str, List[Dict[str, Any]]] = {}
+    slow_pace_by_scene: Dict[str, List[Dict[str, Any]]] = {}
     if isinstance(eff_qa, dict):
         checks = eff_qa.get("checks") or {}
         fg = checks.get("fact_grounding") if isinstance(checks, dict) else None
@@ -328,6 +329,13 @@ def _compute_scene_diagnostics(
                     m = re.match(r"^([A-Za-z0-9_-]+)[:\s/]", claim.strip())
                     if m:
                         ungrounded_by_scene.setdefault(m.group(1), []).append({"text": claim})
+        vp = checks.get("visual_pace") if isinstance(checks, dict) else None
+        if isinstance(vp, dict):
+            for seg in vp.get("weak_segments") or []:
+                if isinstance(seg, dict):
+                    sid_seg = str(seg.get("scene_id") or "").strip()
+                    if sid_seg:
+                        slow_pace_by_scene.setdefault(sid_seg, []).append(seg)
 
     pdir_resolved = pdir.resolve()
     diag_map: Dict[str, List[Dict[str, str]]] = {}
@@ -425,6 +433,19 @@ def _compute_scene_diagnostics(
         for claim in ungrounded_by_scene.get(sid, []):
             label = str(claim.get("claim") or claim.get("raw") or claim.get("text") or claim.get("token") or claim)
             items.append({"level": "warn", "code": "ungrounded_claim", "message": f"数值待核对：{label}"})
+
+        for seg in slow_pace_by_scene.get(sid, []):
+            dur = float(seg.get("duration_sec") or 0.0)
+            s_sec = seg.get("start_sec")
+            e_sec = seg.get("end_sec")
+            span = f"（{s_sec}s–{e_sec}s）" if s_sec is not None and e_sec is not None else ""
+            items.append(
+                {
+                    "level": "warn",
+                    "code": "slow_visual_pace",
+                    "message": f"画面连续静止 {dur:.1f} 秒{span}，建议补充聚光框、划线或拆分节拍",
+                }
+            )
 
         if items:
             diag_map[sid] = items
@@ -1128,6 +1149,23 @@ def create_app(
             qa_report,
         )
 
+        cards_pack = None
+        pack_zip = output_dir / "cards_pack.zip"
+        if pack_zip.is_file():
+            cards_dir = output_dir / "cards"
+            card_files = (
+                [p.relative_to(pdir).as_posix() for p in sorted(cards_dir.glob("card_*.png")) if p.is_file()]
+                if cards_dir.is_dir()
+                else []
+            )
+            cover_fp = output_dir / "cover.png"
+            cards_pack = {
+                "zip_path": pack_zip.relative_to(pdir).as_posix(),
+                "cover_path": cover_fp.relative_to(pdir).as_posix() if cover_fp.is_file() else (card_files[0] if card_files else ""),
+                "cards": card_files,
+                "count": len(card_files),
+            }
+
         return {
             "slug": slug,
             "project_type": proj_meta["project_type"],
@@ -1147,6 +1185,7 @@ def create_app(
             "script_preview": preview_path.read_text(encoding="utf-8") if preview_path.is_file() else "",
             "has_polish_backup": backup_path.is_file(),
             "outputs": outputs,
+            "cards_pack": cards_pack,
             "qa_report": qa_report,
             "scene_diagnostics": scene_diagnostics,
             "needs_attention_count": needs_attention_count,
@@ -1603,6 +1642,77 @@ def create_app(
         detail = _project_detail(pdir)
         detail["uploaded"] = saved
         return jsonify(detail)
+
+    @app.post("/api/projects/<slug>/import-url")
+    def api_import_url(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        url = str(body.get("url") or "").strip()
+        if not url:
+            raise ValueError("请输入要抓取的文章网页链接（http:// 或 https://）")
+        from factory.web_extract import fetch_and_extract_url
+
+        try:
+            extracted = fetch_and_extract_url(url, pdir)
+        except ValueError as exc:
+            _log_api("WARN", "ingest", f"网页抓取被拒绝: {exc}", project=slug, t0=t0, detail={"url": url})
+            return jsonify({"error": str(exc)}), 400
+        except Exception as exc:
+            _log_api("ERROR", "ingest", f"网页抓取失败: {exc}", project=slug, t0=t0, detail={"url": url})
+            return jsonify({"error": f"网页抓取失败：{exc}"}), 502
+
+        ingest_project_inputs(pdir)
+        refresh_project_manifest(pdir, skills_root=_skills_root())
+        _log_api(
+            "INFO",
+            "ingest",
+            f"网页正文抽取完成: {extracted.get('title') or url}",
+            project=slug,
+            t0=t0,
+            detail={
+                "url": extracted.get("url") or url,
+                "saved_file": extracted.get("saved_file"),
+                "backend": extracted.get("backend"),
+            },
+        )
+        detail = _project_detail(pdir)
+        detail["extracted"] = {
+            "title": extracted.get("title", ""),
+            "authors": extracted.get("authors") or [],
+            "published_at": extracted.get("published_at", ""),
+            "saved_file": extracted.get("saved_file", ""),
+            "backend": extracted.get("backend", ""),
+            "url": extracted.get("url") or url,
+        }
+        return jsonify(detail)
+
+    @app.post("/api/projects/<slug>/export-cards")
+    def api_export_cards(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        if not (pdir / "script.yaml").is_file():
+            raise FileNotFoundError("当前项目还没有 script.yaml，请先导入素材或生成分镜脚本")
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        aspect = str(body.get("aspect") or "3:4").strip()
+        if aspect not in ("3:4", "9:16", "16:9"):
+            raise ValueError("aspect 仅支持 3:4、9:16 或 16:9")
+        from factory.card_export import export_knowledge_cards
+
+        result = export_knowledge_cards(pdir, stage_dir, aspect=aspect)
+        _log_api(
+            "INFO",
+            "render",
+            f"导出封面与图文卡完成（{aspect}，共 {result.get('count', 0)} 张）",
+            project=slug,
+            t0=t0,
+            detail={"aspect": aspect, "count": result.get("count", 0), "zip_path": result.get("zip_path")},
+        )
+        return jsonify(result)
 
     @app.post("/api/projects/<slug>/upload-slide-video")
     def api_upload_slide_video(slug: str):

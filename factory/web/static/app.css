@@ -2580,6 +2580,102 @@ textarea { width: 100%; resize: vertical; min-height: 68px; }
   .launch-pill-row { grid-template-columns: 1fr; gap: 5px; }
   .launch-adv-row { flex-direction: column; align-items: stretch; }
 }
+
+/* Phase B: URL import bar, mute review, cards pack export, rehearsal modal */
+.ingest-url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-top: 12px;
+}
+.ingest-url-bar input[type="url"] {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: var(--bg-elevated);
+}
+.btn.is-mute-active {
+  background: #18181b;
+  color: #ffffff;
+  border-color: #18181b;
+}
+.cards-export-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.cards-export-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.cards-export-preview {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cards-thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+}
+.cards-thumb-grid a {
+  display: block;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+.cards-thumb-grid img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.rehearse-dialog {
+  max-width: 620px;
+}
+.rehearse-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rehearse-stage {
+  padding: 24px 20px;
+  border-radius: 14px;
+  background: #111827;
+  color: #f9fafb;
+  min-height: 210px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+.rehearse-headline {
+  font-size: 20px;
+  font-weight: 800;
+  color: #f3f4f6;
+}
+.rehearse-line {
+  font-size: 17px;
+  line-height: 1.55;
+  color: #fde68a;
+  font-weight: 600;
+}
+.rehearse-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
 .studio-dialog::backdrop {
   background: rgba(15, 23, 42, 0.36);
   backdrop-filter: blur(2px);

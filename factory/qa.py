@@ -516,6 +516,93 @@ def run_qa_checks(
         "matched_count": int(grounding_detail.get("matched_count") or 0),
     }
 
+    # 9. Cinetic-inspired visual_pace (1fps grayscale static-run advisory check)
+    pace_frame_w, pace_frame_h = 160, 90
+    pace_frame_bytes = pace_frame_w * pace_frame_h
+    pace_threshold = 1.2
+    min_weak_sec = 8
+    weak_segments: List[Dict[str, Any]] = []
+    pace_warnings: List[str] = []
+    max_static_sec = 0
+    sampled_frames = 0
+    pace_status = "ok"
+    if not mp4_path.is_file():
+        pace_status = "skipped"
+    else:
+        try:
+            pace_res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(mp4_path),
+                    "-vf",
+                    f"fps=1,scale={pace_frame_w}:{pace_frame_h},format=gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            raw_frames = pace_res.stdout or b""
+            if pace_res.returncode != 0 or len(raw_frames) < pace_frame_bytes:
+                pace_status = "skipped"
+            else:
+                sampled_frames = len(raw_frames) // pace_frame_bytes
+                static_flags: List[bool] = []
+                for fi in range(sampled_frames - 1):
+                    f_a = raw_frames[fi * pace_frame_bytes : (fi + 1) * pace_frame_bytes]
+                    f_b = raw_frames[(fi + 1) * pace_frame_bytes : (fi + 2) * pace_frame_bytes]
+                    delta = sum(abs(a - b) for a, b in zip(f_a, f_b)) / float(pace_frame_bytes)
+                    static_flags.append(delta < pace_threshold)
+
+                def _scene_id_at_sec(sec: int) -> str:
+                    t_ms = sec * 1000
+                    for sc in manifest.scenes:
+                        if sc.start_ms <= t_ms < sc.end_ms:
+                            return sc.scene_id
+                    return manifest.scenes[-1].scene_id if manifest.scenes else ""
+
+                run_start: int | None = None
+                for si, is_static in enumerate(static_flags + [False]):
+                    if is_static and run_start is None:
+                        run_start = si
+                    elif not is_static and run_start is not None:
+                        dur_sec = si - run_start
+                        if dur_sec > max_static_sec:
+                            max_static_sec = dur_sec
+                        if dur_sec >= min_weak_sec:
+                            weak_segments.append(
+                                {
+                                    "start_sec": float(run_start),
+                                    "end_sec": float(si),
+                                    "duration_sec": float(dur_sec),
+                                    "scene_id": _scene_id_at_sec(run_start),
+                                }
+                            )
+                        run_start = None
+                if weak_segments:
+                    pace_status = "slow_pace_warning"
+                    pace_warnings.append(
+                        f"检测到 {len(weak_segments)} 段连续静止 >= {min_weak_sec}s 的画面（最长 {max_static_sec}s），建议补充聚光框、划线或拆分节拍"
+                    )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pace_status = "skipped"
+
+    checks["visual_pace"] = {
+        "passed": True,
+        "status": pace_status,
+        "sampled_frames": sampled_frames,
+        "threshold": pace_threshold,
+        "min_weak_sec": min_weak_sec,
+        "max_static_sec": max_static_sec,
+        "weak_segments": weak_segments,
+        "warnings": pace_warnings,
+    }
+
     manifest_doc = load_project_manifest(project_dir)
     provenance = {
         "skill_id": str(manifest_doc.get("skill_id") or "") if manifest_doc else "",

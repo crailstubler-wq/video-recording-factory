@@ -96,6 +96,108 @@
     }
   }
 
+  // Minimalist 24x24 geometric stroke icons built strictly via createElementNS (zero innerHTML risk)
+  const SVG_ICONS = {
+    brain: [["path", { d: "M9.5 4a3 3 0 0 0-3 3 3 3 0 0 0-2.5 3 3 3 0 0 0 1 2.2A3 3 0 0 0 6.5 18H12V4z" }], ["path", { d: "M14.5 4a3 3 0 0 1 3 3 3 3 0 0 1 2.5 3 3 3 0 0 1-1 2.2A3 3 0 0 1 17.5 18H12V4z" }]],
+    cpu: [["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }], ["rect", { x: "9.5", y: "9.5", width: "5", height: "5" }], ["path", { d: "M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" }]],
+    shield: [["path", { d: "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" }], ["path", { d: "M9.5 12l2 2 3.5-4" }]],
+    lock: [["rect", { x: "5", y: "11", width: "14", height: "9", rx: "2" }], ["path", { d: "M8 11V8a4 4 0 0 1 8 0v3" }]],
+    database: [["ellipse", { cx: "12", cy: "6", rx: "7", ry: "3" }], ["path", { d: "M5 6v12c0 1.66 3.13 3 7 3s7-1.34 7-3V6" }], ["path", { d: "M5 12c0 1.66 3.13 3 7 3s7-1.34 7-3" }]],
+    bolt: [["path", { d: "M13 2L4 14h7l-1 8 9-12h-7z" }]],
+    warning: [["path", { d: "M12 4l9 16H3z" }], ["path", { d: "M12 10v4M12 17h.01" }]],
+    chart: [["path", { d: "M4 20h16" }], ["path", { d: "M7 16v-5M12 16V7M17 16v-3" }]],
+    layers: [["path", { d: "M12 3l9 5-9 5-9-5z" }], ["path", { d: "M3 12l9 5 9-5M3 16l9 5 9-5" }]],
+    spark: [["path", { d: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" }]],
+    search: [["circle", { cx: "11", cy: "11", r: "6.5" }], ["path", { d: "M16 16l5 5" }]],
+    check: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M8.5 12.2l2.4 2.4 4.8-5" }]],
+    clock: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M12 7v5l3.5 2" }]],
+    book: [["path", { d: "M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22z" }], ["path", { d: "M20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5A2.5 2.5 0 0 1 20 22z" }]],
+    code: [["path", { d: "M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" }]],
+    target: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["circle", { cx: "12", cy: "12", r: "4.5" }], ["circle", { cx: "12", cy: "12", r: "1" }]],
+    globe: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17" }]],
+    link: [["path", { d: "M10 13a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.2 6" }], ["path", { d: "M14 11a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7L12.8 18" }]],
+    eye: [["path", { d: "M2.5 12S6.2 6 12 6s9.5 6 9.5 6-3.7 6-9.5 6-9.5-6-9.5-6z" }], ["circle", { cx: "12", cy: "12", r: "2.8" }]],
+    rocket: [["path", { d: "M14 4c3 0 6 3 6 6-2 3-6 7-9 8l-5-5c1-3 5-7 8-9z" }], ["path", { d: "M6 13l-2 5 5-2M13.5 9.5h.01" }]],
+    compass: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M15.5 8.5l-2 5-5 2 2-5z" }]],
+    sliders: [["path", { d: "M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" }], ["circle", { cx: "16", cy: "7", r: "2" }], ["circle", { cx: "10", cy: "12", r: "2" }], ["circle", { cx: "18", cy: "17", r: "2" }]],
+    flame: [["path", { d: "M12 3c2 3.5 5 5.2 5 9a5 5 0 0 1-10 0c0-2.1 1-3.5 2-4.8.2 1.8 1.2 2.8 2 2.8 1 0 1-3.2 1-7z" }]],
+    network: [["circle", { cx: "12", cy: "5", r: "2.2" }], ["circle", { cx: "6", cy: "17", r: "2.2" }], ["circle", { cx: "18", cy: "17", r: "2.2" }], ["path", { d: "M10.9 7L7.1 15M13.1 7l3.8 8M8.2 17h7.6" }]],
+    file: [["path", { d: "M6 3h8l4 4v14H6z" }], ["path", { d: "M14 3v4h4M9 12h6M9 16h6" }]],
+    quote: [["path", { d: "M9 8H6a2 2 0 0 0-2 2v3h4v4H4M19 8h-3a2 2 0 0 0-2 2v3h4v4h-4" }]],
+    scale: [["path", { d: "M12 4v16M7 20h10M5 8h14" }], ["path", { d: "M5 8l-2.5 5.5h5zM19 8l-2.5 5.5h5z" }]],
+    filter: [["path", { d: "M4 5h16l-6 7v6l-4 2v-8z" }]],
+    play: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M10 8.8l5.5 3.2L10 15.2z" }]],
+    key: [["circle", { cx: "8.5", cy: "14.5", r: "3.5" }], ["path", { d: "M11.2 11.8L20 3M16.5 6.5l2.5 2.5M14 9l2 2" }]],
+    users: [["circle", { cx: "9.5", cy: "9", r: "3" }], ["path", { d: "M4 19a5.5 5.5 0 0 1 11 0" }], ["circle", { cx: "16.5", cy: "10", r: "2.2" }], ["path", { d: "M16 14.2a4.5 4.5 0 0 1 4 4.8" }]],
+    trending_up: [["path", { d: "M4 17l5.5-5.5 3.5 3.5L20 8" }], ["path", { d: "M15 8h5v5" }]],
+    alert: [["circle", { cx: "12", cy: "12", r: "8.5" }], ["path", { d: "M12 8v5M12 16h.01" }]],
+    git_branch: [["circle", { cx: "6", cy: "6", r: "2.2" }], ["circle", { cx: "18", cy: "6", r: "2.2" }], ["circle", { cx: "6", cy: "18", r: "2.2" }], ["path", { d: "M6 8.2v7.6M18 8.2c0 3.8-4 4.8-10 5.8" }]],
+    terminal: [["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2" }], ["path", { d: "M7.5 10l3 2.5-3 2.5M12.5 15h4" }]],
+    award: [["circle", { cx: "12", cy: "9", r: "5" }], ["path", { d: "M9 13.5L7.5 21l4.5-2.5L16.5 21 15 13.5" }]],
+  };
+
+  function hydrateIcons(root) {
+    if (!root) return;
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    root.querySelectorAll("[data-icon]").forEach((slot) => {
+      const key = String(slot.getAttribute("data-icon") || "").trim().toLowerCase().replace(/-/g, "_");
+      const spec = SVG_ICONS[key];
+      while (slot.firstChild) slot.removeChild(slot.firstChild);
+      if (!spec) {
+        slot.style.display = "none";
+        return;
+      }
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.9");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("class", "stage-svg-icon");
+      spec.forEach(([tag, attrs]) => {
+        const node = document.createElementNS(SVG_NS, tag);
+        Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+        svg.appendChild(node);
+      });
+      slot.appendChild(svg);
+    });
+  }
+
+  function iconSlotHTML(iconName, extraClass = "") {
+    const clean = String(iconName || "").trim();
+    if (!clean) return "";
+    return `<span class="item-icon-slot ${extraClass}" data-icon="${esc(clean)}"></span>`;
+  }
+
+  function parseNumericValue(raw) {
+    const m = String(raw || "").replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    return m ? Math.max(0, parseFloat(m[0])) : 0;
+  }
+
+  function populateKeywordMorph(canvas, sc) {
+    if (!canvas || !sc || sc.template !== "keyword_morph") return;
+    const setText = (sel, val) => {
+      const el = canvas.querySelector(sel);
+      if (!el) return;
+      const txt = String(val || "").trim();
+      el.textContent = txt;
+      if (!txt && (el.classList.contains("morph-affix") || el.classList.contains("morph-subtitle"))) {
+        el.style.display = "none";
+      }
+    };
+    setText("[data-morph-prefix]", sc.morph_prefix);
+    setText("[data-morph-from-text]", sc.morph_from);
+    setText("[data-morph-to-text]", sc.morph_to);
+    setText("[data-morph-suffix]", sc.morph_suffix);
+    setText("[data-morph-subtitle]", sc.subtitle);
+    const sufEl = canvas.querySelector("[data-morph-suffix]");
+    if (sufEl && /^[。，！？；：、）》」』”’.,!?;:]+$/.test(sufEl.textContent || "")) {
+      sufEl.classList.add("is-punct");
+    }
+  }
+
   function resolveExcerptSource(sc) {
     if (sc && String(sc.excerpt_source || "").trim()) {
       return String(sc.excerpt_source).trim();
@@ -367,6 +469,7 @@
       case "hero":
         return `
           <div class="hero-wrap anim-block" data-reveal="0">
+            ${sc.icon ? iconSlotHTML(sc.icon, "scene-hero-icon") : ""}
             ${sc.tag ? `<div class="scene-tag">${esc(sc.tag)}</div>` : ""}
             <h1 class="hero-title">${esc(sc.title)}</h1>
             ${sc.subtitle ? `<p class="hero-subtitle">${esc(sc.subtitle)}</p>` : ""}
@@ -376,6 +479,7 @@
       case "section":
         return `
           <div class="section-wrap anim-block" data-reveal="0">
+            ${sc.icon ? iconSlotHTML(sc.icon, "scene-hero-icon") : ""}
             ${sc.chapter_number ? `<div class="chapter-big-num">${esc(sc.chapter_number)}</div>` : ""}
             <h1 class="hero-title">${esc(sc.title)}</h1>
             ${sc.subtitle ? `<p class="hero-subtitle">${esc(sc.subtitle)}</p>` : ""}
@@ -400,7 +504,7 @@
               .map(
                 (it, idx) => `
               <div class="bullet-card anim-item" data-idx="${idx}">
-                <div class="bullet-badge">${esc(it.badge || String(idx + 1).padStart(2, "0"))}</div>
+                <div class="bullet-badge">${it.icon ? iconSlotHTML(it.icon) : esc(it.badge || String(idx + 1).padStart(2, "0"))}</div>
                 <div>
                   <div class="bullet-title">${esc(it.title)}</div>
                   ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
@@ -448,7 +552,10 @@
               .map(
                 (it, idx) => `
               <div class="flow-node anim-item" data-idx="${idx}">
-                <div class="flow-step-num">STEP ${String(idx + 1).padStart(2, "0")}</div>
+                <div class="flow-step-head">
+                  <div class="flow-step-num">STEP ${String(idx + 1).padStart(2, "0")}</div>
+                  ${iconSlotHTML(it.icon, "flow-icon-slot")}
+                </div>
                 <div class="bullet-title">${esc(it.title)}</div>
                 ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
               </div>`
@@ -471,7 +578,10 @@
                   <span class="timeline-dot"></span>
                 </div>
                 <div class="timeline-content">
-                  <div class="bullet-title">${esc(it.title)}</div>
+                  <div class="item-title-row">
+                    ${iconSlotHTML(it.icon, "inline-item-icon")}
+                    <div class="bullet-title">${esc(it.title)}</div>
+                  </div>
                   ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
                 </div>
               </div>`
@@ -494,7 +604,7 @@
                 return `
               <div class="cause-node anim-item" data-idx="${idx}" data-role="${esc(role)}">
                 <div class="cause-meta">
-                  <span class="cause-role">${esc(role)}</span>
+                  <span class="cause-meta-left">${iconSlotHTML(it.icon, "inline-item-icon")}<span class="cause-role">${esc(role)}</span></span>
                   <span class="cause-seq">${String(idx + 1).padStart(2, "0")}</span>
                 </div>
                 <div class="cause-body">
@@ -504,6 +614,77 @@
               </div>`;
               })
               .join("")}
+          </div>
+        `;
+      }
+
+      case "metric_chart": {
+        const items = sc.items || [];
+        const unit = String(sc.chart_unit || "").trim();
+        const parsedVals = items.map((it) => parseNumericValue(it.value));
+        const maxVal = sc.chart_max && Number(sc.chart_max) > 0
+          ? Number(sc.chart_max)
+          : Math.max(1, ...parsedVals);
+        return `
+          ${renderHeader(sc)}
+          <div class="metric-chart-wrap">
+            <div class="metric-chart-list">
+              ${items
+                .map((it, idx) => {
+                  const num = parsedVals[idx];
+                  const pct = clamp((num / maxVal) * 100, 0, 100);
+                  const displayVal = String(it.value || "").trim() || `${num}${unit}`;
+                  return `
+                <div class="chart-row anim-item" data-idx="${idx}" data-target-pct="${pct.toFixed(2)}">
+                  <div class="chart-row-head">
+                    <div class="chart-label-group">
+                      ${iconSlotHTML(it.icon, "inline-item-icon")}
+                      <span class="chart-label">${esc(it.title)}</span>
+                      ${it.badge ? `<span class="chart-badge">${esc(it.badge)}</span>` : ""}
+                    </div>
+                    <span class="chart-value">${esc(displayVal)}</span>
+                  </div>
+                  <div class="chart-track">
+                    <div class="chart-fill" style="width:0%;"></div>
+                  </div>
+                  ${it.detail ? `<div class="chart-detail">${esc(it.detail)}</div>` : ""}
+                </div>`;
+                })
+                .join("")}
+            </div>
+          </div>
+        `;
+      }
+
+      case "keyword_morph": {
+        const notes = sc.items || [];
+        return `
+          ${sc.title || sc.section_title || sc.tag ? renderHeader(sc) : ""}
+          <div class="morph-stage">
+            <div class="morph-statement" style="--morph-progress:0;">
+              <span class="morph-affix morph-prefix" data-morph-prefix="1"></span>
+              <span class="morph-slot">
+                <span class="morph-from-wrap"><span class="morph-from-text" data-morph-from-text="1"></span><span class="morph-strike" style="width:0%;"></span></span>
+                <span class="morph-to anim-item" data-idx="0" data-morph-to-text="1"></span>
+              </span>
+              <span class="morph-affix morph-suffix" data-morph-suffix="1"></span>
+            </div>
+            ${sc.subtitle ? `<p class="morph-subtitle" data-morph-subtitle="1"></p>` : ""}
+            ${
+              notes.length
+                ? `<div class="morph-notes">${notes
+                    .slice(0, 2)
+                    .map(
+                      (it, idx) => `
+                  <div class="morph-note anim-item" data-idx="${idx + 1}">
+                    ${iconSlotHTML(it.icon, "inline-item-icon")}
+                    <span class="morph-note-title">${esc(it.title)}</span>
+                    ${it.detail ? `<span class="morph-note-detail">${esc(it.detail)}</span>` : ""}
+                  </div>`
+                    )
+                    .join("")}</div>`
+                : ""
+            }
           </div>
         `;
       }
@@ -596,6 +777,7 @@
               .map(
                 (it, idx) => `
               <div class="metric-card anim-item" data-idx="${idx}">
+                ${it.icon ? iconSlotHTML(it.icon, "metric-icon-slot") : ""}
                 ${it.value ? `<div class="metric-val">${esc(it.value)}</div>` : ""}
                 <div class="bullet-title">${esc(it.title)}</div>
                 ${it.detail ? `<div class="bullet-detail">${esc(it.detail)}</div>` : ""}
@@ -805,6 +987,8 @@
     const html = buildSceneHTML(sceneData);
     canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
     populateQuoteExcerpt(canvas, sceneData);
+    populateKeywordMorph(canvas, sceneData);
+    hydrateIcons(canvas);
     applyEditorialHighlights(canvas);
     autoFitSceneCanvas(canvas, sceneData);
     window.__seek(0);
@@ -1075,10 +1259,14 @@
       if (beats.length === 1) maxRevealedIdx = 0;
     }
 
-    // Update animated list items (and Vox-style quote_excerpt highlight ink sweeps)
+    // Update animated list items (plus quote_excerpt ink sweeps, metric_chart bars, keyword_morph)
     const items = canvas.querySelectorAll(".anim-item");
     items.forEach((el) => {
       const idx = parseInt(el.getAttribute("data-idx") || "0", 10);
+      if (el.classList.contains("morph-to")) {
+        // Driven deterministically below by the keyword_morph block
+        return;
+      }
       if (el.classList.contains("excerpt-hl")) {
         // Excerpt text stays 100% readable from frame 0; only the ink highlight sweeps left-to-right.
         el.style.opacity = "1";
@@ -1101,6 +1289,28 @@
         }
         return;
       }
+      if (el.classList.contains("chart-row")) {
+        const fill = el.querySelector(".chart-fill");
+        const targetPct = parseFloat(el.getAttribute("data-target-pct") || "0");
+        if (idx > maxRevealedIdx) {
+          el.style.opacity = "0";
+          el.style.transform = "translateY(16px)";
+          el.classList.remove("is-active");
+          el.setAttribute("data-bar-progress", "0");
+          if (fill) fill.style.width = "0%";
+        } else {
+          const matchingBeat = beats.find((b, bi) => (b.reveal_index ?? bi) >= idx);
+          const p = matchingBeat
+            ? easeOutCubic((localMs - matchingBeat.local_start_ms) / Math.max(1, matchingBeat.anim_end_ms - matchingBeat.local_start_ms))
+            : 1;
+          el.style.opacity = String(clamp(p * 1.4, 0, 1));
+          el.style.transform = `translateY(${((1 - p) * 16).toFixed(2)}px)`;
+          el.classList.toggle("is-active", idx === maxRevealedIdx && items.length > 1);
+          el.setAttribute("data-bar-progress", clamp(p, 0, 1).toFixed(4));
+          if (fill) fill.style.width = `${(targetPct * clamp(p, 0, 1)).toFixed(2)}%`;
+        }
+        return;
+      }
       if (idx > maxRevealedIdx) {
         el.style.opacity = "0";
         el.style.transform = "translateY(22px)";
@@ -1120,6 +1330,40 @@
         }
       }
     });
+
+    // Cinetic shared-baseline keyword_morph deterministic transform
+    if (sc.template === "keyword_morph") {
+      const statement = canvas.querySelector(".morph-statement");
+      const fromWrap = canvas.querySelector(".morph-from-wrap");
+      const strike = canvas.querySelector(".morph-strike");
+      const toEl = canvas.querySelector(".morph-to");
+      let morphStart = dur * 0.40;
+      let morphEnd = dur * 0.65;
+      if (beats.length >= 2) {
+        morphStart = beats[1].local_start_ms;
+        morphEnd = Math.max(morphStart + 380, beats[1].anim_end_ms);
+      }
+      const rawMP = (localMs - morphStart) / Math.max(1, morphEnd - morphStart);
+      const mp = easeInOutCubic(rawMP);
+      const strikeP = easeOutCubic(clamp(rawMP * 1.45, 0, 1));
+      const revealP = easeOutCubic(clamp((rawMP - 0.18) / 0.82, 0, 1));
+      if (statement) {
+        statement.style.setProperty("--morph-progress", mp.toFixed(4));
+        statement.classList.toggle("is-morphed", mp >= 0.99);
+      }
+      if (strike) {
+        strike.style.width = `${(strikeP * 100).toFixed(2)}%`;
+      }
+      if (fromWrap) {
+        fromWrap.style.opacity = (1 - 0.48 * mp).toFixed(3);
+        fromWrap.style.transform = `translateY(${(-mp * 68).toFixed(2)}%) scale(${(1 - mp * 0.38).toFixed(4)})`;
+      }
+      if (toEl) {
+        toEl.style.opacity = revealP.toFixed(3);
+        toEl.style.transform = `translateY(${((1 - revealP) * 26).toFixed(2)}px)`;
+        toEl.classList.toggle("is-active", revealP > 0.2);
+      }
+    }
 
     // Subtle deterministic macro camera drift for quote_excerpt clipping card
     if (sc.template === "quote_excerpt") {

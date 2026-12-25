@@ -7,7 +7,7 @@ import docx
 import fitz
 from PIL import Image
 
-DOC_EXTS = {".md", ".txt", ".pdf", ".docx"}
+DOC_EXTS = {".md", ".txt", ".pdf", ".docx", ".html", ".htm"}
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
@@ -21,6 +21,22 @@ def extract_text_from_file(path: Path) -> str:
     ext = path.suffix.lower()
     if ext in {".md", ".txt"}:
         return path.read_text(encoding="utf-8", errors="replace").strip()
+    if ext in {".html", ".htm"}:
+        from factory.web_extract import extract_html_article
+
+        raw_html = path.read_text(encoding="utf-8", errors="replace")
+        article = extract_html_article(raw_html)
+        parts: List[str] = []
+        title = str(article.get("title") or "").strip()
+        md = str(article.get("markdown") or "").strip()
+        txt = str(article.get("text") or "").strip()
+        if title and not md.lstrip().startswith("# "):
+            parts.append(f"# {title}")
+        if md:
+            parts.append(md)
+        elif txt:
+            parts.append(txt)
+        return "\n\n".join(parts).strip()
     if ext == ".pdf":
         doc = fitz.open(path)
         try:

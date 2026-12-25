@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,9 +37,12 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "comparison",
     "quote_code",
     "quote_excerpt",
+    "metric_chart",
+    "keyword_morph",
     "summary",
 }
 _ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
+_ICON_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
 def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
@@ -137,18 +142,21 @@ def _build_director_prompt(
 1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
    - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
    - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
-2. **智能选用全部 11 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
-   - `hero`：开场封面（tag, title, subtitle）
-   - `section`：大章节过渡（chapter_number, title, subtitle, chapters）
-   - `bullets`：递进要点卡（title, items: [{{title, detail, badge}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
+2. **智能选用全部 13 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+   - `hero`：开场封面（tag, title, subtitle, 可选 icon）
+   - `section`：大章节过渡（chapter_number, title, subtitle, chapters, 可选 icon）
+   - `bullets`：递进要点卡（title, items: [{{title, detail, badge, icon}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
    - `split_media`：图文对照（title, media_path 必须严格来自上方配图清单, media_caption, media_side: "left"|"right", items, beats）
-   - `flow`：流程/架构步骤（title, items: [{{title, detail}}]，beats 按 reveal_index 逐级点亮）
-   - `timeline`：时间轴演进（title, items: [{{value/badge, title, detail}}]，按时间或阶段推进）
-   - `cause_chain`：因果链拆解（title, items: [{{badge/value, title, detail}}]，展示原因→机制→结果）
+   - `flow`：流程/架构步骤（title, items: [{{title, detail, icon}}]，beats 按 reveal_index 逐级点亮）
+   - `timeline`：时间轴演进（title, items: [{{value/badge, title, detail, icon}}]，按时间或阶段推进）
+   - `cause_chain`：因果链拆解（title, items: [{{badge/value, title, detail, icon}}]，展示原因→机制→结果）
    - `comparison`：方案/前后对比表（title, left_title, right_title, rows: [{{dimension, left, right}}]，beats 按 reveal_index 逐行展开）
    - `quote_code`：金句（quote, author）或代码走读（code, code_lang, notes, beats[].highlight_lines）
    - `quote_excerpt`：原文真迹微距（title, tag, quote: 原文摘录 1~3 句, excerpt_source: 来源标题/页码, excerpt_highlights: 1~3 个随口播逐段高亮的原句片段, beats 按 reveal_index=0,1,2 触发划线）
-   - `summary`：关键数据/行动总结（title, items: [{{value, title, detail}}]，beats）
+   - `metric_chart`：动态数据柱状图（title, chart_unit, chart_max, items: [{{title, value, detail, badge, icon}}]，beats 按 reveal_index 逐项增长动画）
+   - `keyword_morph`：同位词替换转折（title, morph_prefix, morph_from, morph_to, morph_suffix, subtitle, 保留上下文稳态仅高亮替换核心词）
+   - `summary`：关键数据/行动总结（title, items: [{{value, title, detail, icon}}]，beats）
+   - 可选 `icon` 图标键（简洁几何图标）：`brain, cpu, shield, lock, database, bolt, warning, chart, layers, spark, search, check, clock, book, code, target, globe, link, eye, rocket`
 3. **证据引用与事实核验**：
    - 涉及文档事实或数据的分镜，请附带可选 `evidence: [{{"source": "inputs/...", "section": "小节名", "page": null, "excerpt": "简短原文依据"}}]`；`source` 必须严格来自上方可用文档清单，严禁编造路径或数据。
 4. **严格合法 JSON 输出**（只输出 JSON 对象，不要任何解释文字）：
@@ -272,6 +280,48 @@ def _sanitize_ai_scenes(
             if not norm_beats:
                 norm_beats = [{"id": "b01", "lines": [{"text": str(sc.get("title") or "继续看下一页内容。")}]}]
             sc["beats"] = norm_beats
+        if "icon" in sc:
+            ic = str(sc.get("icon") or "").strip().lower()
+            if _ICON_KEY_RE.match(ic):
+                sc["icon"] = ic
+            else:
+                sc.pop("icon", None)
+        if isinstance(sc.get("items"), list):
+            clean_items = []
+            for it in sc["items"]:
+                if not isinstance(it, dict):
+                    continue
+                nit = dict(it)
+                if "icon" in nit:
+                    ic = str(nit.get("icon") or "").strip().lower()
+                    if _ICON_KEY_RE.match(ic):
+                        nit["icon"] = ic
+                    else:
+                        nit.pop("icon", None)
+                clean_items.append(nit)
+            sc["items"] = clean_items
+        if "chart_unit" in sc:
+            unit = str(sc.get("chart_unit") or "").strip()[:16]
+            if unit:
+                sc["chart_unit"] = unit
+            else:
+                sc.pop("chart_unit", None)
+        if "chart_max" in sc:
+            raw_max = sc.get("chart_max")
+            try:
+                fmax = float(raw_max)
+                if not math.isfinite(fmax) or fmax <= 0 or isinstance(raw_max, bool):
+                    raise ValueError("invalid")
+                sc["chart_max"] = fmax
+            except (TypeError, ValueError):
+                sc.pop("chart_max", None)
+        for mk in ("morph_prefix", "morph_from", "morph_to", "morph_suffix"):
+            if mk in sc:
+                mv = str(sc.get(mk) or "").strip()[:80]
+                if mv:
+                    sc[mk] = mv
+                else:
+                    sc.pop(mk, None)
         if "excerpt_source" in sc:
             sc["excerpt_source"] = str(sc.get("excerpt_source") or "").strip()[:160]
         if "excerpt_highlights" in sc:
