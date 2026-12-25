@@ -112,6 +112,14 @@ class Beat(BaseModel):
     lines: List[SpokenLine] = Field(min_length=1)
 
 
+def _coerce_scalar_str(v):
+    if v is None:
+        return ""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return f"{v:g}" if isinstance(v, float) and v.is_integer() else str(v)
+    return v
+
+
 class BulletItem(BaseModel):
     title: str
     detail: str = ""
@@ -119,11 +127,21 @@ class BulletItem(BaseModel):
     value: str = ""
     icon: str = ""
 
+    @field_validator("title", "detail", "badge", "value", "icon", mode="before")
+    @classmethod
+    def coerce_item_strings(cls, v):
+        return _coerce_scalar_str(v)
+
 
 class ComparisonRow(BaseModel):
     dimension: str = ""
     left: str
     right: str
+
+    @field_validator("dimension", "left", "right", mode="before")
+    @classmethod
+    def coerce_row_strings(cls, v):
+        return _coerce_scalar_str(v)
 
 
 class EvidenceRef(BaseModel):
@@ -179,6 +197,26 @@ class Scene(BaseModel):
     notes: List[str] = Field(default_factory=list)
     evidence: List[EvidenceRef] = Field(default_factory=list)
     beats: List[Beat] = Field(min_length=1)
+
+    @field_validator(
+        "tag",
+        "section_title",
+        "chapter_number",
+        "title",
+        "subtitle",
+        "quote",
+        "author",
+        "excerpt_source",
+        "chart_unit",
+        "morph_prefix",
+        "morph_from",
+        "morph_to",
+        "morph_suffix",
+        mode="before",
+    )
+    @classmethod
+    def coerce_scene_strings(cls, v):
+        return _coerce_scalar_str(v)
 
     @field_validator("id")
     @classmethod

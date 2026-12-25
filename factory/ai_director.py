@@ -292,6 +292,20 @@ def _sanitize_ai_scenes(
                 if not isinstance(it, dict):
                     continue
                 nit = dict(it)
+                for fk in ("title", "detail", "badge", "value"):
+                    if fk in nit:
+                        raw_v = nit.get(fk)
+                        if raw_v is None:
+                            nit[fk] = ""
+                        elif isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+                            nit[fk] = f"{raw_v:g}" if isinstance(raw_v, float) and raw_v.is_integer() else str(raw_v)
+                        else:
+                            nit[fk] = str(raw_v).strip()
+                if not str(nit.get("title") or "").strip():
+                    fallback_t = str(nit.get("value") or nit.get("detail") or "").strip()
+                    if not fallback_t:
+                        continue
+                    nit["title"] = fallback_t
                 if "icon" in nit:
                     ic = str(nit.get("icon") or "").strip().lower()
                     if _ICON_KEY_RE.match(ic):
@@ -300,6 +314,25 @@ def _sanitize_ai_scenes(
                         nit.pop("icon", None)
                 clean_items.append(nit)
             sc["items"] = clean_items
+        if isinstance(sc.get("rows"), list):
+            clean_rows = []
+            for r in sc["rows"]:
+                if not isinstance(r, dict):
+                    continue
+                nr = {}
+                for rk in ("dimension", "left", "right"):
+                    rv = r.get(rk)
+                    nr[rk] = "" if rv is None else str(rv).strip()
+                if nr["left"] or nr["right"]:
+                    clean_rows.append(nr)
+            sc["rows"] = clean_rows
+        for list_key in ("notes", "chapters"):
+            if isinstance(sc.get(list_key), list):
+                sc[list_key] = [str(x).strip() for x in sc[list_key] if x is not None and str(x).strip()]
+        for str_key in ("tag", "section_title", "chapter_number", "title", "subtitle", "quote", "author"):
+            if str_key in sc:
+                sv = sc.get(str_key)
+                sc[str_key] = "" if sv is None else str(sv).strip()
         if "chart_unit" in sc:
             unit = str(sc.get("chart_unit") or "").strip()[:16]
             if unit:

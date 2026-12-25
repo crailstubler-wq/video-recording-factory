@@ -258,6 +258,40 @@ class TestVisualPaceAndDirectorPhaseB(unittest.TestCase):
         )
         self.assertIn("13 类动态图文模板", prompt)
         self.assertIn("metric_chart", prompt)
+
+        # Numeric JSON values returned by LLMs for items[].value / rows[] / chapter_number must coerce cleanly
+        from factory.schema import VideoScript
+
+        coerced_scenes = _sanitize_ai_scenes(
+            [
+                {
+                    "id": "s16",
+                    "template": "metric_chart",
+                    "title": "指标对比",
+                    "chapter_number": 3,
+                    "chart_unit": "%",
+                    "items": [
+                        {"title": "方案 A", "value": 100, "detail": "满分表现", "badge": 1},
+                        {"title": "方案 B", "value": 100.0, "detail": None},
+                        {"title": "方案 C", "value": 0, "detail": "基线"},
+                    ],
+                    "beats": [{"id": "b01", "lines": [{"text": "对比三组方案指标。"}]}],
+                },
+                {
+                    "id": "s17",
+                    "template": "comparison",
+                    "title": "数值对照",
+                    "rows": [{"dimension": "延迟", "left": 1200, "right": 3}],
+                    "beats": [{"id": "b01", "lines": [{"text": "延迟显著下降。"}]}],
+                },
+            ],
+            valid_images=set(),
+        )
+        vs = VideoScript.model_validate({"meta": {"title": "coercion-test"}, "scenes": coerced_scenes})
+        self.assertEqual([it.value for it in vs.scenes[0].items], ["100", "100", "0"])
+        self.assertEqual(vs.scenes[0].chapter_number, "3")
+        self.assertEqual(vs.scenes[1].rows[0].left, "1200")
+        self.assertEqual(vs.scenes[1].rows[0].right, "3")
         self.assertIn("keyword_morph", prompt)
         self.assertIn("brain, cpu, shield", prompt)
 
