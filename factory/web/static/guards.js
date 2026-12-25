@@ -29,6 +29,7 @@ export const QA_CHECK_TITLES = {
   source_and_lock_integrity: "素材指纹与原稿保护",
   fact_grounding: "引用来源与数值核对",
   visual_pace: "视觉节奏流畅度",
+  duration_target: "目标时长偏差核查",
 };
 
 export function humanizeQaTitle(key) {

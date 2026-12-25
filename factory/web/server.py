@@ -2955,10 +2955,72 @@ def create_app(
 
     @app.get("/api/skills/<skill_id>")
     def api_get_skill(skill_id: str):
+        from factory.video_reverse import get_skill_reference_report
+
         skill = get_skill(_skills_root(), skill_id)
         if skill is None:
             return jsonify({"error": f"未找到 Skill: {skill_id}"}), 404
+        rep = get_skill_reference_report(skill["skill_dir"], skill["id"])
+        skill["has_reference_report"] = bool(rep)
+        skill["reference_report"] = rep
         return jsonify(skill)
+
+    @app.get("/api/skills/<skill_id>/report/<path:rel_path>")
+    def api_get_skill_report_file(skill_id: str, rel_path: str):
+        from factory.video_reverse import REFERENCE_REPORT_DIRNAME
+
+        skill = get_skill(_skills_root(), skill_id)
+        if skill is None:
+            return jsonify({"error": f"未找到 Skill: {skill_id}"}), 404
+        report_root = (Path(skill["skill_dir"]) / REFERENCE_REPORT_DIRNAME).resolve()
+        if not report_root.is_dir():
+            return jsonify({"error": "该模板没有关联的参考视频拆解报告"}), 404
+        target = (report_root / rel_path).resolve()
+        if not target.is_relative_to(report_root) or not target.is_file():
+            return jsonify({"error": "未找到报告资源或路径越界"}), 404
+        return send_file(target)
+
+    @app.post("/api/skills/from-video")
+    def api_skill_from_video():
+        from factory.video_reverse import build_skill_from_reference_video
+
+        t0 = time.monotonic()
+        skills_base = _ensure_writable_skills_root()
+        f = request.files.get("video") or request.files.get("file")
+        if not f or not (f.filename or "").strip():
+            raise ValueError("请上传参考视频文件（支持 .mp4 / .mov / .webm / .m4v）")
+        safe_name = _sanitize_filename(f.filename, VIDEO_EXTS)
+        skill_id = str(request.form.get("skill_id") or "").strip()
+        skill_name = str(request.form.get("name") or "").strip()
+        description = str(request.form.get("description") or "").strip()
+        overwrite = _is_truthy(request.form.get("overwrite", "true"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_vid = Path(tmp) / safe_name
+            f.save(tmp_vid)
+            try:
+                skill = build_skill_from_reference_video(
+                    skills_base,
+                    tmp_vid,
+                    skill_id=skill_id,
+                    skill_name=skill_name,
+                    description=description,
+                    overwrite=overwrite,
+                )
+            except FileExistsError as exc:
+                _log_api("WARN", "system", f"从参考视频生成 Skill 冲突: {exc}", t0=t0)
+                return jsonify({"error": str(exc)}), 409
+            except (ValidationError, ValueError) as exc:
+                _log_api("WARN", "system", f"从参考视频生成 Skill 失败: {exc}", t0=t0)
+                return jsonify({"error": str(exc)}), 400
+        _log_api(
+            "INFO",
+            "system",
+            f"从参考视频提取模板成功: {skill['id']} ({safe_name})",
+            t0=t0,
+            detail={"id": skill["id"], "name": skill["name"], "source_video": safe_name},
+        )
+        return jsonify(skill), 201
 
     @app.put("/api/skills/<skill_id>")
     def api_update_skill(skill_id: str):

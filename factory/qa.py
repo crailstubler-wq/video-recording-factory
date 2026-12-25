@@ -603,6 +603,45 @@ def run_qa_checks(
         "warnings": pace_warnings,
     }
 
+    # 10. Target duration drift advisory check (when meta.target_duration_sec is configured)
+    target_sec = (
+        int(script_obj.meta.target_duration_sec)
+        if script_obj is not None and getattr(script_obj.meta, "target_duration_sec", None)
+        else None
+    )
+    actual_sec = round((v_ms if v_ms > 0 else expected_ms) / 1000.0, 2)
+    if target_sec and target_sec > 0:
+        delta_sec = round(actual_sec - target_sec, 2)
+        delta_pct = round(abs(delta_sec) / target_sec * 100.0, 1)
+        if delta_pct > 15.0:
+            sign = "+" if delta_sec > 0 else ""
+            dur_status = "duration_drift_warning"
+            dur_warnings = [
+                f"实际成片时长 {actual_sec:.1f}s 偏离目标 {target_sec}s（{sign}{delta_sec:.1f}s / {delta_pct:.1f}%），建议精简或补充口播台词"
+            ]
+        else:
+            dur_status = "on_target"
+            dur_warnings = []
+        checks["duration_target"] = {
+            "passed": True,
+            "status": dur_status,
+            "target_sec": target_sec,
+            "actual_sec": actual_sec,
+            "delta_sec": delta_sec,
+            "delta_pct": delta_pct,
+            "warnings": dur_warnings,
+        }
+    else:
+        checks["duration_target"] = {
+            "passed": True,
+            "status": "no_target",
+            "target_sec": None,
+            "actual_sec": actual_sec,
+            "delta_sec": 0.0,
+            "delta_pct": 0.0,
+            "warnings": [],
+        }
+
     manifest_doc = load_project_manifest(project_dir)
     provenance = {
         "skill_id": str(manifest_doc.get("skill_id") or "") if manifest_doc else "",

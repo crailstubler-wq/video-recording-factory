@@ -677,6 +677,7 @@
               <span class="muted" style="font-size:13px;">新建作品时自动匹配最合适的制作模板，也可上传自定义 Skill 包</span>
               <div class="btn-group">
                 <button id="btn-refresh-skills" type="button" class="btn btn-ghost btn-sm">刷新</button>
+                <button id="btn-open-video-skill" type="button" class="btn btn-secondary btn-sm">从参考视频提取模板</button>
                 <button id="btn-open-upload-skill" type="button" class="btn btn-primary btn-sm">↑ 上传模板包</button>
               </div>
             </div>
@@ -710,6 +711,7 @@
 
                   <p id="skill-detail-desc" class="skill-preview-desc">-</p>
                   <div id="skill-human-summary" class="skill-human-grid"></div>
+                  <div id="skill-ref-report-box" class="surface-card" style="margin-top:12px;padding:12px 14px;" hidden></div>
 
                   <details class="advanced-drawer" style="margin-top:12px;">
                     <summary>技术规范与提示词（高级）</summary>
@@ -1263,6 +1265,32 @@
       <div class="dialog-actions">
         <button id="btn-cancel-upload-skill" type="button" class="btn btn-ghost">取消</button>
         <button id="btn-submit-upload-skill" type="submit" class="btn btn-primary">校验并安装</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal 5B: Extract Custom Skill from Reference Video -->
+  <dialog id="video-skill-dialog" class="studio-dialog studio-dialog-wide" aria-labelledby="video-skill-dialog-title">
+    <h3 id="video-skill-dialog-title">从参考视频提取制作模板</h3>
+    <p>上传一条你喜欢的标杆短视频（.mp4 / .mov），本机零依赖自动逆向提取镜头节奏、主色板与故事板，并生成可复用的自定义模板和离线拆片报告。</p>
+    <form id="video-skill-form" class="stacked-form">
+      <label class="field-stack" for="video-skill-file">
+        <span>选择参考视频（建议 10 秒 ~ 3 分钟，≤ 120MB）</span>
+        <input id="video-skill-file" type="file" accept=".mp4,.mov,.webm,.m4v" required />
+      </label>
+      <div class="field-row-2">
+        <label class="field-stack" for="video-skill-name">
+          <span>模板名称（可选）</span>
+          <input id="video-skill-name" type="text" placeholder="例如：暖纸热点科普风" autocomplete="off" />
+        </label>
+        <label class="field-stack" for="video-skill-id">
+          <span>模板英文标识（可选，留空自动生成）</span>
+          <input id="video-skill-id" type="text" placeholder="例如：ref-hot-science" autocomplete="off" />
+        </label>
+      </div>
+      <div class="dialog-actions">
+        <button id="btn-cancel-video-skill" type="button" class="btn btn-ghost">取消</button>
+        <button id="btn-submit-video-skill" type="submit" class="btn btn-primary">开始逆向提取并安装</button>
       </div>
     </form>
   </dialog>

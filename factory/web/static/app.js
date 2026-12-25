@@ -2408,6 +2408,32 @@ function renderSkillDetailPanel() {
     <div class="skill-human-card"><div class="skill-human-label">叙事特点</div><div class="skill-human-value">${esc(narrationMap[detail.constraints?.narration] || detail.constraints?.narration || "自然讲解")}</div></div>
   `;
 
+  const refBox = $("skill-ref-report-box");
+  if (refBox) {
+    const rep = detail.reference_report;
+    if (detail.has_reference_report && rep) {
+      const s = rep.summary || {};
+      const swatches = (s.dominant_hexes || [])
+        .map((hx) => `<span title="${esc(hx)}" style="display:inline-block;width:16px;height:16px;border-radius:4px;border:1px solid rgba(0,0,0,0.12);background:${esc(hx)};vertical-align:middle;"></span>`)
+        .join(" ");
+      refBox.hidden = false;
+      refBox.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong>参考视频逆向拆片报告</strong>
+            <span class="muted" style="font-size:12px;margin-left:8px;">${esc(s.aspect_ratio || "")} · ${esc(String(s.duration_sec || 0))}s · ${esc(String(s.shots_count || 0))} 镜头（均 ${esc(String(s.avg_shot_sec || 0))}s/镜）· 推荐主题 ${esc(s.recommended_theme || "-")}</span>
+          </div>
+          ${rep.report_url ? `<a class="btn btn-secondary btn-sm" href="${esc(rep.report_url)}" target="_blank" rel="noopener">查看完整拆片报告 ↗</a>` : ""}
+        </div>
+        ${swatches ? `<div style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px;"><span class="muted">提取主色板：</span>${swatches}</div>` : ""}
+        ${rep.storyboard_url ? `<img src="${esc(rep.storyboard_url)}" alt="参考视频故事板" style="width:100%;max-height:220px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:#0f172a;" />` : ""}
+      `;
+    } else {
+      refBox.hidden = true;
+      refBox.innerHTML = "";
+    }
+  }
+
   $("skill-detail-constraints").innerHTML = `
     <span class="badge badge-warn">视觉策略：${esc(detail.constraints?.source_visual || "-")}</span>
     <span class="badge badge-ok">讲稿策略：${esc(detail.constraints?.narration || "-")}</span>
@@ -3401,6 +3427,39 @@ function bindEvents() {
   });
 
   $("btn-refresh-skills").addEventListener("click", () => loadSkills().catch((e) => showToast(e.message, "err")));
+  $("btn-open-video-skill")?.addEventListener("click", () => {
+    $("video-skill-form")?.reset();
+    $("video-skill-dialog")?.showModal();
+  });
+  $("btn-cancel-video-skill")?.addEventListener("click", () => $("video-skill-dialog")?.close());
+  $("video-skill-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = $("video-skill-file")?.files?.[0];
+    if (!f) return;
+    const btn = $("btn-submit-video-skill");
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "正在逆向拆片与生成模板...";
+    const fd = new FormData();
+    fd.append("video", f);
+    const nameVal = $("video-skill-name")?.value.trim() || "";
+    const idVal = $("video-skill-id")?.value.trim() || "";
+    if (nameVal) fd.append("name", nameVal);
+    if (idVal) fd.append("skill_id", idVal);
+    fd.append("overwrite", "true");
+    try {
+      const skill = await api("/api/skills/from-video", { method: "POST", body: fd });
+      $("video-skill-dialog")?.close();
+      await loadSkills();
+      await selectSkillCard(skill.id);
+      showToast(`已从参考视频提取模板「${skill.name || skill.id}」`, "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
   $("btn-open-upload-skill").addEventListener("click", () => $("upload-skill-dialog").showModal());
   $("btn-cancel-upload-skill").addEventListener("click", () => $("upload-skill-dialog").close());
   $("upload-skill-form").addEventListener("submit", async (e) => {
