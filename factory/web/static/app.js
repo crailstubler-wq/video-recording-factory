@@ -164,16 +164,21 @@ function mergeIncrementalLogs(accLogs, payload) {
 function scheduleImpactPreview() {
   const bar = $("script-impact-bar");
   if (!bar) return;
+  clearTimeout(impactPreviewTimer);
   if (!state.dirty || !state.activeSlug || !state.script) {
     bar.hidden = true;
     bar.innerHTML = "";
     return;
   }
-  clearTimeout(impactPreviewTimer);
+  const targetSlug = state.activeSlug;
   impactPreviewTimer = setTimeout(async () => {
+    if (!state.dirty || !state.activeSlug || state.activeSlug !== targetSlug || !state.script) {
+      bar.hidden = true;
+      return;
+    }
     try {
       const payload = state.yamlMode ? { yaml: $("yaml-textarea").value } : { script: state.script };
-      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/impact-preview`, {
+      const res = await api(`/api/projects/${encodeURIComponent(targetSlug)}/impact-preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -586,6 +591,19 @@ function initProjectMoreMenu() {
 
 async function openProjectWorkspace(slug, targetStep = "", { syncHash = true, sceneId = "" } = {}) {
   stopAllAudioPreviews();
+  if (state.inlineTaskES) {
+    state.inlineTaskES.close();
+    state.inlineTaskES = null;
+  }
+  state.inlineTaskScope = "";
+  if ($("ingest-task-progress")) $("ingest-task-progress").hidden = true;
+  if ($("script-task-progress")) $("script-task-progress").hidden = true;
+  if (state.activeSlug !== slug) {
+    state.pptFiles = [];
+    if ($("ingest-url-input")) $("ingest-url-input").value = "";
+    if ($("md-paste-content")) $("md-paste-content").value = "";
+    if ($("unified-brief-input")) $("unified-brief-input").value = "";
+  }
   state.activeSlug = slug;
   state.project = await api(`/api/projects/${encodeURIComponent(slug)}`);
   state.script = state.project.script ? structuredClone(state.project.script) : null;
@@ -1485,7 +1503,9 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, i
     accLogs = mergeIncrementalLogs(accLogs, cur);
     logCursor = Number(cur.log_cursor ?? accLogs.length);
     const merged = { ...cur, logs: accLogs };
-    showInlineTaskProgress(scope, merged);
+    if (!task.slug || state.activeSlug === task.slug) {
+      showInlineTaskProgress(scope, merged);
+    }
     if (cur.status === "succeeded" || cur.status === "failed" || cur.status === "cancelled") {
       es.close();
       state.inlineTaskES = null;
