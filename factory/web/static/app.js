@@ -2767,7 +2767,7 @@ function renderDeliverySection() {
   if ($("cards-export-card")) {
     $("cards-export-card").hidden = !Boolean(state.script || p?.has_script);
   }
-  renderCardsExportPreview(p?.cards_pack);
+  if (p?.slug) renderCardsPackPreview(p.slug, p?.cards_pack);
   $("delivery-section").hidden = !hasVideo && !p?.qa_report;
   if (!hasVideo && !p?.qa_report) return;
 
