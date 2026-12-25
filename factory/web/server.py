@@ -1195,7 +1195,8 @@ def create_app(
     def api_status():
         cfg = _cfg()
         qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
-        task_stats = jobs.task_stats()
+        live_slugs = [d.name for d in _iter_project_dirs()]
+        task_stats = jobs.task_stats(allowed_slugs=live_slugs)
         log_stats = ops_logger.query(limit=0)["stats"]
         return jsonify(
             {
@@ -1220,7 +1221,8 @@ def create_app(
         delivered_projects = sum(
             1 for p in projects if p.get("has_video") and p.get("qa_passed") is not False
         )
-        task_stats = jobs.task_stats()
+        live_slugs = [p["slug"] for p in projects]
+        task_stats = jobs.task_stats(allowed_slugs=live_slugs)
         log_summary = ops_logger.query(limit=0)
         log_stats = log_summary["stats"]
         skills = list_skills(_skills_root())
@@ -1237,7 +1239,7 @@ def create_app(
                 "task_stats": task_stats,
                 "log_stats": log_stats,
                 "recent_projects": projects[:8],
-                "recent_tasks": jobs.list_tasks(limit=10),
+                "recent_tasks": jobs.list_tasks(allowed_slugs=live_slugs, limit=10),
                 "env": {
                     "ffmpeg": bool(shutil.which("ffmpeg")),
                     "ffprobe": bool(shutil.which("ffprobe")),
@@ -1523,6 +1525,7 @@ def create_app(
             _log_api("WARN", "system", f"拒绝删除正在运行的项目: {slug}", project=slug, t0=t0)
             return jsonify({"error": f"任务 '{slug}' 正在录制中，请先取消录制后再删除。"}), 409
         shutil.rmtree(pdir)
+        jobs.purge_slug(slug)
         store = jobs.get_store()
         if store is not None:
             store.delete_project_summary(slug)
@@ -2299,6 +2302,7 @@ def create_app(
         status_filter = request.args.get("status", "").strip()
         q_filter = request.args.get("q", "").strip()
         include_logs = _is_truthy(request.args.get("include_logs"))
+        include_deleted = _is_truthy(request.args.get("include_deleted"))
         limit = _parse_int_arg("limit", 150, minimum=1, maximum=1000)
         offset = _parse_int_arg("offset", 0, minimum=0, maximum=100000)
         limit_groups = _parse_int_arg("limit_groups", 50, minimum=1, maximum=200)
@@ -2331,12 +2335,15 @@ def create_app(
         else:
             project_slugs = sorted(d.name for d in _iter_project_dirs())
 
+        eff_allowed_slugs = None if include_deleted else project_slugs
+
         tasks_list = jobs.list_tasks(
             slug=slug_filter,
             kind=kind_filter,
             status=status_filter,
             q=q_filter,
             matching_slugs=matching_slugs,
+            allowed_slugs=eff_allowed_slugs,
             limit=limit,
             offset=offset,
             include_logs=include_logs,
@@ -2348,6 +2355,7 @@ def create_app(
             status=status_filter,
             q=q_filter,
             matching_slugs=matching_slugs,
+            allowed_slugs=eff_allowed_slugs,
             limit_groups=limit_groups,
             offset_groups=offset_groups,
             per_group_limit=per_group_limit,
@@ -2413,7 +2421,7 @@ def create_app(
                 "per_group_limit": grouped_result["per_group_limit"],
                 "include_logs": include_logs,
                 "projects": project_slugs,
-                "stats": jobs.task_stats(),
+                "stats": jobs.task_stats(allowed_slugs=eff_allowed_slugs),
             }
         )
 

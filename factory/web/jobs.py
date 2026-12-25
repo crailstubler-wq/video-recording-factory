@@ -425,6 +425,24 @@ class BuildJobManager:
         assert self._logger is not None
         return self._logger
 
+    def purge_slug(self, slug: str) -> int:
+        s = str(slug or "").strip()
+        if not s:
+            return 0
+        removed = 0
+        with self._cond:
+            to_remove = [
+                jid
+                for jid, job in self._jobs.items()
+                if job.slug == s and job.status not in ("queued", "running")
+            ]
+            for jid in to_remove:
+                self._jobs.pop(jid, None)
+                removed += 1
+        if self._store is not None:
+            removed = max(removed, self._store.delete_tasks_by_slug(s))
+        return removed
+
     def list_tasks(
         self,
         *,
@@ -433,6 +451,8 @@ class BuildJobManager:
         status: str = "",
         q: str = "",
         matching_slugs: Optional[Collection[str]] = None,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
         limit: int = 100,
         offset: int = 0,
         include_logs: bool = False,
@@ -444,12 +464,22 @@ class BuildJobManager:
                 status=status,
                 q=q,
                 matching_slugs=matching_slugs,
+                allowed_slugs=allowed_slugs,
+                include_system=include_system,
                 limit=limit,
                 offset=offset,
                 include_logs=include_logs,
             )
         with self._cond:
             items = [j.to_dict(include_logs=include_logs) for j in self._jobs.values()]
+        if allowed_slugs is not None:
+            allowed_set = {str(s).strip() for s in allowed_slugs if str(s or "").strip()}
+            items = [
+                i
+                for i in items
+                if (include_system and not str(i.get("slug") or "").strip())
+                or str(i.get("slug") or "").strip() in allowed_set
+            ]
         if slug:
             if slug == "_system":
                 items = [i for i in items if not str(i.get("slug") or "").strip()]
@@ -483,6 +513,8 @@ class BuildJobManager:
         status: str = "",
         q: str = "",
         matching_slugs: Optional[Collection[str]] = None,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
         limit_groups: int = 50,
         offset_groups: int = 0,
         per_group_limit: int = 50,
@@ -495,6 +527,8 @@ class BuildJobManager:
                 status=status,
                 q=q,
                 matching_slugs=matching_slugs,
+                allowed_slugs=allowed_slugs,
+                include_system=include_system,
                 limit_groups=limit_groups,
                 offset_groups=offset_groups,
                 per_group_limit=per_group_limit,
@@ -506,6 +540,8 @@ class BuildJobManager:
             status=status,
             q=q,
             matching_slugs=matching_slugs,
+            allowed_slugs=allowed_slugs,
+            include_system=include_system,
             limit=1000000,
             include_logs=include_logs,
         )
@@ -555,9 +591,14 @@ class BuildJobManager:
             "per_group_limit": max(0, int(per_group_limit)),
         }
 
-    def task_stats(self) -> dict:
+    def task_stats(
+        self,
+        *,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
+    ) -> dict:
         if self._store is not None:
-            return self._store.stats()
+            return self._store.stats(allowed_slugs=allowed_slugs, include_system=include_system)
         counts: Dict[str, Any] = {
             "total": 0,
             "queued": 0,
@@ -568,8 +609,17 @@ class BuildJobManager:
             "active": 0,
             "by_kind": {},
         }
+        allowed_set = (
+            {str(s).strip() for s in allowed_slugs if str(s or "").strip()}
+            if allowed_slugs is not None
+            else None
+        )
         with self._cond:
             for job in self._jobs.values():
+                if allowed_set is not None:
+                    js = str(job.slug or "").strip()
+                    if not ((include_system and not js) or js in allowed_set):
+                        continue
                 counts["total"] += 1
                 if job.status in counts:
                     counts[job.status] += 1

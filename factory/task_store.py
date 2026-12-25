@@ -138,9 +138,28 @@ def _build_task_where(
     status: str = "",
     q: str = "",
     matching_slugs: Optional[Collection[str]] = None,
+    allowed_slugs: Optional[Collection[str]] = None,
+    include_system: bool = True,
 ) -> Tuple[str, List[Any]]:
     clauses: List[str] = []
     params: List[Any] = []
+    if allowed_slugs is not None:
+        valid_allowed = list(dict.fromkeys(str(s).strip() for s in allowed_slugs if str(s or "").strip()))
+        allowed_parts: List[str] = []
+        if include_system:
+            allowed_parts.append("TRIM(slug) = ''")
+        if valid_allowed:
+            if len(valid_allowed) <= 500:
+                placeholders = ", ".join("?" for _ in valid_allowed)
+                allowed_parts.append(f"slug IN ({placeholders})")
+                params.extend(valid_allowed)
+            else:
+                allowed_parts.append("slug IN (SELECT value FROM json_each(?))")
+                params.append(json.dumps(valid_allowed, ensure_ascii=False))
+        if allowed_parts:
+            clauses.append(f"({' OR '.join(allowed_parts)})")
+        else:
+            clauses.append("1 = 0")
     if slug:
         slug_str = str(slug).strip()
         if slug_str == "_system":
@@ -340,6 +359,19 @@ class TaskStore:
             finally:
                 conn.close()
 
+    def delete_tasks_by_slug(self, slug: str) -> int:
+        s = str(slug or "").strip()
+        if not s:
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM tasks WHERE slug = ?", (s,))
+                conn.commit()
+                return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
     def list_tasks(
         self,
         *,
@@ -348,6 +380,8 @@ class TaskStore:
         status: str = "",
         q: str = "",
         matching_slugs: Optional[Collection[str]] = None,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
         limit: int = 100,
         offset: int = 0,
         include_logs: bool = True,
@@ -358,6 +392,8 @@ class TaskStore:
             status=status,
             q=q,
             matching_slugs=matching_slugs,
+            allowed_slugs=allowed_slugs,
+            include_system=include_system,
         )
         safe_limit = max(0, int(limit))
         safe_offset = max(0, int(offset))
@@ -381,6 +417,8 @@ class TaskStore:
         status: str = "",
         q: str = "",
         matching_slugs: Optional[Collection[str]] = None,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
         limit_groups: int = 50,
         offset_groups: int = 0,
         per_group_limit: int = 50,
@@ -395,6 +433,8 @@ class TaskStore:
             status=status,
             q=q,
             matching_slugs=matching_slugs,
+            allowed_slugs=allowed_slugs,
+            include_system=include_system,
         )
         group_expr = "CASE WHEN TRIM(slug) = '' THEN '_system' ELSE TRIM(slug) END"
         ts_expr = "CASE WHEN updated_at >= created_at THEN updated_at ELSE created_at END"
@@ -539,7 +579,12 @@ class TaskStore:
             "per_group_limit": safe_per_group,
         }
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(
+        self,
+        *,
+        allowed_slugs: Optional[Collection[str]] = None,
+        include_system: bool = True,
+    ) -> Dict[str, Any]:
         counts = {
             "total": 0,
             "queued": 0,
@@ -550,16 +595,26 @@ class TaskStore:
             "active": 0,
             "by_kind": {},
         }
+        where_sql, params = _build_task_where(
+            allowed_slugs=allowed_slugs,
+            include_system=include_system,
+        )
         with self._lock:
             conn = self._connect()
             try:
-                for row in conn.execute("SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status").fetchall():
+                for row in conn.execute(
+                    f"SELECT status, COUNT(*) AS cnt FROM tasks {where_sql} GROUP BY status",
+                    params,
+                ).fetchall():
                     st = str(row["status"])
                     cnt = int(row["cnt"])
                     counts["total"] += cnt
                     if st in counts:
                         counts[st] = cnt
-                for row in conn.execute("SELECT kind, COUNT(*) AS cnt FROM tasks GROUP BY kind").fetchall():
+                for row in conn.execute(
+                    f"SELECT kind, COUNT(*) AS cnt FROM tasks {where_sql} GROUP BY kind",
+                    params,
+                ).fetchall():
                     counts["by_kind"][str(row["kind"])] = int(row["cnt"])
             finally:
                 conn.close()

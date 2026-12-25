@@ -168,6 +168,10 @@ class TestPhaseALaunchConfigAndModal(unittest.TestCase):
                     # Verify modal submits and persists launch_config end-to-end
                     page.click("#btn-submit-new-project")
                     page.wait_for_selector("#project-workspace-view:not([hidden])")
+                    # Stage 1 must NOT show duplicate visual style pickers
+                    self.assertEqual(page.locator("#ctrl-md-theme").count(), 0)
+                    self.assertEqual(page.locator("#ctrl-draft-theme").count(), 0)
+                    self.assertEqual(page.locator("#md-launch-style-badge").inner_text().strip(), "视觉风格：暖纸杂志")
                     self.assertEqual(errors, [])
 
                     browser.close()
@@ -184,6 +188,60 @@ class TestPhaseALaunchConfigAndModal(unittest.TestCase):
             finally:
                 server.shutdown()
                 srv_thread.join(timeout=5)
+
+    def test_deleted_projects_hidden_and_purged_from_task_queue(self):
+        import time
+        from factory.task_store import TaskStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            # Create two live projects
+            self.assertEqual(client.post("/api/projects", json={"slug": "alive-proj"}).status_code, 201)
+            self.assertEqual(client.post("/api/projects", json={"slug": "to-delete-proj"}).status_code, 201)
+
+            store = TaskStore(root)
+            now = time.time()
+            for tid, slug in [
+                ("t-alive", "alive-proj"),
+                ("t-del", "to-delete-proj"),
+                ("t-orphan", "already-deleted-legacy-proj"),
+            ]:
+                store.upsert(
+                    {
+                        "id": tid,
+                        "kind": "video_build",
+                        "slug": slug,
+                        "title": f"任务 {slug}",
+                        "status": "succeeded",
+                        "progress_pct": 100,
+                        "logs": ["ok"],
+                        "created_at": now,
+                        "updated_at": now,
+                        "finished_at": now,
+                    }
+                )
+
+            # Orphaned already-deleted project must NOT appear in /api/tasks, /api/dashboard, or /api/status
+            t1 = client.get("/api/tasks").get_json()
+            self.assertEqual([g["slug"] for g in t1["groups"]], ["alive-proj", "to-delete-proj"])
+            self.assertEqual(t1["stats"]["total"], 2)
+            dash1 = client.get("/api/dashboard").get_json()
+            self.assertEqual({t["slug"] for t in dash1["recent_tasks"]}, {"alive-proj", "to-delete-proj"})
+            self.assertEqual(dash1["task_stats"]["total"], 2)
+
+            # Deleting to-delete-proj purges its tasks from tasks.db and removes it from Task Queue
+            self.assertEqual(client.delete("/api/projects/to-delete-proj").status_code, 200)
+            t2 = client.get("/api/tasks").get_json()
+            self.assertEqual([g["slug"] for g in t2["groups"]], ["alive-proj"])
+            self.assertEqual(t2["stats"]["total"], 1)
+            self.assertIsNone(store.get("t-del"))
+
+            # Orphan still accessible only if explicitly requested via include_deleted=1
+            t_all = client.get("/api/tasks?include_deleted=1").get_json()
+            self.assertIn("already-deleted-legacy-proj", [g["slug"] for g in t_all["groups"]])
 
 
 if __name__ == "__main__":

@@ -549,13 +549,6 @@ function initStaticControls() {
     ],
   });
 
-  ctrls.mdTheme = createSegmentedControl($("ctrl-md-theme"), {
-    label: "Markdown 视觉主题",
-    value: "tech-dark",
-    compact: true,
-    options: THEME_OPTIONS,
-  });
-
   // Stage 1: Document generation controls
   ctrls.docGenMode = createSegmentedControl($("ctrl-doc-gen-mode"), {
     label: "文档分镜生成方式",
@@ -579,13 +572,6 @@ function initStaticControls() {
       { value: "16:9", label: "16:9 横屏" },
       { value: "9:16", label: "9:16 竖屏" },
     ],
-  });
-
-  ctrls.draftTheme = createSegmentedControl($("ctrl-draft-theme"), {
-    label: "视觉主题",
-    value: "tech-dark",
-    compact: true,
-    options: THEME_OPTIONS,
   });
 
   ctrls.directorStyle = createSegmentedControl($("ctrl-director-style"), {
@@ -1297,6 +1283,22 @@ function renderFocusedIngestCard() {
   } else {
     $("md-upload-status").textContent = "上传后自动解析标题层级与关键配图";
     $("doc-upload-status").textContent = "支持批量上传文档与图表截图";
+  }
+
+  const lc = p.launch_config || {};
+  if (lc.aspect_ratio === "9:16" || lc.aspect_ratio === "16:9") {
+    ctrls.mdAspect?.setValue(lc.aspect_ratio);
+    ctrls.draftAspect?.setValue(lc.aspect_ratio);
+  }
+  if (lc.focus_brief && $("draft-brief") && !$("draft-brief").value.trim()) {
+    $("draft-brief").value = lc.focus_brief;
+  }
+  const styleLabel = (LAUNCH_THEME_META[lc.theme] || LAUNCH_THEME_META.auto)?.label || "";
+  for (const bid of ["md-launch-style-badge", "doc-launch-style-badge"]) {
+    const badgeEl = $(bid);
+    if (!badgeEl) continue;
+    badgeEl.hidden = !styleLabel;
+    badgeEl.textContent = styleLabel ? `视觉风格：${styleLabel}` : "";
   }
 
   syncIngestGenUI();
@@ -3872,17 +3874,20 @@ async function runDocOrMarkdownScriptGen({ mode, ttsProfile, aspectRatio, theme,
     const endpoint = isAI
       ? `/api/projects/${encodeURIComponent(state.activeSlug)}/generate-ai-script`
       : `/api/projects/${encodeURIComponent(state.activeSlug)}/generate-draft`;
+    const payload = {
+      brief: brief || "",
+      tts_profile: ttsProfile || "draft",
+      aspect_ratio: aspectRatio || state.project?.launch_config?.aspect_ratio || "16:9",
+      style: style || "lecture",
+      async: isAI,
+    };
+    if (theme && theme !== "auto") {
+      payload.theme = theme;
+    }
     const res = await api(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        brief: brief || "",
-        tts_profile: ttsProfile || "draft",
-        aspect_ratio: aspectRatio || "16:9",
-        theme: theme || "tech-dark",
-        style: style || "lecture",
-        async: isAI,
-      }),
+      body: JSON.stringify(payload),
     });
     const finishDoc = async () => {
       const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
@@ -4337,9 +4342,9 @@ function bindEvents() {
       mode: state.mdGenMode,
       ttsProfile: $("md-tts-select").value || "draft",
       aspectRatio: ctrls.mdAspect.getValue(),
-      theme: ctrls.mdTheme.getValue(),
+      theme: state.project?.launch_config?.theme || "",
       style: "lecture",
-      brief: "",
+      brief: state.project?.launch_config?.focus_brief || "",
       btnEl: $("btn-generate-md-script"),
       defaultText: state.mdGenMode === "ai" ? "生成 Markdown 动态分镜（AI）→" : "免费规则拆解 Markdown 分镜 →",
     });
@@ -4351,7 +4356,7 @@ function bindEvents() {
       mode: state.docGenMode,
       ttsProfile: $("doc-tts-select").value || "draft",
       aspectRatio: ctrls.draftAspect.getValue(),
-      theme: ctrls.draftTheme.getValue(),
+      theme: state.project?.launch_config?.theme || "",
       style: state.directorStyle,
       brief: $("draft-brief").value.trim(),
       btnEl: $("btn-generate-doc-script"),
@@ -4361,13 +4366,17 @@ function bindEvents() {
 
   $("btn-create-blank-script").addEventListener("click", async () => {
     if (!state.activeSlug) return;
+    const lc = state.project?.launch_config || {};
+    const resolvedTheme = lc.theme && lc.theme !== "auto" ? lc.theme : "tech-dark";
     state.script = {
       meta: {
         title: state.activeSlug,
         subtitle: "",
-        aspect_ratio: "16:9",
+        aspect_ratio: lc.aspect_ratio === "9:16" ? "9:16" : "16:9",
         fps: 30,
-        theme: "tech-dark",
+        theme: resolvedTheme,
+        bgm: lc.bgm || "none",
+        sfx: Boolean(lc.sfx),
         tts: { profile: preferredDefaultVoice(), provider: "", voice: "", resource_id: "", speed: 1.0 },
         pacing: { scene_lead_in_ms: 250, inter_line_ms: 180, scene_tail_out_ms: 350 },
       },
