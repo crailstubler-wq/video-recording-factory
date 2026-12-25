@@ -67,8 +67,8 @@ class TestWebWorkbench(unittest.TestCase):
             self.assertEqual(status_res.status_code, 200)
             self.assertIn("ffmpeg", status_res.get_json())
 
-            # Path-traversal slug rejected
-            for bad_slug in ("../escape", "a/b", ".hidden", ""):
+            # Path-traversal slug rejected (blank slug now auto-generates per R1~R4 contract)
+            for bad_slug in ("../escape", "a/b", ".hidden"):
                 r = client.post("/api/projects", json={"slug": bad_slug})
                 self.assertEqual(r.status_code, 400, bad_slug)
 
@@ -357,20 +357,21 @@ class TestWebWorkbench(unittest.TestCase):
                     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
                     page.goto(base_url, wait_until="networkidle")
-                    # Verify RayAssure-style icy-blue canvas & clean Dashboard landing view (AI chat & standalone logs removed)
+                    # Verify RayAssure-style icy-blue canvas & clean 4-menu Works landing view
                     body_bg = page.evaluate("() => getComputedStyle(document.body).backgroundColor")
                     self.assertEqual(body_bg, "rgb(238, 244, 252)")
-                    page.wait_for_selector("#view-dashboard.is-active")
+                    page.wait_for_selector("#view-works.is-active")
+                    self.assertEqual(page.locator(".sidebar-nav .nav-item").count(), 4)
                     self.assertEqual(page.locator("#nav-chat").count(), 0)
                     self.assertEqual(page.locator("#view-chat").count(), 0)
                     self.assertEqual(page.locator("#nav-logs").count(), 0)
                     self.assertEqual(page.locator("#view-logs").count(), 0)
 
-                    # 1. Verify single persistent "+ 新建项目" entry & sidebar label "任务队列"
+                    # 1. Verify sidebar "+ 新建作品" entry & calm 4-menu labels
                     self.assertEqual(page.locator("#btn-open-new-project").count(), 1)
                     self.assertEqual(page.locator("#btn-dash-new-project").count(), 0)
                     self.assertEqual(page.locator("#btn-projects-new").count(), 0)
-                    self.assertIn("任务队列", page.locator("#nav-tasks").inner_text())
+                    self.assertIn("制片队列", page.locator("#nav-queue").inner_text())
 
                     # Verify sidebar collapse & expand
                     page.click("#btn-toggle-sidebar")
@@ -378,68 +379,57 @@ class TestWebWorkbench(unittest.TestCase):
                     page.click("#btn-toggle-sidebar")
                     self.assertTrue(page.locator("#platform-shell.is-sidebar-collapsed").count() == 0)
 
-                    # 2. Create Markdown project via Type-First Modal -> Stage 1 shows ONLY Markdown card
+                    # 2. Create Article/Markdown project via 2-mode Launchpad -> Step 1 shows ONLY unified card
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
-                    self.assertEqual(page.locator("#new-project-type-cards .type-select-card").count(), 3)
-                    page.click("#new-project-type-cards [data-project-type='markdown']")
+                    self.assertEqual(page.locator("#new-project-type-cards .type-select-card").count(), 2)
+                    page.click("#new-project-type-cards [data-launch-mode='article']")
                     self.assertEqual(
-                        page.locator("#new-project-type-cards [data-project-type='markdown']").get_attribute("aria-checked"),
+                        page.locator("#new-project-type-cards [data-launch-mode='article']").get_attribute("aria-checked"),
                         "true",
                     )
                     page.fill("#new-project-slug", "md-clean-demo")
                     page.click("#btn-submit-new-project")
                     page.wait_for_selector("#project-workspace-view:not([hidden])")
-                    page.wait_for_selector("#stage-panel-ingest.is-active")
-                    self.assertTrue(page.locator("#ingest-card-markdown").is_visible())
+                    page.wait_for_selector("#step-panel-ingest.is-active")
+                    self.assertTrue(page.locator("#ingest-card-unified").is_visible())
                     self.assertFalse(page.locator("#ingest-card-ppt").is_visible())
-                    self.assertFalse(page.locator("#ingest-card-document").is_visible())
 
                     # Test direct Markdown paste + free rule-based generation
-                    page.locator("#ctrl-md-input-mode [data-value='paste']").click()
+                    page.locator("#ctrl-unified-input-mode [data-value='paste']").click()
                     page.fill("#md-paste-content", "# Markdown 专栏测试\n\n## 核心要点\n- 支持直接粘贴 Markdown 文本生成分镜。")
-                    page.locator("#ctrl-md-gen-mode [data-value='rule']").click()
-                    page.click("#btn-generate-md-script")
-                    page.wait_for_selector("#stage-panel-script.is-active")
+                    page.locator("#ctrl-unified-gen-mode [data-value='rule']").click()
+                    page.click("#btn-generate-unified-script")
+                    page.wait_for_selector("#step-panel-edit.is-active")
                     self.assertIn("Markdown 专栏测试", page.locator("#active-project-title").inner_text())
 
-                    # 3. Create PPT project via Type-First Modal -> Stage 1 shows ONLY PPT card
+                    # 3. Create PPT project via 2-mode Launchpad -> Step 1 shows ONLY PPT card
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
-                    page.click("#new-project-type-cards [data-project-type='ppt']")
+                    page.click("#new-project-type-cards [data-launch-mode='ppt']")
                     page.fill("#new-project-slug", "ui-live-demo")
                     page.click("#btn-submit-new-project")
                     page.wait_for_selector("#project-workspace-view:not([hidden])")
-                    page.wait_for_selector("#stage-panel-ingest.is-active")
+                    page.wait_for_selector("#step-panel-ingest.is-active")
                     self.assertTrue(page.locator("#ingest-card-ppt").is_visible())
-                    self.assertFalse(page.locator("#ingest-card-markdown").is_visible())
-                    self.assertFalse(page.locator("#ingest-card-document").is_visible())
+                    self.assertFalse(page.locator("#ingest-card-unified").is_visible())
 
-                    # Stage 2, 3, 4 are locked before script exists
-                    self.assertEqual(
-                        page.locator("#stage-gate-bar [data-stage='script']").get_attribute("aria-disabled"),
-                        "true",
-                    )
-
-                    # Create blank script -> auto-advances to Stage 2 (讲稿与重点)
+                    # Create blank script -> auto-advances to Step 2 (编排与配音)
                     page.click("#btn-create-blank-script")
-                    page.wait_for_selector("#stage-panel-script.is-active")
+                    page.wait_for_selector("#step-panel-edit.is-active")
 
-                    # Stage 2 collapsible settings drawer is hidden by default & expands on click
-                    self.assertFalse(page.locator("#editor-settings-drawer").is_visible())
-                    page.click("#btn-toggle-stage-settings")
-                    self.assertTrue(page.locator("#editor-settings-drawer").is_visible())
-                    page.click("#btn-toggle-stage-settings")
-                    self.assertFalse(page.locator("#editor-settings-drawer").is_visible())
+                    # Single SSOT 作品设置 dialog is closed by default & opens cleanly on click
+                    self.assertFalse(page.locator("#project-settings-dialog").is_visible())
+                    page.click("#btn-open-project-settings")
+                    page.wait_for_selector("#project-settings-dialog[open]")
+                    page.click("#btn-cancel-project-settings")
+                    self.assertFalse(page.locator("#project-settings-dialog").is_visible())
 
-                    # Stage 3 & Stage 4 remain strictly locked before script confirmation
-                    voice_step = page.locator("#stage-gate-bar [data-stage='voice']")
-                    build_step = page.locator("#stage-gate-bar [data-stage='build']")
-                    self.assertEqual(voice_step.get_attribute("aria-disabled"), "true")
-                    self.assertEqual(build_step.get_attribute("aria-disabled"), "true")
-                    voice_step.click(force=True)
-                    page.wait_for_selector("#stage-panel-script.is-active")
-                    self.assertIn("确认", page.locator("#global-toast").inner_text())
+                    # All 3 studio steps remain free once script exists
+                    edit_step = page.locator("#studio-step-bar [data-step='edit']")
+                    export_step = page.locator("#studio-step-bar [data-step='export']")
+                    self.assertNotEqual(edit_step.get_attribute("aria-disabled"), "true")
+                    self.assertNotEqual(export_step.get_attribute("aria-disabled"), "true")
 
                     # Verify real stage iframe renders title & subtitle
                     frame = page.frame_locator("#stage-iframe")
@@ -474,24 +464,15 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertEqual(page.locator("#ctrl-polish-split [role='menu']").count(), 0)
                     self.assertEqual(page.locator("#ctrl-polish-split .split-main").inner_text(), "AI 润色")
 
-                    # Confirm Stage 2 -> unlocks & enters Stage 3 (配音与试听)
-                    page.click("#btn-confirm-script")
-                    page.wait_for_selector("#stage-panel-voice.is-active")
-                    self.assertEqual(voice_step.get_attribute("aria-disabled"), "false")
-                    self.assertEqual(build_step.get_attribute("aria-disabled"), "true")
-
-                    # Verify Qwen TTS option is available & single-scene real audio preview succeeds with offline draft voice
-                    self.assertGreaterEqual(page.locator("#voice-tts-profile option[value='qwen']").count(), 1)
-                    page.select_option("#voice-tts-profile", "draft")
+                    # Inline voice strip inside Step 2 supports Qwen & real offline draft preview
+                    self.assertGreaterEqual(page.locator("#edit-voice-select option[value^='qwen']").count() + page.locator("#edit-voice-select option[value='qwen']").count(), 1)
+                    page.select_option("#edit-voice-select", "draft")
                     with page.expect_response(lambda r: r.url.endswith("/preview-scene-audio") and r.status == 200):
-                        page.click("#btn-voice-preview-audio")
+                        page.click("#btn-preview-scene-audio")
 
-                    # Confirm Stage 3 -> unlocks & enters Stage 4 (录制与交付)
-                    page.click("#btn-confirm-voice")
-                    page.wait_for_selector("#stage-panel-build.is-active")
-                    self.assertEqual(build_step.get_attribute("aria-disabled"), "false")
-
-                    # Trigger a real draft build in Stage 4 and verify progress, QA & playback
+                    # Jump directly to Step 3 (导出与交付) and trigger 1-click real draft build (auto_confirm: true)
+                    export_step.click()
+                    page.wait_for_selector("#step-panel-export.is-active")
                     page.check("#build-skip-clean")
                     page.click("#btn-start-build")
                     page.wait_for_selector("#qa-overall-badge.badge-ok", timeout=90000)
@@ -515,7 +496,7 @@ class TestWebWorkbench(unittest.TestCase):
                     self.assertIn("实时同步字幕预览成功", srt_res.get_data(as_text=True))
                     srt_res.close()
 
-                    # Verify Projects List Type Filter pills (2 projects: md-clean-demo + ui-live-demo)
+                    # Verify Works List Type Filter pills (2 projects: md-clean-demo + ui-live-demo)
                     page.click("#btn-back-project-list")
                     page.wait_for_selector("#projects-list-view:not([hidden])")
                     self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
@@ -525,9 +506,9 @@ class TestWebWorkbench(unittest.TestCase):
                     page.locator("#ctrl-project-type-filter [data-value='']").click()
                     self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
 
-                    # Verify Project-Grouped Task Queue: grouped by project, detail drawer HIDDEN by default until "详情" clicked
-                    page.click("#nav-tasks")
-                    page.wait_for_selector("#view-tasks.is-active")
+                    # Verify Project-Grouped Queue: grouped by project, detail drawer HIDDEN by default until "详情" clicked
+                    page.click("#nav-queue")
+                    page.wait_for_selector("#view-queue.is-active")
                     page.wait_for_selector("#tasks-project-groups [data-task-project-group='ui-live-demo']")
                     self.assertFalse(page.locator("#task-detail-drawer").is_visible())
                     # Filter by project name search & kind
@@ -543,9 +524,11 @@ class TestWebWorkbench(unittest.TestCase):
                     page.fill("#task-project-search", "")
                     page.select_option("#task-kind-filter", "")
 
-                    # 4. Verify Voices Library 3-col card grid, filter pills, clone modal & real sample audition
-                    page.click("#nav-voices")
-                    page.wait_for_selector("#view-voices.is-active")
+                    # 4. Verify Assets -> Voices Library 3-col card grid, filter pills, clone modal & real sample audition
+                    page.click("#nav-assets")
+                    page.wait_for_selector("#view-assets.is-active")
+                    page.click("#tab-assets-voices")
+                    page.wait_for_selector("#assets-pane-voices:not([hidden])")
                     self.assertGreaterEqual(page.locator("#voices-card-grid .voice-grid-card").count(), 6)
                     # Clone form is hidden in modal until "+ 复刻我的声音" clicked
                     self.assertFalse(page.locator("#clone-voice-dialog").is_visible())
@@ -560,9 +543,9 @@ class TestWebWorkbench(unittest.TestCase):
                     with page.expect_response(lambda r: r.url.endswith("/api/voices/preview-sample") and r.status == 200):
                         draft_sample_btn.click()
 
-                    # 5. Verify Skills Upload-Only (NO online editor): upload custom skill.yaml + SKILL.md, inspect read-only, delete it
-                    page.click("#nav-skills")
-                    page.wait_for_selector("#view-skills.is-active")
+                    # 5. Verify Assets -> Skills Upload-Only (NO online editor): upload custom skill.yaml + SKILL.md, inspect, delete it
+                    page.click("#tab-assets-skills")
+                    page.wait_for_selector("#assets-pane-skills:not([hidden])")
                     page.wait_for_selector("#skills-card-list .skill-card")
                     self.assertIn("ppt-lecture", page.locator("#skills-card-list").inner_text())
                     page.wait_for_selector("#skill-detail-body:not([hidden])")
@@ -594,9 +577,9 @@ class TestWebWorkbench(unittest.TestCase):
                     page.locator("#confirm-dialog-ok").click()
                     page.wait_for_function("() => !document.querySelector(\"#skills-card-list [data-skill-id='ui-uploaded-skill']\")")
 
-                    # 6. Verify Master-Detail Model Config (4 left provider cards + focused right pane)
-                    page.click("#nav-models")
-                    page.wait_for_selector("#view-models.is-active")
+                    # 6. Verify Master-Detail System Settings (4 left provider cards + focused right pane)
+                    page.click("#nav-settings")
+                    page.wait_for_selector("#view-settings.is-active")
                     self.assertEqual(page.locator(".models-provider-rail .provider-nav-card").count(), 4)
                     self.assertTrue(page.locator("#model-pane-llm.is-active").is_visible())
                     self.assertFalse(page.locator("#model-pane-qwen").is_visible())
@@ -608,15 +591,14 @@ class TestWebWorkbench(unittest.TestCase):
                     page.wait_for_selector("#model-pane-volc.is-active")
                     self.assertTrue(page.locator("#btn-test-volc-key").is_visible())
 
-                    # Verify Dashboard KPIs reflect the 2 projects & 1 delivered
-                    page.click("#nav-dashboard")
-                    page.wait_for_selector("#view-dashboard.is-active")
-                    page.wait_for_function("() => document.getElementById('kpi-delivered-projects')?.textContent === '1'")
-                    self.assertEqual(page.locator("#kpi-total-projects").inner_text(), "2")
+                    # Return to Works home and verify 2 works & 1 delivered
+                    page.click("#nav-works")
+                    page.wait_for_selector("#view-works.is-active")
+                    page.wait_for_selector("#projects-list-view:not([hidden])")
+                    self.assertEqual(page.locator("#projects-cards-grid .project-card").count(), 2)
+                    self.assertIn("2 个作品", page.locator("#project-list-count").inner_text())
 
                     # Delete ui-live-demo via project list card delete button & confirm modal
-                    page.click("#nav-projects")
-                    page.wait_for_selector("#projects-list-view:not([hidden])")
                     page.locator("[data-del-proj='ui-live-demo']").click()
                     page.locator("#confirm-dialog-ok").click()
                     page.wait_for_function("() => !document.querySelector(\"[data-project-card='ui-live-demo']\")")

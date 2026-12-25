@@ -150,7 +150,7 @@ class TestPhaseALaunchConfigAndModal(unittest.TestCase):
                     page.click("#btn-open-new-project")
                     page.wait_for_selector("#new-project-dialog[open]")
 
-                    page.click("#new-project-type-cards [data-project-type='markdown']")
+                    page.click("#new-project-type-cards [data-launch-mode='article']")
                     page.fill("#new-project-slug", "llm-hallucination-ep01")
                     page.click("#launch-theme-grid [data-launch-theme='editorial-paper']")
                     page.click("#launch-aspect-pills [data-launch-aspect='9:16']")
@@ -168,10 +168,10 @@ class TestPhaseALaunchConfigAndModal(unittest.TestCase):
                     # Verify modal submits and persists launch_config end-to-end
                     page.click("#btn-submit-new-project")
                     page.wait_for_selector("#project-workspace-view:not([hidden])")
-                    # Stage 1 must NOT show duplicate visual style pickers
+                    # Step 1 must NOT show duplicate visual style pickers
                     self.assertEqual(page.locator("#ctrl-md-theme").count(), 0)
                     self.assertEqual(page.locator("#ctrl-draft-theme").count(), 0)
-                    self.assertEqual(page.locator("#md-launch-style-badge").inner_text().strip(), "视觉风格：暖纸杂志")
+                    self.assertIn("暖纸杂志", page.locator("#ingest-preset-summary").inner_text().strip())
                     self.assertEqual(errors, [])
 
                     browser.close()

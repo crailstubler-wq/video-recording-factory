@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 import warnings
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -37,6 +38,7 @@ from factory.project_manifest import (
     narration_lines_changed,
     rebaseline_project_manifest,
     refresh_project_manifest,
+    verify_manifest_integrity,
 )
 from factory.schema import VideoScript, load_script, save_script
 from factory.skill_registry import (
@@ -59,7 +61,7 @@ from factory.tts.qwen import (
     test_qwen_tts_key,
 )
 from factory.tts.volc_clone import clone_personal_voice
-from factory.web.jobs import BuildJobManager
+from factory.web.jobs import BuildJob, BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
 LAUNCH_THEMES = {"auto", "editorial-paper", "blueprint-tech", "tech-dark", "biz-light", "warm-paper"}
@@ -181,6 +183,31 @@ def _suggest_slug(raw_text: str) -> str:
     if not re.match(r"^[a-z0-9\u4e00-\u9fff]", cleaned):
         cleaned = f"p-{cleaned}"
     return cleaned[:40]
+
+
+def _generate_unique_slug(
+    projects_root: Path,
+    *,
+    title: str = "",
+    focus_brief: str = "",
+    filename: str = "",
+) -> str:
+    seed = (title or "").strip() or (focus_brief or "").strip() or Path(filename or "").stem.strip()
+    base = _suggest_slug(seed) if seed else datetime.now().strftime("video-%Y%m%d-%H%M%S")
+    if not SAFE_SLUG_RE.fullmatch(base):
+        base = datetime.now().strftime("video-%Y%m%d-%H%M%S")
+    projects_root.mkdir(parents=True, exist_ok=True)
+    if not (projects_root / base).exists():
+        return base
+    for idx in range(2, 1000):
+        suffix = f"-{idx}"
+        cand = f"{base[: max(1, 64 - len(suffix))]}{suffix}"
+        if SAFE_SLUG_RE.fullmatch(cand) and not (projects_root / cand).exists():
+            return cand
+    return f"video-{int(time.time())}"
+
+
+_ALLOWED_TRANSITIONS = {"fade", "push", "cover", "wipe", "zoom", "none"}
 
 
 def _normalize_spoken_scenes_dict(raw_script: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
@@ -1166,6 +1193,40 @@ def create_app(
                 "count": len(card_files),
             }
 
+        # Lightweight pre-flight readiness summary for 3-step Studio (never locks navigation)
+        pf_blockers: List[str] = []
+        pf_warnings: List[str] = []
+        ready_for_cards = bool(script_data is not None and not script_error)
+        if not script_path.is_file():
+            pf_blockers.append("尚未生成分镜脚本，请先在「① 素材」导入并生成")
+        elif script_error or script_data is None:
+            pf_blockers.append(f"分镜脚本校验未通过：{script_error or '格式无效'}")
+        if manifest_doc is not None:
+            integrity = verify_manifest_integrity(pdir)
+            if not integrity.get("passed"):
+                pf_blockers.extend(str(e) for e in (integrity.get("errors") or []) if e)
+            pf_warnings.extend(str(w) for w in (integrity.get("warnings") or []) if w)
+        if ready_for_cards:
+            tts_meta = ((script_data.get("meta") or {}).get("tts")) or {}
+            tts_prof = str(tts_meta.get("profile") or "").strip().lower()
+            tts_prov = str(tts_meta.get("provider") or "").strip().lower()
+            if tts_prof == "pro" or tts_prov == "volcengine":
+                cfg_now = _cfg()
+                if not (cfg_now.get("VOLC_API_KEY") or (cfg_now.get("VOLC_APP_ID") and cfg_now.get("VOLC_ACCESS_KEY"))):
+                    pf_blockers.append("尚未配置火山豆包语音密钥，请在「设置」配置或切换免费音色")
+            elif tts_prof == "qwen" or tts_prov == "qwen":
+                qwen_k, _ = resolve_dashscope_api_key(_cfg())
+                if not qwen_k:
+                    pf_blockers.append("尚未配置阿里千问语音密钥，请在「设置」配置或切换免费音色")
+        if needs_attention_count > 0:
+            pf_warnings.append(f"有 {needs_attention_count} 页存在待处理提示，建议核对后再导出")
+        preflight = {
+            "ready_for_cards": ready_for_cards,
+            "ready_for_video": bool(ready_for_cards and not pf_blockers),
+            "blockers": pf_blockers,
+            "warnings": pf_warnings,
+        }
+
         return {
             "slug": slug,
             "project_type": proj_meta["project_type"],
@@ -1187,6 +1248,7 @@ def create_app(
             "outputs": outputs,
             "cards_pack": cards_pack,
             "qa_report": qa_report,
+            "preflight": preflight,
             "scene_diagnostics": scene_diagnostics,
             "needs_attention_count": needs_attention_count,
             "needs_attention_scene_ids": needs_attention_scene_ids,
@@ -1264,6 +1326,14 @@ def create_app(
         task_stats = jobs.task_stats(allowed_slugs=live_slugs)
         log_summary = ops_logger.query(limit=0)
         log_stats = log_summary["stats"]
+        live_slug_set = set(live_slugs)
+        if not live_slug_set:
+            active_error_logs_count = 0
+        else:
+            err_entries = ops_logger.query(level="ERROR", limit=5000).get("items") or []
+            active_error_logs_count = sum(
+                1 for entry in err_entries if str(entry.get("project") or "") in live_slug_set
+            )
         skills = list_skills(_skills_root())
         qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
         return jsonify(
@@ -1273,6 +1343,7 @@ def create_app(
                     "delivered_projects": delivered_projects,
                     "running_tasks": int(task_stats.get("active", 0)),
                     "error_logs_count": int(log_stats.get("ERROR", 0)),
+                    "active_error_logs_count": active_error_logs_count,
                     "skills_count": len(skills),
                 },
                 "task_stats": task_stats,
@@ -1435,6 +1506,13 @@ def create_app(
         inline_launch = {k: body[k] for k in LAUNCH_CONFIG_KEYS if k in body}
         merged_launch = {**inline_launch, **raw_launch}
         launch_cfg = _normalize_launch_config(merged_launch) if merged_launch else None
+        if not slug:
+            slug = _generate_unique_slug(
+                projects_root,
+                title=str(body.get("title") or ""),
+                focus_brief=str((launch_cfg or {}).get("focus_brief") or body.get("focus_brief") or body.get("intent") or ""),
+                filename=str(body.get("filename") or ""),
+            )
         pdir = _project_dir(slug, must_exist=False)
         if pdir.exists():
             _log_api("WARN", "system", f"创建项目失败：项目 '{slug}' 已存在", project=slug, t0=t0)
@@ -1462,9 +1540,71 @@ def create_app(
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
         raw_patch = body.get("launch_config") if isinstance(body.get("launch_config"), dict) else body
+        sync_script = True if "sync_script" not in body else _is_truthy(body.get("sync_script"))
         existing = _load_launch_config(pdir)
         updated = _save_launch_config(pdir, _normalize_launch_config(raw_patch, existing=existing))
-        _log_api("INFO", "system", f"更新项目制片预设: {slug}", project=slug, t0=t0, detail=updated)
+
+        # Optional skill_id update so Project Settings drawer acts as a single SSOT
+        proj_meta = _load_project_meta(pdir)
+        if "skill_id" in raw_patch:
+            raw_sid = str(raw_patch.get("skill_id") or "").strip()
+            smode = "auto" if (not raw_sid or raw_sid.lower() == "auto") else "manual"
+            proj_meta = _save_project_meta(pdir, proj_meta["project_type"], raw_sid, skill_mode=smode)
+
+        # Sync non-spoken meta fields into script.yaml while strictly preserving narration_lock
+        script_synced = False
+        script_path = pdir / "script.yaml"
+        if sync_script and script_path.is_file():
+            try:
+                script_obj = load_script(script_path)
+            except Exception:
+                script_obj = None
+            if script_obj is not None:
+                dirty = False
+                if "theme" in raw_patch:
+                    eff_theme = (
+                        _resolve_auto_theme(updated.get("focus_brief", ""), proj_meta["skill_id"])
+                        if updated["theme"] == "auto"
+                        else updated["theme"]
+                    )
+                    if script_obj.meta.theme != eff_theme:
+                        script_obj.meta.theme = eff_theme
+                        dirty = True
+                if "aspect_ratio" in raw_patch and script_obj.meta.aspect_ratio != updated["aspect_ratio"]:
+                    script_obj.meta.aspect_ratio = updated["aspect_ratio"]
+                    dirty = True
+                if "bgm" in raw_patch and script_obj.meta.bgm != updated["bgm"]:
+                    script_obj.meta.bgm = updated["bgm"]
+                    dirty = True
+                if "bgm_volume" in raw_patch and abs(script_obj.meta.bgm_volume - updated["bgm_volume"]) > 1e-6:
+                    script_obj.meta.bgm_volume = updated["bgm_volume"]
+                    dirty = True
+                if "sfx" in raw_patch and script_obj.meta.sfx != updated["sfx"]:
+                    script_obj.meta.sfx = updated["sfx"]
+                    dirty = True
+                if "target_duration_sec" in raw_patch and script_obj.meta.target_duration_sec != updated["target_duration_sec"]:
+                    script_obj.meta.target_duration_sec = updated["target_duration_sec"]
+                    dirty = True
+                if "transition" in raw_patch and raw_patch["transition"] is not None:
+                    tr = str(raw_patch["transition"]).strip().lower()
+                    if tr not in _ALLOWED_TRANSITIONS:
+                        raise ValueError(f"不支持的切页转场 '{tr}'")
+                    if script_obj.meta.transition != tr:
+                        script_obj.meta.transition = tr
+                        dirty = True
+                if dirty:
+                    save_script(script_obj, script_path)
+                    render_script_preview(script_obj, pdir / "script_preview.md")
+                    script_synced = True
+
+        _log_api(
+            "INFO",
+            "system",
+            f"更新项目制片预设: {slug}",
+            project=slug,
+            t0=t0,
+            detail={**updated, "script_synced": script_synced},
+        )
         return jsonify(_project_detail(pdir))
 
     @app.put("/api/projects/<slug>/meta")
@@ -2324,28 +2464,49 @@ def create_app(
     def api_start_build(slug: str):
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
-        if not (pdir / "script.yaml").is_file():
+        script_path = pdir / "script.yaml"
+        if not script_path.is_file():
             raise FileNotFoundError("当前项目还没有 script.yaml，请先导入 PPT 或生成初稿")
-        stage_state = compute_stage_state(pdir)
-        if not stage_state.get("can_build"):
-            missing_stages = [
-                s for s in (stage_state.get("stages") or [])
-                if s.get("id") != "build" and not s.get("completed")
-            ]
-            missing_ids = [str(s.get("id")) for s in missing_stages]
-            missing_labels = [f"「{s.get('label') or s.get('id')}」" for s in missing_stages]
-            detail_msg = "、".join(missing_labels) if missing_labels else "前置阶段"
-            msg = f"尚未完成前置阶段确认，无法开始录制：请先完成并确认{detail_msg}"
-            _log_api(
-                "WARN",
-                "render",
-                msg,
-                project=slug,
-                t0=t0,
-                detail={"blocked_by_stage_gate": True, "missing_stages": missing_ids},
-            )
-            return jsonify({"error": msg, "missing_stages": missing_ids, "stage_state": stage_state}), 409
         body = request.get_json(silent=True) or {}
+        auto_confirm = _is_truthy(body.get("auto_confirm")) if isinstance(body, dict) else False
+        if auto_confirm:
+            try:
+                load_script(script_path)
+            except (ValidationError, yaml.YAMLError, ValueError) as exc:
+                _log_api("WARN", "render", f"自动预检失败：脚本格式无效: {exc}", project=slug, t0=t0)
+                return jsonify({"error": f"分镜脚本校验未通过，无法开始录制: {exc}"}), 400
+            integrity = verify_manifest_integrity(pdir)
+            if not integrity.get("passed"):
+                errs = "；".join(str(e) for e in (integrity.get("errors") or []) if e) or "校验未通过"
+                msg = f"素材指纹或锁稿校验未通过，无法开始录制：{errs}"
+                _log_api("WARN", "render", msg, project=slug, t0=t0, detail={"integrity": integrity})
+                return jsonify({"error": msg, "integrity": integrity}), 409
+            stage_state = compute_stage_state(pdir)
+            if not stage_state["stage_map"]["script"]["completed"]:
+                confirm_stage(pdir, "script")
+                stage_state = compute_stage_state(pdir)
+            if not stage_state["stage_map"]["voice"]["completed"]:
+                confirm_stage(pdir, "voice")
+        else:
+            stage_state = compute_stage_state(pdir)
+            if not stage_state.get("can_build"):
+                missing_stages = [
+                    s for s in (stage_state.get("stages") or [])
+                    if s.get("id") != "build" and not s.get("completed")
+                ]
+                missing_ids = [str(s.get("id")) for s in missing_stages]
+                missing_labels = [f"「{s.get('label') or s.get('id')}」" for s in missing_stages]
+                detail_msg = "、".join(missing_labels) if missing_labels else "前置阶段"
+                msg = f"尚未完成前置阶段确认，无法开始录制：请先完成并确认{detail_msg}"
+                _log_api(
+                    "WARN",
+                    "render",
+                    msg,
+                    project=slug,
+                    t0=t0,
+                    detail={"blocked_by_stage_gate": True, "missing_stages": missing_ids},
+                )
+                return jsonify({"error": msg, "missing_stages": missing_ids, "stage_state": stage_state}), 409
         lcfg = _load_launch_config(pdir)
         tts_profile = str(body.get("tts") or "").strip()
         aspect = str(body.get("aspect") or "").strip()
@@ -2366,6 +2527,173 @@ def create_app(
             _log_api("WARN", "render", f"无法启动录制任务: {exc}", project=slug, t0=t0)
             return jsonify({"error": str(exc)}), 409
         return jsonify(job), 202
+
+    @app.post("/api/projects/<slug>/express-run")
+    def api_express_run(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        if jobs.is_slug_active(slug):
+            return jsonify({"error": f"项目 '{slug}' 正在运行任务，请等待完成后重试"}), 409
+
+        mode = str(body.get("mode") or "auto").strip().lower()
+        if mode not in ("auto", "ai", "rule"):
+            raise ValueError("mode 仅支持 auto、ai 或 rule")
+
+        url = str(body.get("url") or "").strip()
+        md_content = body.get("markdown_content")
+        md_filename = str(body.get("filename") or "content.md").strip()
+        brief_override = str(body.get("brief") or "").strip()
+        regenerate = bool(body.get("regenerate", False))
+        lcfg = _load_launch_config(pdir)
+        if "skip_clean" in body and body.get("skip_clean") is not None:
+            skip_clean = bool(body.get("skip_clean"))
+        else:
+            skip_clean = lcfg.get("production_tier") == "preview"
+
+        cfg = _cfg()
+        proj_meta = _load_project_meta(pdir)
+        skills_base = _skills_root()
+
+        def _worker(emit_progress, check_cancel):
+            # Step 1 (15%): Optional material import & ingest
+            emit_progress(10, "整理素材", "正在准备素材并解析文档内容...", step=1)
+            check_cancel()
+            if url:
+                from factory.web_extract import fetch_and_extract_url
+
+                extracted = fetch_and_extract_url(url, pdir)
+                emit_progress(15, "网页抓取完成", f"已抓取文章：{extracted.get('title') or url}", step=1)
+                check_cancel()
+            elif isinstance(md_content, str) and md_content.strip():
+                safe_name = _sanitize_filename(md_filename or "content.md", MARKDOWN_SAVE_EXTS)
+                inputs_dir = pdir / "inputs"
+                inputs_dir.mkdir(parents=True, exist_ok=True)
+                dst = (inputs_dir / safe_name).resolve()
+                if not dst.is_relative_to(inputs_dir.resolve()):
+                    raise ValueError("保存文件名非法")
+                dst.write_text(md_content, encoding="utf-8")
+                emit_progress(15, "正文已保存", f"已保存正文素材：{safe_name}", step=1)
+                check_cancel()
+            ingest_project_inputs(pdir)
+            refresh_project_manifest(pdir, skills_root=skills_base)
+            check_cancel()
+
+            # Step 2 (35%): Generate script if absent or regenerate=True
+            script_path = pdir / "script.yaml"
+            if regenerate or not script_path.is_file():
+                eff_brief = brief_override or str(lcfg.get("focus_brief") or "")
+                eff_aspect = str(lcfg.get("aspect_ratio") or "16:9")
+                raw_theme = str(lcfg.get("theme") or "auto")
+                eff_theme = _resolve_auto_theme(eff_brief, proj_meta["skill_id"]) if raw_theme == "auto" else raw_theme
+                eff_bgm = str(lcfg.get("bgm") or "none")
+                eff_bgm_vol = float(lcfg.get("bgm_volume") if lcfg.get("bgm_volume") is not None else 0.14)
+                eff_sfx = bool(lcfg.get("sfx", False))
+                eff_target_dur = lcfg.get("target_duration_sec")
+
+                llm_ready = detect_polish_backend(cfg).get("backend") != "none"
+                use_ai = mode == "ai" or (mode == "auto" and llm_ready)
+                emit_progress(
+                    25,
+                    "生成分镜脚本",
+                    "正在使用 AI 智能编导生成分镜..." if use_ai else "正在使用规则引擎快速拆解分镜...",
+                    step=2,
+                )
+                if use_ai:
+                    dir_params = inspect.signature(generate_ai_script_from_inputs).parameters
+                    extra_kw: Dict[str, Any] = {}
+                    if "target_duration_sec" in dir_params:
+                        extra_kw["target_duration_sec"] = eff_target_dur
+                    if "bgm" in dir_params:
+                        extra_kw["bgm"] = eff_bgm
+                    if "sfx" in dir_params:
+                        extra_kw["sfx"] = eff_sfx
+                    script_obj = generate_ai_script_from_inputs(
+                        pdir,
+                        config=cfg,
+                        brief=eff_brief,
+                        tts_profile="draft",
+                        aspect_ratio=eff_aspect,
+                        theme=eff_theme,
+                        **extra_kw,
+                    )
+                else:
+                    script_obj = generate_draft_from_inputs(
+                        pdir,
+                        tts_profile="draft",
+                        aspect_ratio=eff_aspect,
+                        theme=eff_theme,
+                    )
+                meta_dirty = False
+                if script_obj.meta.bgm != eff_bgm:
+                    script_obj.meta.bgm = eff_bgm
+                    meta_dirty = True
+                if abs(script_obj.meta.bgm_volume - eff_bgm_vol) > 1e-6:
+                    script_obj.meta.bgm_volume = eff_bgm_vol
+                    meta_dirty = True
+                if script_obj.meta.sfx != eff_sfx:
+                    script_obj.meta.sfx = eff_sfx
+                    meta_dirty = True
+                if eff_target_dur is not None and script_obj.meta.target_duration_sec != int(eff_target_dur):
+                    script_obj.meta.target_duration_sec = int(eff_target_dur)
+                    meta_dirty = True
+                if meta_dirty:
+                    save_script(script_obj, script_path)
+                    render_script_preview(script_obj, pdir / "script_preview.md")
+                emit_progress(35, "分镜脚本已就绪", f"已生成 {len(script_obj.scenes)} 幕分镜脚本", step=2)
+                check_cancel()
+            else:
+                emit_progress(35, "沿用现有分镜", "检测到已有 script.yaml，直接进入校验与录制", step=2)
+
+            # Step 3 (50%): Validate integrity & auto-confirm stages
+            load_script(script_path)
+            integrity = verify_manifest_integrity(pdir)
+            if not integrity.get("passed"):
+                errs = "；".join(str(e) for e in (integrity.get("errors") or []) if e) or "校验未通过"
+                raise RuntimeError(f"素材指纹或锁稿校验未通过，中止自动制片：{errs}")
+            st = compute_stage_state(pdir)
+            if not st["stage_map"]["script"]["completed"]:
+                confirm_stage(pdir, "script")
+                st = compute_stage_state(pdir)
+            if not st["stage_map"]["voice"]["completed"]:
+                confirm_stage(pdir, "voice")
+            emit_progress(50, "预检与确认完成", "讲稿、配音与素材指纹校验通过，启动录制...", step=3)
+            check_cancel()
+
+            # Step 4 (55% -> 100%): Invoke configured build runner
+            proxy_job = BuildJob(
+                id=f"exp-{slug}",
+                slug=slug,
+                kind="video_build",
+                title=f"一键自动制片 · {slug}",
+                status="running",
+                total_steps=4,
+            )
+
+            def _bridge_emit(step: int, label: str, message: str, **kwargs: Any) -> None:
+                check_cancel()
+                raw_pct = kwargs.get("progress_pct")
+                if raw_pct is None:
+                    raw_pct = int(round((max(0, min(4, int(step))) / 4.0) * 100))
+                mapped_pct = max(55, min(99, 55 + int(round((float(raw_pct) / 100.0) * 44))))
+                emit_progress(mapped_pct, label, message, step=4)
+
+            jobs._runner(proxy_job, pdir, cfg, "", "", skip_clean, _bridge_emit)
+            emit_progress(100, "已完成", "[DONE] 一键自动制片完成！", step=4)
+            return dict(proxy_job.outputs)
+
+        task = jobs.submit_task(
+            "video_build",
+            slug,
+            f"一键自动制片 · {slug}",
+            _worker,
+            project_dir=pdir,
+            total_steps=4,
+        )
+        _log_api("INFO", "render", f"启动一键自动制片任务: {slug}", project=slug, job_id=task["id"], t0=t0, detail={"mode": mode, "skip_clean": skip_clean})
+        return jsonify(task), 202
 
     @app.get("/api/jobs/<job_id>")
     def api_get_job(job_id: str):
