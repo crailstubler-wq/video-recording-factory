@@ -13,13 +13,13 @@ STAGE_INDEX = (REPO_ROOT / "stage" / "index.html").resolve()
 EXPECTED_PRESETS = {
     "jet_engine": {
         "title": "喷气式涡扇发动机推力原理",
-        "cold": "低温进气 / 涵道",
-        "hot": "高温燃气 / 推力",
+        "cold": "进气 / 外涵道",
+        "hot": "高温燃气",
     },
     "heart_circulation": {
         "title": "人体心脏四腔室双循环",
-        "cold": "缺氧静脉血",
-        "hot": "富氧动脉血",
+        "cold": "低氧血",
+        "hot": "富氧血",
     },
     "mechanical_watch": {
         "title": "机械表瑞士杠杆擒纵机构",
@@ -29,7 +29,7 @@ EXPECTED_PRESETS = {
     "chip_transistor": {
         "title": "芯片 MOSFET 0/1 开关原理",
         "cold": "栅极电场",
-        "hot": "导通电流 (1)",
+        "hot": "电子移动",
     },
 }
 

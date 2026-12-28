@@ -39,6 +39,11 @@ let preview = null;
 let dashboardInFlight = null;
 let impactPreviewTimer = null;
 let seriesPresets = [];
+let workspaceVersion = 0;
+let editVersion = 0;
+const scriptSaves = new Map();
+let taskListRequest = 0;
+const queueStreams = new Map();
 const DEFAULT_SERIES_SELECTION = new Set(["short_9x16", "exec_16x9"]);
 
 function formatDuration(startSec, endSec) {
@@ -207,22 +212,30 @@ function scheduleImpactPreview() {
   }, 280);
 }
 
-function markDirty(flag = true) {
+function markDirty(flag = true, { edited = true } = {}) {
   state.dirty = Boolean(flag);
   const saveBtn = $("btn-save-script");
   if (saveBtn) saveBtn.textContent = state.dirty ? "保存 *" : "保存";
   const hint = $("draft-autosave-hint");
   if (state.dirty && state.activeSlug && state.script) {
-    saveAutoDraft(state.activeSlug, state.script);
+    if (edited) editVersion += 1;
+    const stored = saveAutoDraft(state.activeSlug, state.script, {
+      yaml: state.yamlMode ? $("yaml-textarea").value : undefined,
+      base: draftBase(state.project),
+    });
     if (hint) {
-      hint.textContent = "已暂存本地草稿";
+      hint.textContent = stored ? "已暂存本地草稿" : "无法暂存草稿，请保存后再离开";
       hint.hidden = false;
     }
   } else if (!state.dirty) {
-    if (state.activeSlug) clearAutoDraft(state.activeSlug);
     if (hint) hint.hidden = true;
   }
   scheduleImpactPreview();
+}
+
+function draftBase(project) {
+  const stages = project?.stage_state?.stage_map;
+  return JSON.stringify([stages?.script?.current_hash, stages?.voice?.current_hash]);
 }
 
 function updateSidebarBadges({ projectCount, runningTasks } = {}) {
@@ -315,6 +328,10 @@ function syncIngestGenUI() {
    Navigation & Hash Routing
    ============================================================ */
 function setActiveNavItem(viewName) {
+  if (viewName !== "queue") {
+    for (const es of queueStreams.values()) es.close();
+    queueStreams.clear();
+  }
   state.activeView = viewName;
   document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
     const active = btn.dataset.view === viewName;
@@ -346,6 +363,7 @@ function switchView(viewName, { skipFetch = false, syncHash = true, clearProject
   setActiveNavItem(viewName);
 
   if (viewName === "works" && clearProject) {
+    workspaceVersion += 1;
     state.activeSlug = null;
     state.project = null;
     state.script = null;
@@ -379,6 +397,7 @@ function switchView(viewName, { skipFetch = false, syncHash = true, clearProject
     loadVoicesAndSettings().catch(() => {});
     if (state.assetsTab === "skills") loadSkills().catch(() => {});
   } else if (viewName === "settings") {
+    $("btn-settings-return-work").hidden = !state.activeSlug;
     loadVoicesAndSettings().catch((e) => showToast(e.message, "err"));
   }
 }
@@ -398,7 +417,7 @@ function switchStep(stepId, { syncHash = true } = {}) {
     if (panel) panel.classList.toggle("is-active", sid === safe);
   }
 
-  if (syncHash && state.activeSlug) {
+  if (syncHash && state.activeSlug && $("nav-works").getAttribute("aria-current") === "page") {
     const sc = state.script?.scenes?.[state.activeSceneIdx];
     navigate({
       view: "works",
@@ -431,6 +450,7 @@ async function applyRoute(route) {
         switchStep(route.step || "ingest", { syncHash: false });
       }
     } else {
+      workspaceVersion += 1;
       state.activeSlug = null;
       state.project = null;
       state.script = null;
@@ -487,7 +507,11 @@ async function loadDashboard() {
 }
 
 function workStatusBadge(p) {
-  if (p.has_video && p.qa_passed !== false) return { text: "已出片", cls: "badge-ok" };
+  const delivery = p.stage_state?.delivery;
+  if (p.has_video && delivery?.video_status === "stale") return { text: "有旧片 · 待更新", cls: "badge-warn" };
+  if (p.has_video && delivery?.qa_status === "passed") return { text: "已出片", cls: "badge-ok" };
+  if (p.has_video && delivery?.qa_status === "warning") return { text: "已出片 · 有提示", cls: "badge-warn" };
+  if (p.has_video) return { text: delivery?.qa_status === "failed" ? "成片质检异常" : "有成片 · 待核验", cls: "badge-warn" };
   if (p.has_script) return { text: "编排中", cls: "badge-accent" };
   return { text: "待导入", cls: "" };
 }
@@ -509,6 +533,7 @@ function renderWorksListView() {
   });
 
   $("project-list-count").textContent = `${state.projects.length} 个作品`;
+  $("btn-works-new-project").hidden = state.projects.length === 0;
   updateSidebarBadges({ projectCount: state.projects.length });
 
   grid.innerHTML = "";
@@ -528,6 +553,10 @@ function renderWorksListView() {
     const pt = normalizeProjectType(p.project_type, p);
     const tm = PROJECT_TYPE_META[pt] || PROJECT_TYPE_META.markdown;
     const badge = workStatusBadge(p);
+    const next = p.has_video ? "export" : p.has_script ? "edit" : "ingest";
+    const nextLabel = p.has_video
+      ? p.stage_state?.delivery?.video_status === "stale" ? "更新成片 →" : "查看交付 →"
+      : p.has_script ? "继续编排 →" : "导入素材 →";
     const skillLabel = selectProjectSkillLabel(p, state.skills);
     const card = document.createElement("article");
     card.className = "project-card";
@@ -545,11 +574,11 @@ function renderWorksListView() {
       </div>
       <div class="project-card-foot">
         <button type="button" class="btn btn-ghost btn-sm" data-del-proj="${esc(p.slug)}">删除</button>
-        <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">${p.has_script ? "继续编排 →" : "导入素材 →"}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-open-proj="${esc(p.slug)}">${nextLabel}</button>
       </div>
     `;
     card.querySelector("[data-open-proj]").addEventListener("click", () => {
-      openProjectWorkspace(p.slug, p.has_script ? "edit" : "ingest");
+      openProjectWorkspace(p.slug, next).catch((err) => showToast(err.message, "err"));
     });
     card.querySelector("[data-del-proj]").addEventListener("click", () => deleteProjectWithConfirm(p.slug));
     grid.appendChild(card);
@@ -570,7 +599,15 @@ function initProjectMoreMenu() {
         label: state.yamlMode ? "返回可视化编辑" : "高级源码编辑 (YAML)",
         disabled: !state.script,
         disabledReason: "需先生成分镜脚本",
-        onSelect: () => {
+        onSelect: async () => {
+          if (state.dirty) {
+            try {
+              await saveCurrentScript(true);
+            } catch (err) {
+              showToast(err.message, "err");
+              return;
+            }
+          }
           state.yamlMode = !state.yamlMode;
           if (state.yamlMode && state.project?.script_yaml) {
             $("yaml-textarea").value = state.project.script_yaml;
@@ -580,6 +617,11 @@ function initProjectMoreMenu() {
         },
       },
       { divider: true },
+      {
+        label: "恢复上一次讲稿备份",
+        disabled: !state.project?.has_polish_backup,
+        onSelect: () => undoPolish(),
+      },
       {
         label: "删除作品",
         danger: true,
@@ -592,22 +634,42 @@ function initProjectMoreMenu() {
 }
 
 async function openProjectWorkspace(slug, targetStep = "", { syncHash = true, sceneId = "" } = {}) {
+  const opening = ++workspaceVersion;
   stopAllAudioPreviews();
   if (state.inlineTaskES) {
     state.inlineTaskES.close();
     state.inlineTaskES = null;
   }
   state.inlineTaskScope = "";
+  state.buildES?.close();
+  state.buildES = null;
+  state.currentBuildJobId = null;
   if ($("ingest-task-progress")) $("ingest-task-progress").hidden = true;
   if ($("script-task-progress")) $("script-task-progress").hidden = true;
+  if ($("cards-task-progress")) $("cards-task-progress").hidden = true;
   if (state.activeSlug !== slug) {
     state.pptFiles = [];
     if ($("ingest-url-input")) $("ingest-url-input").value = "";
     if ($("md-paste-content")) $("md-paste-content").value = "";
-    if ($("unified-brief-input")) $("unified-brief-input").value = "";
+    $("ppt-file-input").value = "";
+    $("ppt-selected-files").textContent = "推荐同名 .pptx 与导出的 .pdf 一起拖入，兼顾原画精度与备注";
+    $("md-paste-filename").value = "article.md";
+    $("ppt-auto-narrate").checked = false;
   }
+  const project = await api(`/api/projects/${encodeURIComponent(slug)}`);
+  if (workspaceVersion !== opening) return;
   state.activeSlug = slug;
-  state.project = await api(`/api/projects/${encodeURIComponent(slug)}`);
+  state.project = project;
+  $("draft-brief").value = project.launch_config?.focus_brief || "";
+  $("build-skip-clean").checked = project.launch_config?.production_tier === "preview";
+  $("btn-ingest-ppt").disabled = false;
+  $("btn-export-cards").disabled = false;
+  $("btn-export-cards").textContent = "导出封面 + 图文卡";
+  if (state.status?.polish?.backend === "none") {
+    state.unifiedGenMode = "rule";
+    ctrls.unifiedGenMode?.setValue("rule");
+  }
+  ctrls.polishSplit?.setBusy(false);
   state.script = state.project.script ? structuredClone(state.project.script) : null;
   state.activeSceneIdx = 0;
   state.activeBeatIdx = 0;
@@ -626,11 +688,27 @@ async function openProjectWorkspace(slug, targetStep = "", { syncHash = true, sc
 
   // Restore local auto-draft notice if user had unsaved edits before closing
   const draft = loadAutoDraft(slug);
-  if (draft && draft.script && state.script && JSON.stringify(draft.script) !== JSON.stringify(state.script)) {
-    state.script = draft.script;
-    markDirty(true);
-    showToast("已为你恢复上次未保存的本地草稿。", "ok");
+  if (draft && state.script) {
+    const different = typeof draft.yaml === "string"
+      ? draft.yaml !== project.script_yaml
+      : JSON.stringify(draft.script) !== JSON.stringify(state.script);
+    if (!different) {
+      clearAutoDraft(slug);
+    } else if (!draft.base || draft.base === draftBase(project) || await confirmDialog({
+      title: "恢复本地草稿",
+      message: "磁盘上的讲稿自暂存后已更新。可以将本地草稿载入编辑器，检查后再决定是否保存。",
+      confirmLabel: "载入草稿",
+      danger: false,
+    })) {
+      if (workspaceVersion !== opening) return;
+      state.script = draft.script;
+      state.yamlMode = typeof draft.yaml === "string";
+      $("yaml-textarea").value = draft.yaml ?? project.script_yaml ?? "";
+      markDirty(true);
+      showToast("已恢复未保存的本地草稿。", "ok");
+    }
   }
+  if (workspaceVersion !== opening) return;
 
   $("projects-list-view").hidden = true;
   $("project-workspace-view").hidden = false;
@@ -661,6 +739,9 @@ function renderFocusedIngestCard() {
   const pptMode = isPptProject(p);
   $("ingest-card-ppt").hidden = !pptMode;
   $("ingest-card-unified").hidden = pptMode;
+  $("btn-ingest-ppt").textContent = p.launch_config?.production_tier === "express"
+    ? "导入 PPT 并检查是否可直出 →"
+    : "导入 PPT 并进入编排 →";
 
   const summary = selectProjectPresetSummary(p, state.script, state.skills, state);
   if ($("ingest-preset-summary")) $("ingest-preset-summary").textContent = summary;
@@ -680,10 +761,9 @@ function renderFocusedIngestCard() {
       : "自动保留标题层级、表格、数据与约束结论";
   }
 
-  const lc = p.launch_config || {};
-  if (lc.focus_brief && $("draft-brief") && !$("draft-brief").value.trim()) {
-    $("draft-brief").value = lc.focus_brief;
-  }
+  $("btn-create-blank-script").textContent = state.script
+    ? "替换为新分镜…"
+    : "或跳过导入，直接创建空白分镜";
   renderUnifiedInputPane();
   syncIngestGenUI();
 }
@@ -879,6 +959,16 @@ function renderGroupedTemplateOptions(selectedTpl) {
   ).join("");
 }
 
+function syncCutawayStages() {
+  const select = $("cutaway-stage-select");
+  const engine = $("stage-iframe").contentWindow?.CutawayEngine;
+  if (!select || !engine) return;
+  const cutaway_preset = document.querySelector('[data-sc-field="cutaway_preset"]').value;
+  for (const option of select.options) {
+    option.textContent = option.value + " " + engine.stageName({cutaway_preset, cutaway_stage: option.value});
+  }
+}
+
 function renderSceneForm() {
   const scenes = state.script?.scenes || [];
   const sc = scenes[state.activeSceneIdx];
@@ -1002,7 +1092,7 @@ function renderSceneForm() {
           <label class="field-stack"><span>新词（替换呈现）</span><input data-sc-field="morph_to" type="text" value="${esc(sc.morph_to)}" /></label>
         </div>`;
     } else if (sc.template === "cutaway_3d") {
-      const curPreset = sc.cutaway_preset || "ac_heat_pump";
+      const curPreset = sc.cutaway_preset || (sc.cutaway_spec ? "custom" : "ac_heat_pump");
       const curStage = Number(sc.cutaway_stage || 1);
       templateFieldsHtml = `
         <div class="form-grid-2">
@@ -1020,11 +1110,7 @@ function renderSceneForm() {
           <label class="field-stack">
             <span>剖面阶段</span>
             <select id="cutaway-stage-select">
-              <option value="1" ${curStage === 1 ? "selected" : ""}>1 开头钩子</option>
-              <option value="2" ${curStage === 2 ? "selected" : ""}>2 外壳剖开</option>
-              <option value="3" ${curStage === 3 ? "selected" : ""}>3 核心机制</option>
-              <option value="4" ${curStage === 4 ? "selected" : ""}>4 高潮放热</option>
-              <option value="5" ${curStage === 5 ? "selected" : ""}>5 全景闭环</option>
+              ${[1,2,3,4,5].map(n => `<option value="${n}" ${curStage === n ? "selected" : ""}>阶段 ${n}</option>`).join("")}
             </select>
           </label>
         </div>`;
@@ -1209,6 +1295,7 @@ function renderSceneForm() {
     markDirty();
     refreshPreview();
   });
+  if (sc.template === "cutaway_3d") syncCutawayStages();
   container.querySelector("#cutaway-stage-select")?.addEventListener("change", (e) => {
     sc.cutaway_stage = Number(e.target.value) || 1;
     markDirty();
@@ -1230,6 +1317,8 @@ function renderSceneForm() {
         if (el.value === "split_media" && !sc.media_path && imageAssets[0]) sc.media_path = imageAssets[0];
         renderSceneOutline();
         renderSceneForm();
+      } else if (field === "cutaway_preset") {
+        syncCutawayStages();
       } else if (field === "title") {
         renderSceneOutline();
       }
@@ -1476,27 +1565,79 @@ async function triggerSceneAudioPreview() {
 
 async function saveCurrentScript(silent = false) {
   if (!state.activeSlug) return;
-  const payload = state.yamlMode ? { yaml: $("yaml-textarea").value } : { script: state.script };
-  const updated = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/script`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  state.project = updated;
-  state.script = structuredClone(updated.script);
-  $("yaml-textarea").value = updated.script_yaml || "";
-  markDirty(false);
-  renderProjectHeader();
-  if (!silent) showToast("已保存。", "ok");
-  api("/api/projects").then((d) => {
-    state.projects = d.projects || [];
-  }).catch(() => {});
+  const slug = state.activeSlug;
+  const workspace = workspaceVersion;
+  const revision = editVersion;
+  const yamlMode = state.yamlMode;
+  const payload = yamlMode ? { yaml: $("yaml-textarea").value } : { script: state.script };
+  const snapshot = structuredClone(payload);
+  const initialYaml = state.project?.script_yaml || "";
+  const previous = scriptSaves.get(slug);
+  const promise = (async () => {
+    const prior = previous ? await previous : null;
+    const updated = await api(`/api/projects/${encodeURIComponent(slug)}/script`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...snapshot, expected_yaml: prior?.script_yaml ?? initialYaml }),
+    });
+    if (workspace !== workspaceVersion || state.activeSlug !== slug) return updated;
+    state.project = updated;
+    if (editVersion !== revision || state.yamlMode !== yamlMode) {
+      if (state.dirty) markDirty(true, { edited: false });
+      return updated;
+    }
+    // Form handlers keep references to the live scenes and beats.
+    if (yamlMode || JSON.stringify(state.script) !== JSON.stringify(updated.script)) {
+      state.script = structuredClone(updated.script);
+      if (!yamlMode && state.activeStep === "edit") {
+        const focused = document.activeElement;
+        const selector = "#scene-form-container input, #scene-form-container textarea, #scene-form-container select";
+        const index = [...document.querySelectorAll(selector)].indexOf(focused);
+        const start = focused?.selectionStart;
+        const end = focused?.selectionEnd;
+        renderSceneForm();
+        const replacement = document.querySelectorAll(selector)[index];
+        replacement?.focus({ preventScroll: true });
+        if (replacement?.selectionStart != null && start != null) replacement.setSelectionRange(start, end);
+      }
+    }
+    $("yaml-textarea").value = updated.script_yaml || "";
+    clearAutoDraft(slug);
+    markDirty(false);
+    renderProjectHeader();
+    if (!silent) showToast("已保存。", "ok");
+    api("/api/projects").then((d) => {
+      state.projects = d.projects || [];
+    }).catch(() => {});
+    return updated;
+  })();
+  scriptSaves.set(slug, promise);
+  try {
+    await promise;
+  } finally {
+    if (scriptSaves.get(slug) === promise) scriptSaves.delete(slug);
+  }
+  if (silent && (workspace !== workspaceVersion || state.dirty)) {
+    throw new Error("讲稿有更新，请保存后重试。");
+  }
 }
 
 /* ============================================================
    Inline Async Task Streams (Incremental SSE)
    ============================================================ */
 function showInlineTaskProgress(scope, task) {
+  if (scope === "cards") {
+    const message = {
+      queued: "图文卡已加入队列",
+      running: "正在渲染图文卡，可离开此页",
+      succeeded: "图文卡已就绪",
+      failed: "图文卡导出失败",
+      cancelled: "图文卡导出已取消",
+    };
+    $("cards-task-status").textContent = message[task.status] || "";
+    $("cards-task-progress").hidden = false;
+    return;
+  }
   const prefix = scope === "ingest" ? "ingest-task" : "script-task";
   const card = $(`${prefix}-progress`);
   if (!card) return;
@@ -1515,6 +1656,7 @@ function showInlineTaskProgress(scope, task) {
 }
 
 function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, initialLogs = null) {
+  if (!state.activeSlug || (task.slug && state.activeSlug !== task.slug)) return;
   if (state.inlineTaskES) {
     state.inlineTaskES.close();
     state.inlineTaskES = null;
@@ -1531,9 +1673,10 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, i
   const qs = logCursor > 0 ? `?since_log=${logCursor}` : "";
   const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events${qs}`);
   state.inlineTaskES = es;
-
-  es.onmessage = async (event) => {
-    const cur = JSON.parse(event.data);
+  const workspace = workspaceVersion;
+  const current = () => workspaceVersion === workspace && state.inlineTaskES === es;
+  const consume = async (cur) => {
+    if (!current()) return;
     accLogs = mergeIncrementalLogs(accLogs, cur);
     logCursor = Number(cur.log_cursor ?? accLogs.length);
     const merged = { ...cur, logs: accLogs };
@@ -1542,31 +1685,66 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, i
     }
     if (cur.status === "succeeded" || cur.status === "failed" || cur.status === "cancelled") {
       es.close();
-      state.inlineTaskES = null;
-      if (cur.status === "succeeded") await onSucceeded?.(merged);
-      else if (cur.status === "cancelled") showToast("任务已取消。", "warn");
-      else showToast(`执行失败：${cur.error || "未知错误"}`, "err");
-      onFinished?.(merged);
+      try {
+        if (cur.status === "succeeded") await onSucceeded?.(merged);
+        else if (cur.status === "cancelled") showToast("任务已取消。", "warn");
+        else showToast(`执行失败：${cur.error || "未知错误"}`, "err");
+      } catch (err) {
+        if (current()) showToast(err.message, "err");
+      } finally {
+        if (current()) {
+          state.inlineTaskES = null;
+          onFinished?.(merged);
+        }
+      }
       loadDashboard().catch(() => {});
     }
   };
+  es.onmessage = (event) => consume(JSON.parse(event.data));
   es.onerror = async () => {
     es.close();
-    state.inlineTaskES = null;
+    if (!current()) return;
     try {
       const latest = await api(`/api/tasks/${encodeURIComponent(task.id)}`);
+      if (!current()) return;
       const nextLogs = Array.isArray(latest.logs) ? latest.logs : accLogs;
-      showInlineTaskProgress(scope, { ...latest, logs: nextLogs });
       if (latest.status === "running" || latest.status === "queued") {
-        setTimeout(() => attachInlineTaskStream(latest, scope, { onSucceeded, onFinished }, nextLogs), 1200);
+        setTimeout(() => {
+          if (current()) attachInlineTaskStream(latest, scope, { onSucceeded, onFinished }, nextLogs);
+        }, 1200);
       } else {
-        if (latest.status === "succeeded") await onSucceeded?.(latest);
-        onFinished?.(latest);
+        await consume({ ...latest, logs: nextLogs });
       }
     } catch {
-      onFinished?.();
+      if (current()) {
+        state.inlineTaskES = null;
+        onFinished?.();
+        showToast("进度连接已断开，可在制片队列查看任务。", "warn");
+      }
     }
   };
+}
+
+async function readCurrentWorkspace() {
+  const workspace = workspaceVersion;
+  const slug = state.activeSlug;
+  const detail = await api(`/api/projects/${encodeURIComponent(slug)}`);
+  return workspace === workspaceVersion && state.activeSlug === slug ? detail : null;
+}
+
+async function startVideoBuild({ skipClean = $("build-skip-clean").checked } = {}) {
+  const slug = state.activeSlug;
+  const workspace = workspaceVersion;
+  if (!slug) return;
+  if (state.dirty) await saveCurrentScript(true);
+  const job = await api(`/api/projects/${encodeURIComponent(slug)}/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ skip_clean: skipClean, auto_confirm: true }),
+  });
+  if (workspaceVersion !== workspace) return;
+  renderBuildJobState(job);
+  attachBuildStream(job.id, job.logs || []);
 }
 
 async function runPolish(sceneId = "") {
@@ -1581,7 +1759,9 @@ async function runPolish(sceneId = "") {
     });
     attachInlineTaskStream(res, "script", {
       async onSucceeded() {
-        state.project = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+        const detail = await readCurrentWorkspace();
+        if (!detail || state.dirty) return;
+        state.project = detail;
         state.script = structuredClone(state.project.script);
         renderEditorPanels();
         refreshPreview();
@@ -1611,7 +1791,9 @@ async function runPptNarration({ sceneId = "", notesPolicy = "preserve_notes" } 
     });
     attachInlineTaskStream(res, "script", {
       async onSucceeded() {
-        state.project = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+        const detail = await readCurrentWorkspace();
+        if (!detail || state.dirty) return;
+        state.project = detail;
         state.script = structuredClone(state.project.script);
         renderEditorPanels();
         refreshPreview();
@@ -1629,14 +1811,24 @@ async function runPptNarration({ sceneId = "", notesPolicy = "preserve_notes" } 
 
 async function undoPolish() {
   if (!state.activeSlug) return;
+  const slug = state.activeSlug;
+  const workspace = workspaceVersion;
+  if (!await confirmDialog({
+    title: "恢复讲稿备份",
+    message: "将用上次备份替换当前分镜和讲稿。",
+    confirmLabel: "恢复备份",
+  }) || workspaceVersion !== workspace) return;
   try {
-    const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/polish/undo`, { method: "POST" });
+    const detail = await api(`/api/projects/${encodeURIComponent(slug)}/polish/undo`, { method: "POST" });
+    if (workspaceVersion !== workspace) return;
     state.project = detail;
     state.script = structuredClone(detail.script);
+    state.yamlMode = false;
+    clearAutoDraft(slug);
     markDirty(false);
     renderEditorPanels();
     refreshPreview();
-    showToast("已撤回至上次润色前的版本。", "ok");
+    showToast("已恢复上一次讲稿备份。", "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -1696,36 +1888,52 @@ function attachBuildStream(jobId, initialLogs = []) {
   const qs = logCursor > 0 ? `?since_log=${logCursor}` : "";
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`);
   state.buildES = es;
-  es.onmessage = async (event) => {
-    const job = JSON.parse(event.data);
+  const workspace = workspaceVersion;
+  const current = () => workspaceVersion === workspace && state.buildES === es;
+  const consume = async (job) => {
+    if (!current()) return;
     accLogs = mergeIncrementalLogs(accLogs, job);
     logCursor = Number(job.log_cursor ?? accLogs.length);
     renderBuildJobState({ ...job, logs: accLogs });
     if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") {
       es.close();
-      state.buildES = null;
-      if (state.activeSlug) {
-        state.project = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+      try {
+        const detail = await readCurrentWorkspace();
+        if (!current() || !detail) return;
+        state.project = detail;
         renderExportPanel();
-        api("/api/projects").then((d) => { state.projects = d.projects || []; }).catch(() => {});
+      } finally {
+        if (current()) state.buildES = null;
       }
       loadDashboard().catch(() => {});
-      if (job.status === "succeeded") showToast("视频录制完成并通过全链路自动质检！", "ok");
+      if (job.status === "succeeded") {
+        const freshness = state.project?.qa_status;
+        if (freshness === "stale" || state.dirty) showToast("已录制上次版本。讲稿或素材已更新，可重新录制。", "warn");
+        else if (freshness === "warning") showToast("录制完成，质检有提示。", "warn");
+        else showToast("录制完成，成片可下载。", "ok");
+      }
       else if (job.status === "cancelled") showToast("已取消当前录制。", "warn");
       else showToast(`录制失败：${job.error}`, "err");
     }
   };
+  es.onmessage = (event) => consume(JSON.parse(event.data)).catch((err) => {
+    if (workspace === workspaceVersion) showToast(err.message, "err");
+  });
   es.onerror = async () => {
     es.close();
-    state.buildES = null;
+    if (!current()) return;
     try {
       const latest = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (!current()) return;
       const nextLogs = Array.isArray(latest.logs) ? latest.logs : accLogs;
-      renderBuildJobState({ ...latest, logs: nextLogs });
       if (latest.status === "running" || latest.status === "queued") {
-        setTimeout(() => attachBuildStream(jobId, nextLogs), 1500);
-      }
+        setTimeout(() => {
+          if (current()) attachBuildStream(jobId, nextLogs);
+        }, 1500);
+      } else await consume({ ...latest, logs: nextLogs });
     } catch {
+      if (!current()) return;
+      state.buildES = null;
       $("job-status-badge").textContent = "连接已断开";
       $("job-status-badge").className = "badge badge-warn";
       $("btn-start-build").disabled = false;
@@ -1745,7 +1953,7 @@ function syncPlaybackSource() {
   }
 }
 
-function renderCardsPackPreview(slug, pack) {
+function renderCardsPackPreview(slug, pack, status = "current") {
   const box = $("cards-export-preview");
   const empty = $("cards-export-empty");
   if (!box) return;
@@ -1756,6 +1964,7 @@ function renderCardsPackPreview(slug, pack) {
     return;
   }
   if (empty) empty.hidden = true;
+  const version = status === "stale" ? "上次图文卡 · 内容已更新" : status === "unknown" ? "历史图文卡 · 版本待核验" : "当前图文卡";
   const thumbs = (pack.cards || [])
     .slice(0, 12)
     .map(
@@ -1764,7 +1973,7 @@ function renderCardsPackPreview(slug, pack) {
     .join("");
   box.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-      <span class="muted" style="font-size:12px;">已导出 ${pack.count || (pack.cards || []).length} 张图文卡${pack.aspect ? `（${esc(pack.aspect)}）` : ""}</span>
+      <span class="muted" style="font-size:12px;">${version} · ${pack.count || (pack.cards || []).length} 张${pack.aspect ? `（${esc(pack.aspect)}）` : ""}</span>
       <a class="btn btn-primary btn-sm" href="${projectFileUrl(slug, pack.zip_path, true)}">↓ 下载图文卡包 (.zip)</a>
     </div>
     ${thumbs ? `<div class="cards-thumb-grid">${thumbs}</div>` : ""}
@@ -1796,11 +2005,6 @@ function renderExportPanel() {
   $("export-preflight-badges").innerHTML = badges.join("");
   $("export-config-summary").textContent = `当前配置：${selectProjectPresetSummary(p, state.script, state.skills, state)}`;
 
-  // Pre-check skip_clean when production_tier is preview
-  if (!p.latest_job && p.launch_config?.production_tier === "preview") {
-    $("build-skip-clean").checked = true;
-  }
-
   if (p.latest_job) {
     renderBuildJobState(p.latest_job);
     if ((p.latest_job.status === "running" || p.latest_job.status === "queued") && !state.buildES) {
@@ -1820,6 +2024,7 @@ function renderExportPanel() {
   }
 
   const outputs = p.outputs || {};
+  const delivery = p.stage_state?.delivery || {};
   const hasVideo = Boolean(outputs.burned_mp4);
   $("delivery-section").hidden = !hasVideo && !p.qa_report;
   if (hasVideo || p.qa_report) {
@@ -1830,15 +2035,25 @@ function renderExportPanel() {
     syncPlaybackSource();
 
     const links = [];
-    if (outputs.burned_mp4) links.push(`<a class="btn btn-primary btn-sm" href="${projectFileUrl(p.slug, outputs.burned_mp4, true)}">下载带字幕 MP4</a>`);
-    if (outputs.clean_mp4) links.push(`<a class="btn btn-secondary btn-sm" href="${projectFileUrl(p.slug, outputs.clean_mp4, true)}">下载纯净版 MP4</a>`);
-    if (outputs.srt) links.push(`<a class="btn btn-ghost btn-sm" href="${projectFileUrl(p.slug, outputs.srt, true)}">下载 SRT 字幕</a>`);
+    const version = (status) => state.dirty || status === "stale" ? "上次" : status === "current" ? "" : "历史";
+    if (outputs.burned_mp4) links.push(`<a class="btn btn-primary btn-sm" href="${projectFileUrl(p.slug, outputs.burned_mp4, true)}">下载${version(delivery.video_status)}带字幕 MP4</a>`);
+    if (outputs.clean_mp4) links.push(`<a class="btn btn-secondary btn-sm" href="${projectFileUrl(p.slug, outputs.clean_mp4, true)}">下载${version(delivery.clean_video_status)}纯净版 MP4</a>`);
+    if (outputs.srt) links.push(`<a class="btn btn-ghost btn-sm" href="${projectFileUrl(p.slug, outputs.srt, true)}">下载${version(delivery.subtitle_status)} SRT 字幕</a>`);
     $("download-links").innerHTML = links.join("");
 
     const qa = p.qa_report;
-    if (qa) {
-      $("qa-overall-badge").textContent = qa.passed ? "全部通过 ✓" : "存在异常 ✗";
-      $("qa-overall-badge").className = `badge ${qa.passed ? "badge-ok" : "badge-err"}`;
+    const qaStatus = state.dirty ? "stale" : delivery.qa_status;
+    const [qaLabel, qaTone] = {
+      passed: ["全部通过 ✓", "badge-ok"],
+      warning: ["已通过 · 有提示", "badge-warn"],
+      failed: ["存在异常 ✗", "badge-err"],
+      stale: ["上次成片 · 需重新录制", "badge-warn"],
+      missing: ["无质检报告", "badge-warn"],
+    }[qaStatus] || ["历史成片 · 版本待核验", "badge-warn"];
+    $("qa-overall-badge").textContent = qaLabel;
+    $("qa-overall-badge").className = `badge ${qaTone}`;
+    $("qa-checks-grid").innerHTML = "";
+    if (qa && ["passed", "warning", "failed"].includes(qaStatus)) {
       $("qa-checks-grid").innerHTML = Object.entries(qa.checks || {})
         .map(([k, v]) => {
           let detail = v.passed ? "通过" : (v.errors?.[0] || v.issues?.[0] || "未通过");
@@ -1847,6 +2062,7 @@ function renderExportPanel() {
           else if (k === "audio_non_silent") detail = `峰值 ${v.peak ?? 0}`;
           else if (k === "visual_pace") detail = v.weak_segments?.length ? `检测到 ${v.weak_segments.length} 段长静止画面` : `节奏流畅（最长 ${v.max_static_sec ?? 0}s）`;
           else if (k === "fact_grounding" && v.passed) detail = v.ungrounded_claims?.length ? `${v.ungrounded_claims.length} 处数值待核对` : "证据与数值核对通过";
+          else if (k === "duration_target" && String(v.status || "").endsWith("_warning")) detail = (v.warnings || [])[0] || "实际时长偏离目标";
           return `
             <div class="qa-card ${v.passed ? "is-pass" : "is-fail"}">
               <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px;">
@@ -1866,7 +2082,7 @@ function renderExportPanel() {
     }
   }
 
-  renderCardsPackPreview(p.slug, p.cards_pack);
+  renderCardsPackPreview(p.slug, p.cards_pack, state.dirty ? "stale" : delivery.cards_status);
   renderVisualCriticBox(p);
   renderSeriesDeriveCard(p);
 }
@@ -2072,6 +2288,7 @@ function openMuteRehearsal() {
    VIEW 2: 制片队列 (Slim List + Incremental SSE Drawer)
    ============================================================ */
 async function loadTasks() {
+  const requestId = ++taskListRequest;
   const qs = new URLSearchParams();
   if (state.taskStatusFilter) qs.set("status", state.taskStatusFilter);
   if (state.taskKindFilter) qs.set("kind", state.taskKindFilter);
@@ -2079,6 +2296,7 @@ async function loadTasks() {
   if (state.taskProjectSearch.trim()) qs.set("q", state.taskProjectSearch.trim());
   qs.set("limit", "150");
   const data = await api(`/api/tasks?${qs.toString()}`);
+  if (requestId !== taskListRequest) return;
   state.tasks = data.tasks || [];
   state.taskGroups = data.groups || [];
   state.taskProjectsList = data.projects || [];
@@ -2086,7 +2304,38 @@ async function loadTasks() {
   updateSidebarBadges({ runningTasks: state.taskStats.active || 0 });
   populateTaskProjectSelect();
   renderTaskProjectGroups();
+  if ($("nav-queue").getAttribute("aria-current") === "page") watchQueueTasks();
   if (!state.taskDrawerOpen) closeTaskDetailDrawer();
+}
+
+function watchQueueTasks() {
+  const active = new Set(state.taskGroups
+    .flatMap((group) => group.tasks || [])
+    .filter((task) => ["queued", "running"].includes(task.status))
+    .map((task) => task.id));
+  for (const [id, es] of queueStreams) {
+    if (!active.has(id)) {
+      es.close();
+      queueStreams.delete(id);
+    }
+  }
+  for (const id of active) {
+    if (queueStreams.has(id)) continue;
+    const es = new EventSource(`/api/tasks/${encodeURIComponent(id)}/events?since_log=0`);
+    queueStreams.set(id, es);
+    es.onmessage = (event) => {
+      const task = JSON.parse(event.data);
+      if (["queued", "running"].includes(task.status)) return;
+      if (queueStreams.get(id) !== es) return;
+      es.close();
+      queueStreams.delete(id);
+      loadTasks().catch(() => {});
+    };
+    es.onerror = () => {
+      es.close();
+      if (queueStreams.get(id) === es) queueStreams.delete(id);
+    };
+  }
 }
 
 function populateTaskProjectSelect() {
@@ -2252,7 +2501,11 @@ async function openTaskDetailDrawer(taskId) {
   state.taskDrawerOpen = true;
   try {
     const task = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+    if (!state.taskDrawerOpen || state.selectedTaskId !== taskId) return;
     renderTaskDetailDrawer(task);
+    if (state.taskGroups.some((group) => group.tasks.some((row) => row.id === taskId && row.status !== task.status))) {
+      loadTasks().catch(() => {});
+    }
     if (state.taskDetailES) {
       state.taskDetailES.close();
       state.taskDetailES = null;
@@ -2575,7 +2828,7 @@ function renderSkillDetailPanel() {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
             <strong>参考视频逆向拆片报告</strong>
-            <span class="muted" style="font-size:12px;margin-left:8px;">${esc(s.aspect_ratio || "")} · ${esc(String(s.duration_sec || 0))}s · ${esc(String(s.shots_count || 0))} 镜头（均 ${esc(String(s.avg_shot_sec || 0))}s/镜）· 推荐主题 ${esc(s.recommended_theme || "-")}</span>
+            <span class="muted" style="font-size:12px;margin-left:8px;">${esc(s.aspect_ratio || "")} · ${esc(String(s.duration_sec || 0))}s · ${s.engine === "ffmpeg_fallback" ? "基础探测 · 镜头未分析" : `${esc(String(s.shots_count || 0))} 镜头（均 ${esc(String(s.avg_shot_sec || 0))}s/镜）`} · 推荐主题 ${esc(s.recommended_theme || "-")}</span>
           </div>
           ${rep.report_url ? `<a class="btn btn-secondary btn-sm" href="${esc(rep.report_url)}" target="_blank" rel="noopener">查看完整拆片报告 ↗</a>` : ""}
         </div>
@@ -2644,7 +2897,7 @@ function renderModelsView() {
   const qwenReady = Boolean(state.qwenKeyDetected);
   setProviderStatusPill("provider-status-llm", llmReady, llmReady ? "已就绪" : "未启用");
   setProviderStatusPill("provider-status-volc", volcReady, volcReady ? "已配置" : "未配置");
-  setProviderStatusPill("provider-status-qwen", qwenReady, qwenReady ? "已就绪" : "未配置");
+  setProviderStatusPill("provider-status-qwen", qwenReady, qwenReady ? "已检测到凭据" : "未配置");
 
   if ($("badge-llm-key")) $("badge-llm-key").hidden = !s.LLM_API_KEY?.configured;
   if ($("badge-volc-key")) $("badge-volc-key").hidden = !volcReady;
@@ -2681,7 +2934,7 @@ function renderModelsView() {
   if ($("qwen-key-status-callout")) {
     $("qwen-key-status-callout").className = `callout ${qwenReady ? "callout-ok" : "callout-info"}`;
     $("qwen-key-status-callout").textContent = qwenReady
-      ? `已检测到可用千问凭据（来源：${state.qwenKeySource || "本地配置"}）。`
+      ? `千问凭据来自 ${state.qwenKeySource || "本地配置"}，可运行连通测试。`
       : "尚未检测到 DashScope API Key，填写上方密钥或登录本机百炼 CLI 后即可使用。";
   }
   if ($("set-edge-voice")) $("set-edge-voice").value = s.EDGE_DEFAULT_VOICE?.value || "zh-CN-YunxiNeural";
@@ -2746,7 +2999,9 @@ function updateLaunchModalUI() {
     btn.setAttribute("aria-checked", String(active));
   });
   const tierMeta = LAUNCH_TIER_META[lc.production_tier] || LAUNCH_TIER_META.custom;
-  if ($("launch-tier-hint")) $("launch-tier-hint").textContent = tierMeta.hint;
+  if ($("launch-tier-hint")) $("launch-tier-hint").textContent = isPpt && lc.production_tier === "express"
+    ? "备注齐全且通过预检时自动录制，否则进入编排核对讲稿。"
+    : tierMeta.hint;
   if ($("btn-submit-new-project")) $("btn-submit-new-project").textContent = tierMeta.cta;
   if ($("launch-bgm-select")) $("launch-bgm-select").value = lc.bgm || "none";
   if ($("launch-sfx-toggle")) $("launch-sfx-toggle").checked = Boolean(lc.sfx);
@@ -2796,7 +3051,14 @@ function openProjectSettingsDialog() {
   $("ps-theme-select").value = meta.theme || lc.theme || "auto";
   $("ps-aspect-select").value = meta.aspect_ratio || lc.aspect_ratio || "16:9";
   const dur = meta.target_duration_sec ?? lc.target_duration_sec;
-  $("ps-duration-select").value = dur ? String(dur) : "";
+  const durationSelect = $("ps-duration-select");
+  durationSelect.querySelector("[data-current-duration]")?.remove();
+  if (dur && ![...durationSelect.options].some((option) => Number(option.value) === dur)) {
+    const option = new Option(`${dur} 秒`, String(dur));
+    option.dataset.currentDuration = "";
+    durationSelect.add(option);
+  }
+  durationSelect.value = dur ? String(dur) : "";
   $("ps-bgm-select").value = meta.bgm || lc.bgm || "none";
   $("ps-transition-select").value = meta.transition || "fade";
   $("ps-sfx-toggle").checked = Boolean(meta.sfx ?? lc.sfx);
@@ -2833,6 +3095,7 @@ async function deleteProjectWithConfirm(slug) {
    Static Controls & Event Bindings
    ============================================================ */
 function initStaticControls() {
+  $("stage-iframe").addEventListener("load", syncCutawayStages);
   preview = new StagePreviewController({
     outerEl: $("preview-viewport-outer"),
     boxEl: $("preview-stage-box"),
@@ -3214,30 +3477,45 @@ function bindEvents() {
       return;
     }
     const btn = $("btn-ingest-ppt");
+    const workspace = workspaceVersion;
+    const slug = state.activeSlug;
     btn.disabled = true;
     const fd = new FormData();
     state.pptFiles.forEach((f) => fd.append("files", f));
     try {
-      const task = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/ingest-ppt?async=1`, { method: "POST", body: fd });
+      const task = await api(`/api/projects/${encodeURIComponent(slug)}/ingest-ppt?async=1`, { method: "POST", body: fd });
+      if (workspaceVersion !== workspace) return;
       attachInlineTaskStream(task, "ingest", {
         async onSucceeded() {
-          const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+          const detail = await readCurrentWorkspace();
+          if (!detail || state.dirty) return;
           state.project = detail;
           state.script = structuredClone(detail.script);
           state.activeSceneIdx = 0;
           renderProjectHeader();
           renderFocusedIngestCard();
           renderEditorPanels();
+          if (detail.launch_config?.production_tier === "express" &&
+              detail.ppt_meta?.missing_notes_slides === 0 && detail.preflight?.ready_for_video) {
+            switchStep("export");
+            await startVideoBuild();
+            return;
+          }
           switchStep("edit");
+          const missingNotes = Object.entries(detail.ppt_meta?.slides_meta || {})
+            .find(([id, slide]) => !slide.has_notes)?.[0];
+          const missingIndex = detail.script?.scenes?.findIndex((sc) => sc.id === missingNotes);
+          if (missingIndex >= 0) selectSceneByIndex(missingIndex);
           if ($("ppt-auto-narrate").checked && state.status?.polish?.backend !== "none") {
             runPptNarration({ notesPolicy: "preserve_notes" });
           } else {
-            showToast("PPT 导入完成！", "ok");
+            showToast(missingNotes ? "PPT 已导入，请先核对缺少备注页的讲稿。" : "PPT 导入完成！", "ok");
           }
         },
         onFinished() { btn.disabled = false; },
       });
     } catch (err) {
+      if (workspaceVersion !== workspace) return;
       btn.disabled = false;
       showToast(err.message, "err");
     }
@@ -3248,10 +3526,12 @@ function bindEvents() {
   const docInput = $("doc-file-input");
   const uploadDocFiles = async (files) => {
     if (!state.activeSlug || !files.length) return;
+    const workspace = workspaceVersion;
     const fd = new FormData();
     [...files].forEach((f) => fd.append("files", f));
     try {
       const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/upload`, { method: "POST", body: fd });
+      if (workspace !== workspaceVersion) return;
       state.project = detail;
       renderFocusedIngestCard();
       showToast(`已上传 ${files.length} 个素材文件。`, "ok");
@@ -3273,6 +3553,7 @@ function bindEvents() {
       return;
     }
     const btn = $("btn-import-url");
+    const workspace = workspaceVersion;
     btn.disabled = true;
     btn.textContent = "抓取中...";
     try {
@@ -3281,12 +3562,13 @@ function bindEvents() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
       });
+      if (workspace !== workspaceVersion) return;
       state.project = detail;
       $("ingest-url-input").value = "";
       renderFocusedIngestCard();
       showToast(`已抽取「${detail.extracted?.title || url}」`, "ok");
     } catch (err) {
-      showToast(err.message, "err");
+      if (workspace === workspaceVersion) showToast(`${err.message}。也可以改用粘贴正文或上传 HTML。`, "err");
     } finally {
       btn.disabled = false;
       btn.textContent = "仅抓取素材";
@@ -3295,6 +3577,9 @@ function bindEvents() {
 
   $("btn-generate-unified-script").addEventListener("click", async () => {
     if (!state.activeSlug) return;
+    const slug = state.activeSlug;
+    const workspace = workspaceVersion;
+    const path = `/api/projects/${encodeURIComponent(slug)}`;
     const btn = $("btn-generate-unified-script");
     const brief = $("draft-brief").value.trim();
     const isExpress = state.project?.launch_config?.production_tier === "express";
@@ -3303,10 +3588,18 @@ function bindEvents() {
     const pasteVal = state.unifiedInputMode === "paste" ? $("md-paste-content").value.trim() : "";
     const pasteName = $("md-paste-filename").value.trim() || "article.md";
 
+    if (!isExpress && state.script && !await confirmDialog({
+      title: "重新生成分镜",
+      message: `将根据当前素材重新生成，现有 ${state.script.scenes.length} 页将备份。`,
+      confirmLabel: "重新生成",
+    })) return;
+    if (workspace !== workspaceVersion) return;
     btn.disabled = true;
+    $("ingest-task-progress").hidden = true;
     try {
+      if (state.dirty) await saveCurrentScript(true);
       if (isExpress) {
-        const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/express-run`, {
+        const requestBuild = (regenerate = false) => api(`${path}/express-run`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3315,14 +3608,35 @@ function bindEvents() {
             filename: pasteName,
             brief,
             mode: mode === "rule" ? "rule" : "auto",
+            regenerate,
           }),
         });
+        let res;
+        try {
+          res = await requestBuild();
+        } catch (err) {
+          if (err.code !== "regenerate_required" || workspaceVersion !== workspace) throw err;
+          const replace = await confirmDialog({
+            title: "根据新素材重新生成",
+            message: "素材或制片设置已变更。继续会备份现有讲稿，再用新素材生成分镜并录制。",
+            confirmLabel: "备份并重新制片",
+          });
+          if (workspaceVersion !== workspace) return;
+          if (!replace) {
+            syncIngestGenUI();
+            return;
+          }
+          res = await requestBuild(true);
+        }
+        if (workspaceVersion !== workspace) return;
         attachInlineTaskStream(res, "ingest", {
           async onSucceeded() {
-            const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+            const detail = await readCurrentWorkspace();
+            if (!detail || state.dirty) return;
             state.project = detail;
             state.script = structuredClone(detail.script);
             renderProjectHeader();
+            renderFocusedIngestCard();
             renderExportPanel();
             switchStep("export");
             showToast("一键自动制片完成！", "ok");
@@ -3333,33 +3647,40 @@ function bindEvents() {
       }
 
       if (urlVal) {
-        state.project = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/import-url`, {
+        const detail = await api(`${path}/import-url`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: urlVal }),
         });
+        if (workspaceVersion !== workspace) return;
+        state.project = detail;
         $("ingest-url-input").value = "";
       } else if (pasteVal) {
-        state.project = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/save-markdown`, {
+        const detail = await api(`${path}/save-markdown`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ filename: pasteName, content: pasteVal }),
         });
+        if (workspaceVersion !== workspace) return;
+        state.project = detail;
       }
 
-      const endpoint = mode === "ai" ? `/api/projects/${encodeURIComponent(state.activeSlug)}/generate-ai-script` : `/api/projects/${encodeURIComponent(state.activeSlug)}/generate-draft`;
+      const endpoint = mode === "ai" ? `${path}/generate-ai-script` : `${path}/generate-draft`;
       const res = await api(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ brief, async: mode === "ai" }),
+        body: JSON.stringify({ brief, async: mode === "ai", backup: Boolean(state.script) }),
       });
+      if (workspaceVersion !== workspace) return;
 
       const finish = async () => {
-        const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+        const detail = await readCurrentWorkspace();
+        if (!detail || state.dirty) return;
         state.project = detail;
         state.script = structuredClone(detail.script);
         state.activeSceneIdx = 0;
         renderProjectHeader();
+        renderFocusedIngestCard();
         renderEditorPanels();
         switchStep("edit");
         showToast(`已生成 ${state.script.scenes.length} 页分镜！`, "ok");
@@ -3375,28 +3696,54 @@ function bindEvents() {
         syncIngestGenUI();
       }
     } catch (err) {
+      if (workspaceVersion !== workspace) return;
       btn.disabled = false;
       syncIngestGenUI();
-      showToast(err.message, "err");
+      showToast(urlVal ? `${err.message}。也可以改用粘贴正文或上传 HTML。` : err.message, "err");
     }
   });
 
   $("btn-create-blank-script").addEventListener("click", async () => {
     if (!state.activeSlug) return;
+    const workspace = workspaceVersion;
+    const slug = state.activeSlug;
+    const project = state.project;
+    const replacing = Boolean(state.script);
+    if (replacing && !await confirmDialog({
+      title: "替换当前分镜",
+      message: `将当前 ${state.script.scenes.length} 页替换为 1 页空白分镜。当前讲稿将先保存并备份，可从作品菜单恢复。`,
+      confirmLabel: "备份并替换",
+    })) return;
+    if (workspace !== workspaceVersion) return;
+    const config = project.launch_config || {};
     const starter = {
-      meta: { title: state.activeSlug, aspect_ratio: state.project?.launch_config?.aspect_ratio || "16:9", theme: (state.project?.launch_config?.theme && state.project.launch_config.theme !== "auto") ? state.project.launch_config.theme : "tech-dark", tts: { profile: "draft", speed: 1.0 } },
-      scenes: [{ id: "s01", template: "hero", title: state.activeSlug, subtitle: "副标题", beats: [{ id: "b01", lines: [{ text: "欢迎来到视频录制工厂。" }] }] }],
+      meta: state.script ? { ...state.script.meta } : {
+        title: slug,
+        aspect_ratio: config.aspect_ratio || "16:9",
+        theme: config.theme && config.theme !== "auto" ? config.theme : "tech-dark",
+        target_duration_sec: config.target_duration_sec ?? null,
+        bgm: config.bgm || "none", bgm_volume: config.bgm_volume ?? 0.14,
+        sfx: config.sfx ?? false, transition: config.transition || "fade",
+        tts: { profile: "draft", speed: 1.0 },
+      },
+      scenes: [{ id: "s01", template: "hero", title: slug, subtitle: "副标题", beats: [{ id: "b01", lines: [{ text: "欢迎来到视频录制工厂。" }] }] }],
     };
     try {
-      const updated = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/script`, {
+      if (state.dirty) await saveCurrentScript(true);
+      const updated = await api(`/api/projects/${encodeURIComponent(slug)}/script`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ script: starter }),
+        body: JSON.stringify({ script: starter, backup: replacing, expected_yaml: state.project.script_yaml || "" }),
       });
+      if (workspace !== workspaceVersion) return;
       state.project = updated;
       state.script = structuredClone(updated.script);
+      state.activeSceneIdx = state.activeBeatIdx = state.activeLineIdx = 0;
+      state.yamlMode = false;
+      clearAutoDraft(slug);
       markDirty(false);
       renderProjectHeader();
+      renderFocusedIngestCard();
       renderEditorPanels();
       switchStep("edit");
     } catch (err) {
@@ -3407,6 +3754,7 @@ function bindEvents() {
   $("btn-ingest-goto-tasks").addEventListener("click", () => switchView("queue"));
   $("btn-script-goto-tasks").addEventListener("click", () => switchView("queue"));
   document.querySelectorAll(".btn-goto-settings-inline").forEach((b) => b.addEventListener("click", () => switchView("settings")));
+  $("btn-settings-return-work").addEventListener("click", () => switchView("works"));
 
   // Step 2: Editor + Inline Voice Strip
   $("btn-save-script").addEventListener("click", () => saveCurrentScript(false).catch((e) => showToast(e.message, "err")));
@@ -3473,19 +3821,8 @@ function bindEvents() {
 
   // Step 3: Export Video (1-click auto_confirm: true!) & Knowledge Cards
   $("btn-start-build").addEventListener("click", async () => {
-    if (!state.activeSlug) return;
     try {
-      if (state.dirty) await saveCurrentScript(true);
-      const job = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/build`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          skip_clean: $("build-skip-clean").checked,
-          auto_confirm: true,
-        }),
-      });
-      renderBuildJobState(job);
-      attachBuildStream(job.id, job.logs || []);
+      await startVideoBuild();
     } catch (err) {
       showToast(err.message || "启动录制失败", "err");
     }
@@ -3509,31 +3846,54 @@ function bindEvents() {
   });
   $("btn-export-cards").addEventListener("click", async () => {
     if (!state.activeSlug) return;
+    const slug = state.activeSlug;
+    const workspace = workspaceVersion;
     const btn = $("btn-export-cards");
     const aspect = $("cards-aspect-select").value || "3:4";
     btn.disabled = true;
     btn.textContent = "导出中...";
     try {
       if (state.dirty) await saveCurrentScript(true);
-      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/export-cards`, {
+      const res = await api(`/api/projects/${encodeURIComponent(slug)}/export-cards`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aspect }),
+        body: JSON.stringify({ aspect, async: true }),
       });
-      if (state.project) state.project.cards_pack = res;
-      renderCardsPackPreview(state.activeSlug, res);
-      showToast(`已导出 ${res.count || 0} 张图文卡！`, "ok");
+      if (workspaceVersion !== workspace) return;
+      attachInlineTaskStream(res, "cards", {
+        async onSucceeded(task) {
+          const detail = await readCurrentWorkspace();
+          if (!detail) return;
+          state.project = detail;
+          renderCardsPackPreview(slug, detail.cards_pack, state.dirty ? "stale" : detail.cards_status);
+          showToast(`已导出 ${task.outputs?.count || 0} 张图文卡！`, "ok");
+        },
+        onFinished() {
+          btn.disabled = false;
+          btn.textContent = "导出封面 + 图文卡";
+        },
+      });
     } catch (err) {
+      if (workspaceVersion !== workspace) return;
       showToast(err.message, "err");
-    } finally {
       btn.disabled = false;
       btn.textContent = "导出封面 + 图文卡";
     }
   });
+  $("btn-cards-goto-tasks").addEventListener("click", () => switchView("queue"));
 
-  $("btn-run-visual-critic")?.addEventListener("click", async () => {
+  async function runVisualCritic(useVlm) {
     if (!state.activeSlug) return;
-    const btn = $("btn-run-visual-critic");
+    const workspace = workspaceVersion;
+    if (useVlm && !await confirmDialog({
+      title: "云端视觉复核",
+      message: "当前作品的画面缩略图及巡检信息将发送给已配置的模型服务。",
+      confirmLabel: "发送并复核",
+      danger: false,
+    })) return;
+    if (workspace !== workspaceVersion) return;
+    const btn = $(useVlm ? "btn-run-cloud-critic" : "btn-run-visual-critic");
+    const originalLabel = btn.textContent;
     btn.disabled = true;
     btn.textContent = "巡检中...";
     try {
@@ -3541,9 +3901,11 @@ function bindEvents() {
       const report = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/visual-critic`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ use_vlm: true }),
+        body: JSON.stringify({ use_vlm: useVlm }),
       });
-      const detail = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}`);
+      if (workspace !== workspaceVersion) return;
+      const detail = await readCurrentWorkspace();
+      if (!detail) return;
       state.project = detail;
       renderVisualCriticBox(detail);
       renderSceneOutline();
@@ -3552,9 +3914,11 @@ function bindEvents() {
       showToast(`视觉巡检失败：${err.message}`, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "视觉审美巡检";
+      btn.textContent = originalLabel;
     }
-  });
+  }
+  $("btn-run-visual-critic")?.addEventListener("click", () => runVisualCritic(false));
+  $("btn-run-cloud-critic")?.addEventListener("click", () => runVisualCritic(true));
 
   $("btn-derive-series")?.addEventListener("click", async () => {
     if (!state.activeSlug) return;
@@ -3589,7 +3953,7 @@ function bindEvents() {
       showToast(`衍生失败：${err.message}`, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "一键生成衍生版本";
+      btn.textContent = "生成衍生草稿";
     }
   });
 
@@ -3729,13 +4093,28 @@ function bindEvents() {
   });
   $("btn-test-qwen-key").addEventListener("click", async () => {
     const out = $("qwen-key-probe-result");
+    const model = $("set-qwen-tts-model").value;
+    const voice = $("set-qwen-tts-voice").value;
+    const apiKey = $("set-dashscope-api-key").value;
+    out.textContent = "正在测试…";
     try {
-      const res = await api("/api/voices/test-qwen", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: $("set-qwen-tts-model").value, voice: $("set-qwen-tts-voice").value }) });
-      out.innerHTML = `<span class="badge ${res.granted ? "badge-ok" : "badge-err"}">${esc(res.message || (res.granted ? "已连通" : "失败"))}</span>`;
+      const res = await api("/api/voices/test-qwen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, voice, api_key: apiKey }),
+      });
+      if (model !== $("set-qwen-tts-model").value || voice !== $("set-qwen-tts-voice").value || apiKey !== $("set-dashscope-api-key").value) return;
+      out.innerHTML = `<span class="badge ${res.granted ? "badge-ok" : "badge-err"}">${res.granted ? "连通成功" : "连通失败"}</span> ${esc([model, voice, res.key_source, new Date().toLocaleTimeString(), res.message].filter(Boolean).join(" · "))}`;
     } catch (err) {
+      out.textContent = "测试未完成";
       showToast(err.message, "err");
     }
   });
+  for (const id of ["set-qwen-tts-model", "set-qwen-tts-voice", "set-dashscope-api-key"]) {
+    $(id).addEventListener("input", () => {
+      $("qwen-key-probe-result").textContent = "配置已变更，请重新测试。";
+    });
+  }
   $("btn-save-settings").addEventListener("click", async () => {
     const presetVal = $("set-volc-speaker-preset").value;
     const values = {

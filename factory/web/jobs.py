@@ -33,7 +33,7 @@ def _kind_to_module(kind: str) -> str:
         return "ingest"
     if k.startswith("ai_"):
         return "ai"
-    if k == "video_build":
+    if k in ("video_build", "card_export"):
         return "render"
     return "system"
 
@@ -67,6 +67,7 @@ class BuildJob:
     progress_pct: int = 0
     updated_at: float = field(default_factory=time.time)
     _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _publication_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _event_seq: int = field(default=0, repr=False)
     _seq_to_log_len: Dict[int, int] = field(default_factory=dict, repr=False)
 
@@ -151,6 +152,7 @@ def _default_build_runner(
     from factory.qa import run_qa_checks
     from factory.renderer import render_all_scenes
     from factory.schema import load_script, save_script
+    from factory.stage_gate import delivery_source_snapshot
     from factory.timeline import build_timeline_and_srt
     from factory.tts import create_tts_provider
 
@@ -170,6 +172,7 @@ def _default_build_runner(
         changed = True
     if changed:
         save_script(script, script_path)
+    build_source_hash, _ = delivery_source_snapshot(project_dir)
     render_script_preview(script, project_dir / "script_preview.md")
 
     # Stage 1: TTS synthesis & timeline alignment (5% -> 25%)
@@ -227,7 +230,7 @@ def _default_build_runner(
         emit,
         2,
         "渲染分镜切片",
-        f"[2/4] 正在渲染 {len(script.scenes)} 个分镜切片（共 {total_slice_count} 个片段，{manifest.width}x{manifest.height} @ {manifest.fps}fps, 总时长 {manifest.total_duration_ms / 1000:.1f}s）...",
+        f"[2/4] 正在渲染 {len(script.scenes)} 幕分镜（共 {total_slice_count} 个切片，{manifest.width}x{manifest.height} @ {manifest.fps}fps, 总时长 {manifest.total_duration_ms / 1000:.1f}s）...",
         progress_pct=25,
         module="render",
         detail={"scene_count": len(script.scenes), "total_slices": total_slice_count, "skip_clean": skip_clean},
@@ -256,15 +259,16 @@ def _default_build_runner(
         check_cancelled=lambda: _check_cancelled(job),
     )
     t2_ms = int((time.monotonic() - t2_start) * 1000)
+    rendered_slice_count = sum(len(variant) for variant in slices.values())
     _safe_emit(
         emit,
         2,
         "分镜切片渲染完成",
-        f"[2/4] 分镜切片渲染完成（共 {len(slices)} 个切片，耗时 {t2_ms}ms）",
+        f"[2/4] 分镜切片渲染完成（共 {rendered_slice_count} 个切片，耗时 {t2_ms}ms）",
         progress_pct=85,
         module="render",
         duration_ms=t2_ms,
-        detail={"rendered_slices": len(slices)},
+        detail={"rendered_slices": rendered_slice_count},
     )
 
     # Stage 3: Loudness normalization & lossless assembly (85% -> 95%)
@@ -306,7 +310,13 @@ def _default_build_runner(
         progress_pct=95,
         module="qa",
     )
-    report = run_qa_checks(project_dir=project_dir, manifest=manifest, srt_path=srt_path)
+    report = run_qa_checks(
+        project_dir=project_dir,
+        manifest=manifest,
+        srt_path=srt_path,
+        build_script=script,
+        build_source_hash=build_source_hash,
+    )
     t4_ms = int((time.monotonic() - t4_start) * 1000)
     job.qa_report = report
     rel_outputs: Dict[str, str] = {}
@@ -677,15 +687,17 @@ class BuildJobManager:
                     if stored is not None:
                         return stored
                 raise KeyError("未找到构建任务")
-            if job.status not in ("queued", "running"):
-                return job.to_dict()
-            job.cancel_requested = True
-            job._cancel_event.set()
-            job.updated_at = time.time()
-            job.logs.append("[CANCEL] 正在请求取消当前任务，等待当前原子步骤安全退出...")
-            snap = job.to_dict()
-            self._cond.notify_all()
-        self._sync_store(snap)
+        with job._publication_lock:
+            with self._cond:
+                if job.status not in ("queued", "running"):
+                    return job.to_dict()
+                job.cancel_requested = True
+                job._cancel_event.set()
+                job.updated_at = time.time()
+                job.logs.append("[CANCEL] 正在请求取消当前任务，等待当前原子步骤安全退出...")
+                snap = job.to_dict()
+                self._cond.notify_all()
+            self._sync_store(snap)
         self._log_op(
             "WARN",
             _kind_to_module(job.kind),
@@ -759,7 +771,9 @@ class BuildJobManager:
         *,
         project_dir: Optional[Path] = None,
         total_steps: int = 1,
+        publish: Optional[Callable[[Any], Any]] = None,
     ) -> dict:
+        """Run a worker, optionally publishing its result after the final cancellation check."""
         if self._root_dir is None and project_dir is not None:
             self._ensure_infra(self._infer_root_from_project_dir(project_dir))
         now = time.time()
@@ -792,7 +806,7 @@ class BuildJobManager:
         )
         thread = threading.Thread(
             target=self._run_generic_task,
-            args=(job, worker_fn, project_dir),
+            args=(job, worker_fn, project_dir, publish),
             daemon=True,
         )
         thread.start()
@@ -803,6 +817,7 @@ class BuildJobManager:
         job: BuildJob,
         worker_fn: Callable[[Callable[..., None], Callable[[], None]], Any],
         project_dir: Optional[Path],
+        publish: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         module = _kind_to_module(job.kind)
         t_start = time.monotonic()
@@ -847,26 +862,30 @@ class BuildJobManager:
 
         try:
             result = worker_fn(emit_progress, check_cancel)
+            with job._publication_lock:
+                if publish is not None:
+                    check_cancel()
+                    result = publish(result)
+                with self._cond:
+                    if isinstance(result, dict):
+                        job.outputs = dict(result)
+                    now = time.time()
+                    if job._cancel_event.is_set():
+                        job.status = "cancelled"
+                        job.step_label = "已取消"
+                        job.error = "用户已取消当前任务。"
+                    else:
+                        job.status = "succeeded"
+                        job.progress_pct = 100
+                        job.step = job.total_steps
+                        if publish is not None or job.step_label in ("正在启动", "等待开始", ""):
+                            job.step_label = "已完成"
+                    job.updated_at = now
+                    job.finished_at = now
+                    snap = job.to_dict()
+                    self._cond.notify_all()
+                self._sync_store(snap)
             elapsed_ms = int((time.monotonic() - t_start) * 1000)
-            with self._cond:
-                if isinstance(result, dict):
-                    job.outputs = dict(result)
-                now = time.time()
-                if job._cancel_event.is_set():
-                    job.status = "cancelled"
-                    job.step_label = "已取消"
-                    job.error = "用户已取消当前任务。"
-                else:
-                    job.status = "succeeded"
-                    job.progress_pct = 100
-                    job.step = job.total_steps
-                    if job.step_label in ("正在启动", "等待开始", ""):
-                        job.step_label = "已完成"
-                job.updated_at = now
-                job.finished_at = now
-                snap = job.to_dict()
-                self._cond.notify_all()
-            self._sync_store(snap)
             self._log_op(
                 "WARN" if snap["status"] == "cancelled" else "INFO",
                 module,

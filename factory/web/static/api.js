@@ -34,7 +34,9 @@ export async function api(url, options = {}) {
     data = { error: text || `HTTP ${res.status}` };
   }
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (HTTP ${res.status})`);
+    const error = new Error(data.error || `请求失败 (HTTP ${res.status})`);
+    error.code = data.code;
+    throw error;
   }
   return data;
 }

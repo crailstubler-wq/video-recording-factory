@@ -323,9 +323,8 @@ class TestBuildJobManagerUpgrade(unittest.TestCase):
 
             def fake_render_all_scenes(**kwargs):
                 on_prog = kwargs["on_progress"]
-                on_prog(1, 2, "切片 1/2 完成")
-                on_prog(2, 2, "切片 2/2 完成")
-                return ["slice1.mp4", "slice2.mp4"]
+                on_prog(1, 1, "切片 1/1 完成")
+                return {"burned": [pdir / "slice1.mp4"], "clean": []}
 
             out_mp4 = pdir / "output" / "prog-demo.mp4"
             out_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -347,6 +346,7 @@ class TestBuildJobManagerUpgrade(unittest.TestCase):
             final = mgr.get_job(job_id)
             self.assertEqual(final["status"], "succeeded")
             self.assertEqual(final["progress_pct"], 100)
+            self.assertTrue(any("渲染完成（共 1 个切片" in log for log in final["logs"]), final["logs"])
             self.assertEqual(recorded_pcts[-1], 100)
             # Verify monotonic non-decreasing progress
             self.assertEqual(recorded_pcts, sorted(recorded_pcts))

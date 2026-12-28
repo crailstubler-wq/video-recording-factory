@@ -365,6 +365,92 @@ class TestPlatformAPI(unittest.TestCase):
             self.assertEqual(done["status"], "cancelled")
             self.assertEqual(client.post("/api/tasks/missing-task/cancel").status_code, 404)
 
+    def test_ai_director_does_not_publish_after_cancel_or_manual_save(self):
+        ai_reply = json.dumps({
+            "title": "AI 生成的讲解",
+            "scenes": [{
+                "id": "s01",
+                "template": "hero",
+                "title": "AI 开场",
+                "beats": [{"id": "b01", "lines": ["这是 AI 候选结果。"]}],
+            }],
+        })
+        for action in ("cancel", "manual_save"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pdir = root / "projects" / "slow-director"
+                inputs = pdir / "inputs"
+                inputs.mkdir(parents=True)
+                (inputs / "article.md").write_text("# 资料\n这里有一段可以解析的正文。", encoding="utf-8")
+                client = create_app(root_dir=root).test_client()
+                project_url = "/api/projects/slow-director"
+                script = {
+                    "meta": {"title": "原讲稿"},
+                    "scenes": [{
+                        "id": "s01",
+                        "template": "hero",
+                        "title": "原开场",
+                        "beats": [{"id": "b01", "lines": [{"text": "保留原台词。"}]}],
+                    }],
+                }
+                saved = client.put(f"{project_url}/script", json={"script": script})
+                self.assertEqual(saved.status_code, 200, saved.get_json())
+                original_yaml = (pdir / "script.yaml").read_text(encoding="utf-8")
+
+                receiving = threading.Event()
+                release = threading.Event()
+
+                def slow_reply(*args):
+                    receiving.set()
+                    if not release.wait(timeout=5):
+                        raise TimeoutError("等待测试解除模型响应阻塞")
+                    return ai_reply
+
+                with patch("factory.ai_director._call_llm_text", side_effect=slow_reply):
+                    submitted = client.post(f"{project_url}/generate-ai-script", json={"async": True})
+                    self.assertEqual(submitted.status_code, 202, submitted.get_json())
+                    task_id = submitted.get_json()["id"]
+                    try:
+                        self.assertTrue(receiving.wait(timeout=2))
+                        if action == "cancel":
+                            stopped = client.post(f"/api/tasks/{task_id}/cancel")
+                            self.assertEqual(stopped.status_code, 200, stopped.get_json())
+                            self.assertTrue(stopped.get_json()["cancel_requested"])
+                        else:
+                            script["meta"]["title"] = "用户手动修改的讲稿"
+                            stale_save = client.put(
+                                f"{project_url}/script",
+                                json={"script": script, "expected_yaml": "", "backup": True},
+                            )
+                            self.assertEqual(stale_save.status_code, 409, stale_save.get_json())
+                            self.assertFalse((pdir / "work" / "script_backup.yaml").exists())
+                            saved = client.put(
+                                f"{project_url}/script",
+                                json={"script": script, "expected_yaml": original_yaml, "backup": True},
+                            )
+                            self.assertEqual(saved.status_code, 200, saved.get_json())
+                        script_bytes = (pdir / "script.yaml").read_bytes()
+                        preview_bytes = (pdir / "script_preview.md").read_bytes()
+                    finally:
+                        release.set()
+                    done = _wait_task_done(client, task_id)
+
+                if action == "cancel":
+                    self.assertEqual(done["status"], "cancelled", done)
+                    self.assertFalse((pdir / "work" / "script_backup.yaml").exists())
+                else:
+                    self.assertEqual(done["status"], "failed", done)
+                    self.assertIn("分镜脚本已更新", done["error"])
+                    self.assertEqual(
+                        (pdir / "work" / "script_backup.yaml").read_text(encoding="utf-8"),
+                        original_yaml,
+                    )
+                self.assertEqual(done["outputs"], {})
+                self.assertEqual((pdir / "script.yaml").read_bytes(), script_bytes)
+                self.assertEqual((pdir / "script_preview.md").read_bytes(), preview_bytes)
+                for artifact in ("work/source_digest.json", "ingested_context.md"):
+                    self.assertFalse((pdir / artifact).exists(), artifact)
+
     def test_structured_logs_query_entry_and_redacted_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

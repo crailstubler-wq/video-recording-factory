@@ -18,6 +18,7 @@ projects/*/output/*.wav
 # Runtime Logs & Task State
 work_logs/
 .factory_state/
+.mirasim/
 
 # OS
 .DS_Store

@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -24,7 +26,7 @@ SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{
 SERIES_VARIANT_PRESETS: List[Dict[str, Any]] = [
     {
         "key": "short_9x16",
-        "label": "60 秒竖屏短视频",
+        "label": "45 秒竖屏短视频",
         "suffix": "short",
         "aspect_ratio": "9:16",
         "theme": "editorial-paper",
@@ -101,8 +103,8 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _share_inputs(src_inputs: Path, dst_inputs: Path) -> int:
-    """Hardlink non-hidden input files into `dst_inputs`, falling back to `shutil.copy2`."""
+def _copy_inputs(src_inputs: Path, dst_inputs: Path) -> int:
+    """Give each project its own editable copy of every visible source file."""
     dst_inputs.mkdir(parents=True, exist_ok=True)
     count = 0
     if not src_inputs.is_dir():
@@ -117,9 +119,10 @@ def _share_inputs(src_inputs: Path, dst_inputs: Path) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             continue
-        try:
-            os.link(item, target)
-        except OSError:
+        # macOS can clone the file's data blocks while giving each work its own inode.
+        if sys.platform == "darwin":
+            subprocess.run(["/bin/cp", "-cp", str(item), str(target)], check=True)
+        else:
             shutil.copy2(item, target)
         count += 1
     return count
@@ -323,7 +326,7 @@ def derive_series_variants(
         child_slug = _derive_child_slug(projects_root, source_slug, preset["suffix"])
         child_dir = projects_root / child_slug
         (child_dir / "work").mkdir(parents=True, exist_ok=True)
-        _share_inputs(source_inputs, child_dir / "inputs")
+        _copy_inputs(source_inputs, child_dir / "inputs")
 
         # Reuse already-parsed context & digest from source project when available
         for rel_src, rel_dst in (

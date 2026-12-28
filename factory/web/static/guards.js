@@ -53,15 +53,16 @@ function draftKey(slug) {
   return `vf_draft_${slug}`;
 }
 
-export function saveAutoDraft(slug, scriptObj) {
+export function saveAutoDraft(slug, scriptObj, { yaml, base } = {}) {
   if (!slug || !scriptObj) return;
   try {
     window.localStorage.setItem(
       draftKey(slug),
-      JSON.stringify({ savedAt: Date.now(), script: scriptObj })
+      JSON.stringify({ savedAt: Date.now(), script: scriptObj, yaml, base })
     );
+    return true;
   } catch {
-    // Ignore storage quota or private-mode errors
+    return false;
   }
 }
 

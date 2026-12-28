@@ -100,6 +100,7 @@ export const PROJECT_TYPE_META = {
 
 export const TASK_KIND_META = {
   video_build: { label: "视频录制", cls: "badge-accent" },
+  card_export: { label: "图文卡导出", cls: "badge-accent" },
   ppt_ingest: { label: "PPT导入", cls: "badge-accent" },
   ai_highlight: { label: "AI重点标注", cls: "badge-ok" },
   ai_narrate: { label: "AI讲稿", cls: "badge-accent" },

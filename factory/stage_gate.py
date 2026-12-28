@@ -3,13 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-
-import yaml
 
 from factory.schema import load_script
 
@@ -70,17 +69,17 @@ def _inspect_script(project_dir: Path) -> Tuple[bool, bool, str, str]:
     try:
         script_obj = load_script(script_path)
         data = script_obj.model_dump()
-        valid = True
     except Exception:
-        valid = False
         try:
-            raw = yaml.safe_load(script_path.read_text(encoding="utf-8"))
-            data = raw if isinstance(raw, dict) else {}
-        except Exception:
-            raw_bytes = script_path.read_bytes()
-            fallback_hash = hashlib.sha256(raw_bytes).hexdigest()
-            return True, False, fallback_hash, ""
+            return True, False, hashlib.sha256(script_path.read_bytes()).hexdigest(), ""
+        except OSError:
+            return False, False, "", ""
 
+    script_hash, voice_hash = script_hashes(data)
+    return True, True, script_hash, voice_hash
+
+
+def script_hashes(data: Dict[str, Any]) -> Tuple[str, str]:
     meta = dict(data.get("meta") or {})
     tts_cfg = dict(meta.pop("tts", {}) or {})
     script_payload = {
@@ -94,75 +93,173 @@ def _inspect_script(project_dir: Path) -> Tuple[bool, bool, str, str]:
         "resource_id": str(tts_cfg.get("resource_id") or ""),
         "speed": float(tts_cfg.get("speed") if tts_cfg.get("speed") is not None else 1.0),
     }
-    return True, valid, _sha256_json(script_payload), _sha256_json(voice_payload)
+    return _sha256_json(script_payload), _sha256_json(voice_payload)
+
+
+def read_delivery_json(path: Path) -> Dict[str, Any]:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        return report if isinstance(report, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def delivery_file_signature(path: Path) -> Tuple[int, int] | None:
+    """Return (mtime in nanoseconds, size) without reading the artifact."""
+    try:
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode):
+            return info.st_mtime_ns, info.st_size
+    except OSError:
+        pass
+    return None
+
+
+def delivery_source_snapshot(project_dir: Path) -> Tuple[str, int]:
+    """Fingerprint local inputs and slide assets using file metadata."""
+    files = {}
+    latest_ns = 0
+    for root in (
+        project_dir / "inputs",
+        project_dir / "work" / "ppt_slides",
+        project_dir / "work" / "slide_videos",
+    ):
+        for directory, dirs, names in os.walk(root):
+            dirs[:] = [name for name in dirs if not name.startswith(".")]
+            base = Path(directory)
+            try:
+                latest_ns = max(latest_ns, base.stat().st_mtime_ns)
+            except OSError:
+                continue
+            for name in names:
+                if name.startswith("."):
+                    continue
+                path = base / name
+                signature = delivery_file_signature(path)
+                if signature is not None:
+                    files[path.relative_to(project_dir).as_posix()] = signature
+                    latest_ns = max(latest_ns, signature[0])
+    return _sha256_json(files), latest_ns
+
+
+def video_artifact_paths(project_dir: Path) -> Dict[str, Path]:
+    output = project_dir / "output"
+    slug = project_dir.name
+    return {
+        "video": output / f"{slug}.mp4",
+        "clean_video": output / f"{slug}.clean.mp4",
+        "subtitle": output / f"{slug}.srt",
+    }
+
+
+def qa_result_status(report: Dict[str, Any]) -> str:
+    if report.get("passed") is False:
+        return "failed"
+    if report.get("passed") is not True:
+        return "unknown"
+    checks = report.get("checks")
+    if isinstance(checks, dict) and any(
+        isinstance(check, dict)
+        and (
+            check.get("warnings")
+            or check.get("caption_warnings")
+            or str(check.get("status") or "").endswith("_warning")
+        )
+        for check in checks.values()
+    ):
+        return "warning"
+    return "passed"
 
 
 def _inspect_passed_video(
-    project_dir: Path,
+    pdir: Path,
     *,
-    expected_script_hash: str = "",
-    expected_voice_hash: str = "",
+    expected_script_hash: str,
+    expected_voice_hash: str,
+    source_snapshot: Tuple[str, int],
+    build_invalidated_at: float,
 ) -> Dict[str, Any]:
-    pdir = Path(project_dir)
-    slug = pdir.name
-    mp4_path = pdir / "output" / f"{slug}.mp4"
+    artifact_paths = video_artifact_paths(pdir)
+    actual = {key: delivery_file_signature(path) for key, path in artifact_paths.items()}
     qa_path = pdir / "output" / "qa_report.json"
-    if not mp4_path.is_file() or not qa_path.is_file():
-        return {
-            "exists": mp4_path.is_file(),
-            "passed": False,
-            "mtime": 0.0,
-            "has_hashes": False,
-            "hash_match": False,
-            "script_hash": "",
-            "voice_hash": "",
-        }
-    try:
-        qa = json.loads(qa_path.read_text(encoding="utf-8"))
-        if not isinstance(qa, dict) or not bool(qa.get("passed")):
-            return {
-                "exists": True,
-                "passed": False,
-                "mtime": 0.0,
-                "has_hashes": False,
-                "hash_match": False,
-                "script_hash": "",
-                "voice_hash": "",
-            }
-        qa_script_hash = str(qa.get("script_hash") or "")
-        qa_voice_hash = str(qa.get("voice_hash") or "")
-        has_hashes = bool(qa_script_hash or qa_voice_hash)
-        hash_match = bool(
-            has_hashes
-            and expected_script_hash
-            and expected_voice_hash
-            and qa_script_hash == expected_script_hash
-            and qa_voice_hash == expected_voice_hash
+    qa_sig = delivery_file_signature(qa_path)
+    qa = read_delivery_json(qa_path) if qa_sig else {}
+    script_hash = str(qa.get("script_hash") or "")
+    voice_hash = str(qa.get("voice_hash") or "")
+    has_hashes = bool(script_hash or voice_hash)
+    hash_match = bool(script_hash and voice_hash and (
+        script_hash, voice_hash
+    ) == (expected_script_hash, expected_voice_hash))
+    changed = bool(
+        (script_hash and script_hash != expected_script_hash)
+        or (voice_hash and voice_hash != expected_voice_hash)
+    )
+    delivery = qa.get("delivery")
+    recorded = None
+    if isinstance(delivery, dict) and isinstance(delivery.get("artifacts"), dict):
+        recorded = delivery["artifacts"]
+        changed = changed or bool(delivery.get("inputs_changed")) or (
+            delivery.get("sources") != source_snapshot[0]
         )
-        return {
-            "exists": True,
-            "passed": True,
-            "mtime": max(mp4_path.stat().st_mtime, qa_path.stat().st_mtime),
-            "has_hashes": has_hashes,
-            "hash_match": hash_match,
-            "script_hash": qa_script_hash,
-            "voice_hash": qa_voice_hash,
-        }
-    except (OSError, ValueError):
-        return {
-            "exists": True,
-            "passed": False,
-            "mtime": 0.0,
-            "has_hashes": False,
-            "hash_match": False,
-            "script_hash": "",
-            "voice_hash": "",
-        }
+    statuses = {}
+    for key, sig in actual.items():
+        if sig is None:
+            status = "missing"
+        elif changed or sig[0] <= int(build_invalidated_at * 1_000_000_000):
+            status = "stale"
+        elif recorded is not None:
+            status = "current" if list(sig) == recorded.get(key) and hash_match else "stale"
+        elif qa_sig and (
+            sig[0] > qa_sig[0] or (hash_match and source_snapshot[1] > sig[0])
+        ):
+            status = "stale"
+        elif hash_match and qa_sig:
+            status = "current"
+        else:
+            status = "unknown"
+        statuses[f"{key}_status"] = status
+
+    checked_keys = actual if recorded is None else recorded.keys() & actual.keys()
+    report_stale = changed or any(
+        statuses[f"{key}_status"] in ("stale", "missing")
+        for key in checked_keys if recorded is not None or actual[key] is not None
+    )
+    if not qa_sig:
+        qa_status = "missing"
+    elif report_stale:
+        qa_status = "stale"
+    elif statuses["video_status"] == "current":
+        qa_status = qa_result_status(qa)
+    else:
+        qa_status = "unknown"
+    raw_passed = qa.get("passed")
+    statuses["qa_status"] = qa_status
+    statuses["qa_passed"] = raw_passed if isinstance(raw_passed, bool) and qa_status != "stale" else None
+    return {
+        "passed": raw_passed is True and actual["video"] is not None and not report_stale,
+        "reported_passed": raw_passed is True and actual["video"] is not None,
+        "has_hashes": has_hashes,
+        "hash_match": hash_match,
+        "statuses": statuses,
+    }
 
 
-def _has_passed_video(project_dir: Path) -> Tuple[bool, float]:
-    info = _inspect_passed_video(project_dir)
-    return bool(info["passed"]), float(info["mtime"])
+def inspect_cards_delivery(pdir: Path, script_hash: str, source_hash: str) -> Dict[str, Any]:
+    signature = delivery_file_signature(pdir / "output" / "cards_pack.zip")
+    if signature is None:
+        return {"cards_status": "missing"}
+    record = read_delivery_json(pdir / "work" / "cards_delivery.json")
+    if not record:
+        return {"cards_status": "unknown"}
+    current = (
+        record.get("zip_signature") == list(signature)
+        and record.get("script_hash") == script_hash
+        and record.get("sources") == source_hash
+    )
+    return {
+        "cards_status": "current" if current else "stale",
+        "cards_aspect": record.get("aspect") if record.get("zip_signature") == list(signature) else None,
+    }
 
 
 def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
@@ -175,16 +272,15 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
     build_invalidated_at = float(saved.get("build_invalidated_at") or 0.0) if isinstance(saved, dict) else 0.0
 
     script_exists, script_valid, script_hash, voice_hash = _inspect_script(pdir)
+    source_snapshot = delivery_source_snapshot(pdir)
     video_info = _inspect_passed_video(
         pdir,
         expected_script_hash=script_hash,
         expected_voice_hash=voice_hash,
+        source_snapshot=source_snapshot,
+        build_invalidated_at=build_invalidated_at,
     )
-    fresh_matched_video = bool(
-        video_info["passed"]
-        and video_info["hash_match"]
-        and (build_invalidated_at <= 0.0 or video_info["mtime"] > build_invalidated_at)
-    )
+    fresh_matched_video = video_info["passed"] and video_info["hash_match"]
 
     # Legacy project support: existing MP4 + QA passed with no tracked stage state yet
     # automatically counts all 4 stages as completed when QA report is hashless (pre-M1.1)
@@ -400,7 +496,7 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
         build_done = bool(fresh_matched_video)
         if build_done:
             build_reason = "成品视频已录制并通过质检"
-        elif video_info["passed"]:
+        elif video_info["reported_passed"]:
             build_reason = "现有成品视频已过期或与当前讲稿/配音不匹配，请重新录制"
         else:
             build_reason = "所有前置阶段已确认，可以开始录制"
@@ -411,7 +507,7 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
             "status": "completed" if build_done else "ready",
             "unlocked": True,
             "completed": build_done,
-            "stale": bool(video_info["passed"] and not build_done),
+            "stale": bool(video_info["reported_passed"] and not build_done),
             "reason": build_reason,
             "confirmed_at": build_saved.get("confirmed_at") if build_done else None,
             "current_hash": combo_hash,
@@ -435,6 +531,10 @@ def compute_stage_state(project_dir: Path | str) -> Dict[str, Any]:
         "legacy_completed": legacy_completed,
         "stages": stages,
         "stage_map": stage_map,
+        "delivery": {
+            **video_info["statuses"],
+            **inspect_cards_delivery(pdir, script_hash, source_snapshot[0]),
+        },
     }
 
 
@@ -480,18 +580,7 @@ def confirm_stage(project_dir: Path | str, stage_id: str) -> Dict[str, Any]:
     elif sid == "build":
         if not current["stage_map"]["voice"]["completed"]:
             raise ValueError("请先确认「3. 配音与试听」阶段后再进入录制交付")
-        video_info = _inspect_passed_video(
-            pdir,
-            expected_script_hash=script_hash,
-            expected_voice_hash=voice_hash,
-        )
-        build_invalidated_at = float(saved.get("build_invalidated_at") or 0.0)
-        fresh_matched_video = bool(
-            video_info["passed"]
-            and video_info["hash_match"]
-            and (build_invalidated_at <= 0.0 or video_info["mtime"] > build_invalidated_at)
-        )
-        if not fresh_matched_video:
+        if current["delivery"]["qa_status"] not in ("passed", "warning"):
             raise ValueError("尚未检测到与当前讲稿和配音匹配的通过质检成品视频，请先完成录制")
         if not (stages.get("script") or {}).get("confirmed"):
             stages["script"] = {"confirmed": True, "hash": script_hash, "confirmed_at": now_iso}

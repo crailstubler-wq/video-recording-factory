@@ -12,14 +12,13 @@ from unittest.mock import patch
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from factory.schema import VideoScript, save_script
+from factory.schema import VideoScript, load_script, save_script
 from factory.task_store import TaskStore
 from factory.web.server import create_app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = REPO_ROOT / "factory" / "web" / "static"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-ARTIFACT_DIR = Path("/Users/kunli/.gemini/antigravity-cli/brain/bb8bb117-f391-45c6-9e82-0336c6782f27")
 
 
 def _link_stage(root: Path) -> None:
@@ -269,8 +268,13 @@ console.log("ES_MODULE_OK");
                     page.click("#nav-works")
                     page.wait_for_selector("#projects-list-view:not([hidden])")
                     page.wait_for_function("() => document.querySelectorAll('#projects-cards-grid .project-card').length === 2")
-                    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=str(ARTIFACT_DIR / "r1_r4_01_works_home.png"), full_page=False)
+                    artifact_dir = (
+                        Path(os.environ["UX_R1_R4_ARTIFACT_DIR"])
+                        if os.environ.get("UX_R1_R4_ARTIFACT_DIR")
+                        else (root / "artifacts")
+                    )
+                    artifact_dir.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(artifact_dir / "r1_r4_01_works_home.png"), full_page=False)
 
                     # Test Hash URL reload recovery to exact project, step=edit, ?scene=s02
                     target_hash = f"#/works/{auto_slug}/edit?scene=s02"
@@ -296,7 +300,7 @@ console.log("ES_MODULE_OK");
                     # Screenshot 2: single-header 3-step ② 编排与配音 studio with inline voice strip
                     page.frame_locator("#stage-iframe").locator("body").wait_for(state="visible", timeout=5000)
                     page.wait_for_timeout(300)
-                    page.screenshot(path=str(ARTIFACT_DIR / "r1_r4_02_studio_edit.png"), full_page=False)
+                    page.screenshot(path=str(artifact_dir / "r1_r4_02_studio_edit.png"), full_page=False)
 
                     # Verify free navigation: jump straight from Step 2 -> Step 3 -> Step 1 -> Step 3
                     page.click("#studio-step-bar [data-step='export']")
@@ -308,7 +312,7 @@ console.log("ES_MODULE_OK");
 
                     # Screenshot 3: ③ 导出与交付 side-by-side video + cards view
                     page.wait_for_timeout(200)
-                    page.screenshot(path=str(ARTIFACT_DIR / "r1_r4_03_studio_export.png"), full_page=False)
+                    page.screenshot(path=str(artifact_dir / "r1_r4_03_studio_export.png"), full_page=False)
 
                     # Verify SSOT 作品设置 dialog syncs script.yaml meta cleanly
                     page.click("#btn-open-project-settings")
@@ -328,6 +332,29 @@ console.log("ES_MODULE_OK");
                         "() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; }"
                     )
                     self.assertTrue(beforeunload_default_prevented)
+
+                    # A delayed save response must preserve a newer edit and queued save.
+                    page.evaluate("""() => {
+                        const originalFetch = window.fetch;
+                        window.fetch = async (...args) => {
+                            if (args[1]?.method !== "PUT" || !String(args[0]).endsWith("/script")) {
+                                return originalFetch(...args);
+                            }
+                            window.fetch = originalFetch;
+                            const response = originalFetch(...args);
+                            await new Promise(resolve => { window.releaseSave = resolve; });
+                            return response;
+                        };
+                    }""")
+                    page.click("#btn-save-script")
+                    page.wait_for_function("() => typeof window.releaseSave === 'function'")
+                    latest_line = "等待保存回包时编辑的新版。"
+                    first_input.fill(latest_line)
+                    page.click("#btn-save-script")
+                    page.evaluate("() => window.releaseSave()")
+                    page.wait_for_function("() => document.querySelector('#btn-save-script').textContent === '保存'")
+                    script = load_script(pdir / "script.yaml")
+                    self.assertEqual(script.scenes[1].beats[0].lines[0].text, latest_line)
 
                     # Verify Assets -> Voices strictly ONE card has `当前默认` badge even when VOLC_API_KEY + my-voice exist
                     client.put("/api/settings", json={"values": {"VOLC_API_KEY": "fake-volc-key-123456"}})

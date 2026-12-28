@@ -216,7 +216,7 @@
   function addJetStreams(b, time, opts) {
     const bypass = opts.bypass ?? 1;
     const core = opts.core ?? 1;
-    // Cold outer bypass streams (~80% thrust)
+    // Cold outer bypass streams
     if (bypass > 0.05) {
       const lanes = [
         { ang: 0.25, r: 1.24 },
@@ -288,7 +288,7 @@
         build(b) {
           buildTurbofan(b, { time, peel: 0, internals: false, combHeat: 0.8 });
           addJetStreams(b, time, { bypass: 0.85, core: 0.75 });
-          b.label([-2.8, 1.45, 0.3], "巨大钛合金前风扇", { dx: -110, dy: -80, color: COL.coldHi, alpha: smoothstep(0.2, 0.38, t) });
+          b.label([-2.8, 1.45, 0.3], "前风扇", { dx: -110, dy: -80, color: COL.coldHi, alpha: smoothstep(0.2, 0.38, t) });
           b.label([3.6, 0.2, 0], "高速喷流推力", { dx: 90, dy: -60, color: COL.hot, alpha: smoothstep(0.38, 0.55, t) });
         },
       };
@@ -315,7 +315,7 @@
           buildTurbofan(b, { time, peel: 1, internals: true, combHeat: 0.6 });
           addJetStreams(b, time, { bypass: 0.35, core: 1.0 });
           b.label([-1.4, 0.82, 0.2], "低压→高压逐级压缩", { dx: -90, dy: -85, color: COL.coldHi, alpha: smoothstep(0.2, 0.38, t) });
-          b.label([-0.15, -0.58, 0.2], "空气密度骤增升温", { dx: 95, dy: 75, color: COL.hot, alpha: smoothstep(0.45, 0.62, t) });
+          b.label([-0.15, -0.58, 0.2], "空气升温增压", { dx: 95, dy: 75, color: COL.hot, alpha: smoothstep(0.45, 0.62, t) });
         },
       };
     }
@@ -345,7 +345,7 @@
         buildTurbofan(b, { time, peel: 1, internals: true, combHeat: 1.0, shaftGlow: 0.9 });
         addJetStreams(b, time, { bypass: 1.1, core: 1.1 });
         const la = (a) => smoothstep(a, a + 0.12, t);
-        b.label([-2.4, 1.55, 0.25], "外涵道冷气流（~80% 推力）", { dx: -40, dy: -110, color: COL.coldHi, alpha: la(0.12) });
+        b.label([-2.4, 1.55, 0.25], "外涵道气流", { dx: -40, dy: -110, color: COL.coldHi, alpha: la(0.12) });
         b.label([0.75, 0.65, 0.25], "核心燃烧室", { dx: 65, dy: -105, color: COL.hot, alpha: la(0.26) });
         b.label([1.9, -0.78, 0.2], "涡轮→传动轴", { dx: 55, dy: 95, color: COL.metalHi, alpha: la(0.4) });
         b.label([3.6, 0.1, 0], "核心高温高速喷流", { dx: 55, dy: -75, color: COL.hotHi, alpha: la(0.52) });
@@ -355,8 +355,8 @@
 
   Engine.registerPreset("jet_engine", {
     label: "喷气式涡扇发动机",
-    stageNames: ["涡扇悬停", "机匣剖开", "压气机增压", "燃烧与涡轮", "双涵道推力"],
-    legend: { cold: "低温进气 / 涵道", hot: "高温燃气 / 推力" },
+    stageNames: ["涡扇进排气", "机匣剖开", "压气机增压", "燃烧与涡轮", "双涵道推力"],
+    legend: { cold: "进气 / 外涵道", hot: "高温燃气" },
     plan: planJetEngine,
   });
 
@@ -672,10 +672,10 @@
         });
 
         const la = (a) => smoothstep(a, a + 0.12, t);
-        b.label([0, LUNG_Y + 0.55, 0], "肺部换氧（静脉→动脉）", { dx: 70, dy: -60, color: OXY_HI, alpha: la(0.10) });
+        b.label([0, LUNG_Y + 0.55, 0], "肺部摄取氧气", { dx: 70, dy: -60, color: OXY_HI, alpha: la(0.10) });
         b.label([-1.4, 0.2, 0.2], "右心 · 泵血入肺", { dx: -80, dy: -50, color: COL.coldHi, alpha: la(0.24) });
         b.label([1.4, 0.2, 0.2], "左心 · 泵血全身", { dx: 80, dy: -50, color: OXY_HI, alpha: la(0.38) });
-        b.label([0, BODY_Y - 0.42, 0.1], "全身组织供氧回流", { dx: -75, dy: 55, color: COL.coldHi, alpha: la(0.52) });
+        b.label([0, BODY_Y - 0.42, 0.1], "向组织供氧后回流", { dx: -75, dy: 55, color: COL.coldHi, alpha: la(0.52) });
       },
     };
   }
@@ -683,7 +683,7 @@
   Engine.registerPreset("heart_circulation", {
     label: "人体心脏双循环",
     stageNames: ["跳动心脏", "四腔室剖开", "右心肺循环", "左心体循环", "全身双循环"],
-    legend: { cold: "缺氧静脉血", hot: "富氧动脉血" },
+    legend: { cold: "低氧血", hot: "富氧血" },
     plan: planHeart,
   });
 
@@ -1036,7 +1036,7 @@
       b.glow(P(0, 0.05, 0), COL.coldHi, 1.1, 0.24 * gateOn);
     }
 
-    // Luminous Amber Conduction Current flowing Source -> Inversion Channel -> Drain!
+    // Amber electrons travel from source to drain, opposite to conventional current.
     if (currentOn > 0.08) {
       [-0.58, 0.0, 0.58].forEach((zOff, zi) => {
         const curPts = [
@@ -1097,7 +1097,7 @@
         floor: { y: -1.45, target: [0, 0, 0], step: 0.8, n: 12, shadows: [{ x: 0, z: 0, r: 3.0 }] },
         build(b) {
           buildMosfetUnit(b, C, { time, peel: 0, gateOn: 0, currentOn: 0 });
-          b.label([0, 1.25, 0], "指甲盖大小 · 百亿晶体管", { dx: 95, dy: -85, color: COL.coldHi, alpha: smoothstep(0.22, 0.4, t) });
+          b.label([0, 1.25, 0], "芯片封装", { dx: 95, dy: -85, color: COL.coldHi, alpha: smoothstep(0.22, 0.4, t) });
           b.label([1.8, -0.45, 1.5], "金属引脚阵列", { dx: 80, dy: 65, color: COL.metalHi, alpha: smoothstep(0.4, 0.58, t) });
         },
       };
@@ -1128,7 +1128,7 @@
       };
     }
     if (stage === 4) {
-      // Showcase macro: Gate E-field ON + dense glowing amber Source->Drain conduction (0 -> 1 switching!)
+      // Showcase macro: Gate field and source-to-drain electron flow
       const swOn = smoothstep(0.14, 0.42, t);
       return {
         camera: {
@@ -1144,7 +1144,7 @@
           const la = (a) => smoothstep(a, a + 0.12, t);
           b.label([0, 1.18, 0.2], "栅极电场打开沟道", { dx: 0, dy: -95, color: COL.coldHi, alpha: la(0.14) });
           b.label([-1.38, 0.62, 0.4], "源极电子涌入", { dx: -85, dy: -65, color: COL.hot, alpha: la(0.28) });
-          b.label([1.38, 0.62, 0.4], "源→漏导通 = 逻辑 1", { dx: 85, dy: -65, color: COL.hotHi, alpha: la(0.44) });
+          b.label([1.38, 0.62, 0.4], "电子到达漏极", { dx: 85, dy: -65, color: COL.hotHi, alpha: la(0.44) });
           b.label([0, -0.62, 0.95], "P 型硅基底", { dx: -70, dy: 80, color: COL.metalHi, alpha: la(0.56) });
         },
       };
@@ -1191,15 +1191,15 @@
         const la = (a) => smoothstep(a, a + 0.12, t);
         b.label([0, 1.52, -2.4], "M2 栅极控制总线", { dx: 95, dy: -75, color: COL.coldHi, alpha: la(0.14) });
         b.label([2.8, 1.0, 0], "M1 铜互连 0/1 数据流", { dx: 75, dy: -65, color: COL.hot, alpha: la(0.32) });
-        b.label([-2.2, -0.45, 2.2], "十亿级 MOSFET 逻辑阵列", { dx: -85, dy: 80, color: COL.metalHi, alpha: la(0.48) });
+        b.label([-2.2, -0.45, 2.2], "晶体管阵列示意", { dx: -85, dy: 80, color: COL.metalHi, alpha: la(0.48) });
       },
     };
   }
 
   Engine.registerPreset("chip_transistor", {
     label: "芯片 MOSFET 晶体管",
-    stageNames: ["纳米芯片封装", "剖开封装", "栅极建沟道", "0/1 开关导通", "亿级晶体管阵列"],
-    legend: { cold: "栅极电场", hot: "导通电流 (1)" },
+    stageNames: ["芯片封装", "剖开封装", "栅极建沟道", "沟道导通", "晶体管互连"],
+    legend: { cold: "栅极电场", hot: "电子移动" },
     plan: planChip,
   });
 })();

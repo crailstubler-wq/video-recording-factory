@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 from playwright.sync_api import sync_playwright
 
+from factory.project_manifest import _atomic_write_json
 from factory.schema import Scene, VideoScript, load_script
+
+from factory.stage_gate import (
+    _inspect_script,
+    delivery_file_signature,
+    delivery_source_snapshot,
+    inspect_cards_delivery,
+    script_hashes,
+)
 
 CHROME_MAC_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
@@ -82,37 +93,16 @@ def _atomic_copy(src: Path, dst: Path) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
-def export_knowledge_cards(
+def _render_cards(
     project_dir: Path,
-    stage_dir: Path,
-    *,
-    aspect: str = "3:4",
-) -> Dict[str, Any]:
-    """Render clean subtitle-free knowledge card PNGs, cover.png, and cards_pack.zip."""
-    if aspect not in ASPECT_DIMENSIONS:
-        supported = ", ".join(ASPECT_DIMENSIONS.keys())
-        raise ValueError(f"不支持的图文卡画幅 '{aspect}'，仅支持: {supported}")
-
-    project_dir = Path(project_dir).resolve()
-    stage_dir = Path(stage_dir).resolve()
-    script_path = project_dir / "script.yaml"
-    if not script_path.is_file():
-        raise FileNotFoundError(f"未找到项目脚本: {script_path}")
-
-    stage_index = stage_dir / "index.html"
-    if not stage_index.is_file():
-        raise FileNotFoundError(f"未找到舞台页面: {stage_index}")
-
+    stage_index: Path,
+    script: VideoScript,
+    cards_dir: Path,
+    aspect: str,
+    check_cancelled: Callable[[], None] | None,
+) -> List[Path]:
     width, height, stage_aspect = ASPECT_DIMENSIONS[aspect]
-    script: VideoScript = load_script(script_path)
     total_scenes = len(script.scenes)
-
-    output_dir = project_dir / "output"
-    cards_dir = output_dir / "cards"
-    cards_dir.mkdir(parents=True, exist_ok=True)
-    for old_png in cards_dir.glob("card_*.png"):
-        old_png.unlink(missing_ok=True)
-
     launch_kwargs: dict = {
         "headless": True,
         "args": ["--allow-file-access-from-files"],
@@ -120,7 +110,6 @@ def export_knowledge_cards(
     if CHROME_MAC_PATH.exists():
         launch_kwargs["executable_path"] = str(CHROME_MAC_PATH)
 
-    exported_rel: List[str] = []
     exported_abs: List[Path] = []
 
     with sync_playwright() as pw:
@@ -151,6 +140,8 @@ def export_knowledge_cards(
                 )
 
             for idx, scene in enumerate(script.scenes):
+                if check_cancelled is not None:
+                    check_cancelled()
                 sc_dict = _prepare_scene_dict(scene, project_dir)
                 tl_dict = _build_steady_timeline(scene, idx)
                 page.evaluate(
@@ -170,43 +161,109 @@ def export_knowledge_cards(
 
                 card_name = f"card_{idx + 1:02d}.png"
                 dst = cards_dir / card_name
-                fd, tmp_name = tempfile.mkstemp(prefix=f".{card_name}.", suffix=".tmp.png", dir=cards_dir)
-                os.close(fd)
-                tmp_png = Path(tmp_name)
-                try:
-                    page.screenshot(path=str(tmp_png), type="png", animations="disabled")
-                    os.replace(tmp_png, dst)
-                finally:
-                    tmp_png.unlink(missing_ok=True)
+                page.screenshot(path=str(dst), type="png", animations="disabled")
                 exported_abs.append(dst)
-                exported_rel.append(f"output/cards/{card_name}")
         finally:
             browser.close()
+    return exported_abs
 
-    cover_dst = output_dir / "cover.png"
-    if exported_abs:
-        _atomic_copy(exported_abs[0], cover_dst)
 
-    zip_dst = output_dir / "cards_pack.zip"
-    fd, tmp_zip_name = tempfile.mkstemp(prefix=".cards_pack.", suffix=".tmp", dir=output_dir)
-    os.close(fd)
-    tmp_zip = Path(tmp_zip_name)
+@dataclass
+class PreparedCards:
+    directory: tempfile.TemporaryDirectory
+    project_dir: Path
+    project_inode: int
+    record: Dict[str, Any]
+    results: Dict[str, Any]
+
+
+def prepare_knowledge_cards(
+    project_dir: Path,
+    stage_dir: Path,
+    *,
+    aspect: str = "3:4",
+    check_cancelled: Callable[[], None] | None = None,
+) -> PreparedCards:
+    if aspect not in ASPECT_DIMENSIONS:
+        supported = ", ".join(ASPECT_DIMENSIONS.keys())
+        raise ValueError(f"不支持的图文卡画幅 '{aspect}'，仅支持: {supported}")
+    project_dir = Path(project_dir).resolve()
+    project_inode = project_dir.stat().st_ino
+    stage_index = Path(stage_dir).resolve() / "index.html"
+    if not stage_index.is_file():
+        raise FileNotFoundError(f"未找到舞台页面: {stage_index}")
+
+    sources, _ = delivery_source_snapshot(project_dir)
+    script = load_script(project_dir / "script.yaml")
+    script_hash, _ = script_hashes(script.model_dump())
+    directory = tempfile.TemporaryDirectory(prefix="factory-cards-")
     try:
-        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            if cover_dst.is_file():
-                zf.write(cover_dst, arcname="cover.png")
-            for p in exported_abs:
-                zf.write(p, arcname=f"cards/{p.name}")
-        os.replace(tmp_zip, zip_dst)
-    finally:
-        tmp_zip.unlink(missing_ok=True)
+        staging = Path(directory.name)
+        cards_dir = staging / "cards"
+        cards_dir.mkdir()
+        cards = _render_cards(project_dir, stage_index, script, cards_dir, aspect, check_cancelled)
+        cover = staging / "cover.png"
+        shutil.copy2(cards[0], cover)
+        zip_path = staging / "cards_pack.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as pack:
+            pack.write(cover, arcname="cover.png")
+            for path in cards:
+                if check_cancelled is not None:
+                    check_cancelled()
+                pack.write(path, arcname=f"cards/{path.name}")
+        width, height, _ = ASPECT_DIMENSIONS[aspect]
+        return PreparedCards(directory, project_dir, project_inode, {
+            "aspect": aspect,
+            "script_hash": script_hash,
+            "sources": sources,
+            "zip_signature": list(delivery_file_signature(zip_path)),
+        }, {
+            "aspect": aspect,
+            "width": width,
+            "height": height,
+            "cover_path": "output/cover.png",
+            "cards": [f"output/cards/{path.name}" for path in cards],
+            "zip_path": "output/cards_pack.zip",
+            "count": len(cards),
+        })
+    except BaseException:
+        directory.cleanup()
+        raise
 
-    return {
-        "aspect": aspect,
-        "width": width,
-        "height": height,
-        "cover_path": "output/cover.png",
-        "cards": exported_rel,
-        "zip_path": "output/cards_pack.zip",
-        "count": len(exported_rel),
-    }
+
+def publish_knowledge_cards(prepared: PreparedCards) -> Dict[str, Any]:
+    project_dir = prepared.project_dir
+    staging = Path(prepared.directory.name)
+    result = prepared.results
+    try:
+        if project_dir.stat().st_ino != prepared.project_inode:
+            raise FileNotFoundError("图文卡导出期间作品已被替换")
+        # Keep publication of the preview files, ZIP and its version record ordered.
+        with (project_dir / ".cards-export.lock").open("a+b") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            if project_dir.stat().st_ino != prepared.project_inode:
+                raise FileNotFoundError("图文卡导出期间作品已被替换")
+            for rel in (*result["cards"], result["cover_path"], result["zip_path"]):
+                _atomic_copy(staging / Path(rel).relative_to("output"), project_dir / rel)
+            cards_dir = project_dir / "output" / "cards"
+            names = {Path(rel).name for rel in result["cards"]}
+            for extra in cards_dir.glob("card_*.png"):
+                if extra.name not in names:
+                    extra.unlink(missing_ok=True)
+            _atomic_write_json(project_dir / "work" / "cards_delivery.json", prepared.record)
+            _, _, script_hash, _ = _inspect_script(project_dir)
+            source_hash, _ = delivery_source_snapshot(project_dir)
+            result.update(inspect_cards_delivery(project_dir, script_hash, source_hash))
+        return result
+    finally:
+        prepared.directory.cleanup()
+
+
+def export_knowledge_cards(
+    project_dir: Path,
+    stage_dir: Path,
+    *,
+    aspect: str = "3:4",
+) -> Dict[str, Any]:
+    """Render and publish subtitle-free cards, a cover and the downloadable ZIP."""
+    return publish_knowledge_cards(prepare_knowledge_cards(project_dir, stage_dir, aspect=aspect))

@@ -5,8 +5,11 @@ import math
 import os
 import re
 import tempfile
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from weakref import WeakValueDictionary
 
 from PIL import Image
 
@@ -46,6 +49,27 @@ _ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
 _ICON_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _CUTAWAY_PRESET_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 _CUTAWAY_SPEC_KEYS = ("shell_label", "peel_from", "peel_to", "camera", "nodes", "flows")
+
+_script_locks_guard = threading.Lock()
+_script_locks: WeakValueDictionary[Path, threading.RLock] = WeakValueDictionary()
+
+
+def script_write_lock(project_dir: Path) -> threading.RLock:
+    """Serialize final script updates in this process, including manual saves."""
+    project_dir = project_dir.resolve()
+    with _script_locks_guard:
+        lock = _script_locks.get(project_dir)
+        if lock is None:
+            lock = threading.RLock()
+            _script_locks[project_dir] = lock
+        return lock
+
+
+@dataclass
+class PreparedDirectorScript:
+    script: VideoScript
+    source_digest: Dict[str, Any]
+    skill_context: Optional[Dict[str, Any]]
 
 
 def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
@@ -422,7 +446,7 @@ def _sanitize_ai_scenes(
     return cleaned
 
 
-def generate_ai_script_from_inputs(
+def prepare_ai_script_from_inputs(
     project_dir: Path,
     *,
     config: FactoryConfig,
@@ -435,10 +459,9 @@ def generate_ai_script_from_inputs(
     target_duration_sec: Optional[int] = None,
     bgm: str = "none",
     sfx: bool = False,
-) -> VideoScript:
-    """AI Smart Director: analyzes inputs/ docs & images and crafts a multi-template VideoScript."""
+) -> PreparedDirectorScript:
+    """Prepare AI-generated script and metadata without writing project files."""
     project_dir = Path(project_dir).resolve()
-    ingest_project_inputs(project_dir)
     docs, images = _collect_inputs(project_dir)
     if not docs:
         raise ValueError("inputs/ 目录下未找到可解析的文档素材（支持 .md / .txt / .pdf / .docx）")
@@ -494,6 +517,21 @@ def generate_ai_script_from_inputs(
         }
     )
 
+    return PreparedDirectorScript(script, digest_info, eff_skill_ctx)
+
+
+def publish_ai_script(
+    project_dir: Path,
+    prepared: PreparedDirectorScript,
+    *,
+    config: FactoryConfig,
+    style: str,
+) -> None:
+    """Publish a prepared script while the caller holds the script write lock."""
+    script = prepared.script
+    digest_info = prepared.source_digest
+    eff_skill_ctx = prepared.skill_context
+    ingest_project_inputs(project_dir)
     script_path = project_dir / "script.yaml"
     if script_path.is_file():
         try:
@@ -502,7 +540,15 @@ def generate_ai_script_from_inputs(
         except Exception:
             pass
 
-    save_script(script, script_path)
+    # Prepare both files before replacing the live script. Readers of script.yaml
+    # always see a complete revision, including during replacement.
+    with tempfile.TemporaryDirectory(prefix=".director-", dir=project_dir) as staging:
+        staged_script = Path(staging) / script_path.name
+        staged_preview = Path(staging) / "script_preview.md"
+        save_script(script, staged_script)
+        render_script_preview(script, staged_preview)
+        os.replace(staged_script, script_path)
+        os.replace(staged_preview, project_dir / staged_preview.name)
     digest_warnings: List[str] = []
     for meta in digest_info["sources_meta"]:
         if meta["truncated"]:
@@ -524,7 +570,6 @@ def generate_ai_script_from_inputs(
             "warnings": digest_warnings,
         },
     )
-    render_script_preview(script, project_dir / "script_preview.md")
     clear_narration_lock(project_dir)
     if eff_skill_ctx is not None:
         record_skill_execution(
@@ -537,4 +582,37 @@ def generate_ai_script_from_inputs(
         )
     else:
         refresh_project_manifest(project_dir, skills_root=config.root_dir)
-    return script
+
+
+def generate_ai_script_from_inputs(
+    project_dir: Path,
+    *,
+    config: FactoryConfig,
+    brief: str = "",
+    tts_profile: str = "draft",
+    aspect_ratio: AspectRatioType = "16:9",
+    theme: ThemeType = "tech-dark",
+    style: str = "lecture",
+    skill_context: Optional[Dict[str, Any]] = None,
+    target_duration_sec: Optional[int] = None,
+    bgm: str = "none",
+    sfx: bool = False,
+) -> VideoScript:
+    """Generate and publish a script for callers that own the project."""
+    project_dir = Path(project_dir).resolve()
+    prepared = prepare_ai_script_from_inputs(
+        project_dir,
+        config=config,
+        brief=brief,
+        tts_profile=tts_profile,
+        aspect_ratio=aspect_ratio,
+        theme=theme,
+        style=style,
+        skill_context=skill_context,
+        target_duration_sec=target_duration_sec,
+        bgm=bgm,
+        sfx=sfx,
+    )
+    with script_write_lock(project_dir):
+        publish_ai_script(project_dir, prepared, config=config, style=style)
+    return prepared.script

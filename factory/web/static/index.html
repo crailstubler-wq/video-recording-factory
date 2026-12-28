@@ -518,7 +518,8 @@
                         <div class="card-head" style="margin-bottom:8px;">
                           <h4>全链路自动质检</h4>
                           <div class="btn-group" style="align-items:center;">
-                            <button id="btn-run-visual-critic" type="button" class="btn btn-ghost btn-sm">视觉审美巡检</button>
+                            <button id="btn-run-visual-critic" type="button" class="btn btn-ghost btn-sm">本地视觉巡检</button>
+                            <button id="btn-run-cloud-critic" type="button" class="btn btn-ghost btn-sm">云端视觉复核…</button>
                             <span id="qa-overall-badge" class="badge">-</span>
                           </div>
                         </div>
@@ -554,6 +555,10 @@
                       <button id="btn-export-cards" type="button" class="btn btn-primary btn-lg">导出封面 + 图文卡</button>
                     </div>
 
+                    <p id="cards-task-progress" class="muted" aria-live="polite" hidden>
+                      <span id="cards-task-status"></span>
+                      <button id="btn-cards-goto-tasks" type="button" class="btn-link">查看制片队列 →</button>
+                    </p>
                     <div id="cards-export-preview" class="cards-export-preview" style="margin-top:14px;" hidden></div>
                     <div id="cards-export-empty" class="dash-empty" style="margin-top:16px;padding:34px 18px;">
                       点击上方按钮即可生成每页高清 PNG 图文卡、封面图 cover.png 及打包 ZIP
@@ -566,9 +571,9 @@
                   <div class="card-head">
                     <div>
                       <h3>一源多视频 · 一键衍生系列版本</h3>
-                      <p class="muted">共用原始素材零额外磁盘占用，一键派生不同画幅、视觉风格与叙事节奏的独立成片</p>
+                      <p class="muted">按所选画幅和风格创建独立草稿。生成后打开各版本编排或录制。</p>
                     </div>
-                    <button id="btn-derive-series" type="button" class="btn btn-secondary">一键生成衍生版本</button>
+                    <button id="btn-derive-series" type="button" class="btn btn-secondary">生成衍生草稿</button>
                   </div>
                   <div id="series-members-bar" class="series-members-bar" hidden></div>
                   <div id="series-variant-chips" class="series-chips-grid" role="group" aria-label="选择要衍生的系列版本"></div>
@@ -612,6 +617,7 @@
                   <option value="ai_narrate">AI 讲稿</option>
                   <option value="ai_polish">AI 润色</option>
                   <option value="ai_director">AI 编导</option>
+                  <option value="card_export">图文卡导出</option>
                 </select>
               </div>
               <span id="tasks-total-badge" class="badge">0 个作品 · 0 条作业</span>
@@ -759,6 +765,7 @@
             </div>
             <div class="view-header-actions">
               <span id="settings-polish-status" class="badge">-</span>
+              <button id="btn-settings-return-work" type="button" class="btn btn-ghost btn-sm" hidden>返回当前作品</button>
               <span id="voice-cfg-badge" class="badge badge-ok">免费语音就绪</span>
               <a class="btn btn-ghost btn-sm" href="/api/logs/export" download="factory-diagnostics.json">↓ 导出诊断日志</a>
             </div>
@@ -1011,7 +1018,7 @@
 
         <!-- PPT-only concise hint -->
         <div id="launch-ppt-note" class="callout callout-info" style="font-size:12.5px;margin:0;padding:10px 12px;display:block;">
-          <span>PPT 模式将自动保持原有画幅与版式，进入工作台后直接上传 <code>.pptx / .pdf</code> 即可。</span>
+          <span>进入工作台后上传 .pptx 或 .pdf。系统保留原稿版式，原稿与输出比例不同时会留边。</span>
         </div>
 
         <!-- Article/Web/Doc-only Visual Style Wall -->

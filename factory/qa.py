@@ -13,9 +13,16 @@ from PIL import Image, ImageDraw, ImageStat
 
 from factory.doc_digest import check_numeric_grounding
 from factory.ingest import DOC_EXTS, extract_text_from_file
-from factory.project_manifest import load_project_manifest, verify_manifest_integrity
-from factory.schema import TimelineManifest, load_script
-from factory.stage_gate import _inspect_script
+from factory.project_manifest import _atomic_write_json, load_project_manifest, verify_manifest_integrity
+from factory.schema import TimelineManifest, VideoScript, load_script
+from factory.stage_gate import (
+    _inspect_script,
+    delivery_file_signature,
+    delivery_source_snapshot,
+    qa_result_status,
+    read_delivery_json,
+    video_artifact_paths,
+)
 
 SRT_BLOCK_RE = re.compile(
     r"(\d+)\s+(\d{2}:\d{2}:\d{2},\d{3})\s+-->\s+(\d{2}:\d{2}:\d{2},\d{3})\s+(.+?)(?=\n\n|\Z)",
@@ -59,11 +66,55 @@ def run_qa_checks(
     project_dir: Path,
     manifest: TimelineManifest,
     srt_path: Path,
+    *,
+    build_script: VideoScript | None = None,
+    build_source_hash: str | None = None,
 ) -> Dict[str, object]:
     project_dir = Path(project_dir)
     output_dir = project_dir / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
     mp4_path = output_dir / f"{project_dir.name}.mp4"
+    qa_path = output_dir / "qa_report.json"
+    script_exists, _script_valid, script_hash, voice_hash = _inspect_script(project_dir)
+    artifacts = {
+        key: list(signature)
+        for key, path in video_artifact_paths(project_dir).items()
+        if (signature := delivery_file_signature(path)) is not None
+    }
+    source_hash, latest_source_ns = delivery_source_snapshot(project_dir)
+    script_sig = delivery_file_signature(project_dir / "script.yaml")
+    timeline_sig = delivery_file_signature(project_dir / "work" / "timeline.json")
+    # Subtitles and the timeline are generated before assembly. Use the earliest
+    # available timestamp so a later QA run cannot bless edited inputs.
+    generated_ns = min(
+        sig[0] for sig in (timeline_sig, artifacts.get("video"), artifacts.get("subtitle")) if sig
+    ) if artifacts.get("video") else 0
+    inputs_changed = bool(
+        generated_ns and max(latest_source_ns, script_sig[0] if script_sig else 0) > generated_ns
+    )
+    if generated_ns and artifacts.get("clean_video", [generated_ns])[0] < generated_ns:
+        # A burned-only build can leave the previous clean variant on disk.
+        artifacts.pop("clean_video")
+    delivery = {"sources": source_hash, "artifacts": artifacts, "inputs_changed": inputs_changed}
+    if build_script is not None:
+        from factory.stage_gate import script_hashes
+
+        script_hash, voice_hash = script_hashes(build_script.model_dump())
+        delivery["sources"] = build_source_hash if build_source_hash is not None else source_hash
+        delivery["inputs_changed"] = build_source_hash is not None and build_source_hash != source_hash
+    previous = read_delivery_json(qa_path)
+    previous_delivery = previous.get("delivery")
+    if build_script is None and isinstance(previous_delivery, dict):
+        previous_artifacts = previous_delivery.get("artifacts")
+        if (
+            isinstance(previous_artifacts, dict)
+            and artifacts.get("video")
+            and artifacts.get("video") == previous_artifacts.get("video")
+        ):
+            # Rechecking the existing MP4 keeps its original source and subtitle provenance.
+            delivery = previous_delivery
+            script_hash = str(previous.get("script_hash") or "")
+            voice_hash = str(previous.get("voice_hash") or "")
     checks: Dict[str, dict] = {}
 
     # 1. A/V & timeline duration synchronization check (<= 80ms tolerance including AAC priming packet)
@@ -229,7 +280,7 @@ def run_qa_checks(
     clean_v_ms = 0
     clean_a_ms = 0
     clean_duration_delta = 0
-    if clean_mp4_path.is_file():
+    if "clean_video" in artifacts:
         clean_checked = True
         try:
             clean_res = subprocess.run(
@@ -440,9 +491,9 @@ def run_qa_checks(
     ungrounded_claims: List[Dict[str, Any]] = []
     grounding_warnings: List[str] = []
     grounding_detail: Dict[str, Any] = {}
-    script_obj = None
+    script_obj = build_script
     script_path = pdir_resolved / "script.yaml"
-    if script_path.is_file():
+    if script_obj is None and script_path.is_file():
         try:
             script_obj = load_script(script_path)
         except Exception:
@@ -652,18 +703,16 @@ def run_qa_checks(
         "skill_runs": list(manifest_doc.get("skill_runs") or [])[-5:] if manifest_doc else [],
     }
 
-    script_exists, _script_valid, script_hash, voice_hash = _inspect_script(project_dir)
     overall_passed = all(c["passed"] for c in checks.values())
     report = {
         "passed": overall_passed,
         "mp4_path": str(mp4_path),
-        "script_hash": script_hash if script_exists else "",
-        "voice_hash": voice_hash if script_exists else "",
+        "script_hash": script_hash,
+        "voice_hash": voice_hash,
+        "delivery": delivery,
         "provenance": provenance,
         "checks": checks,
     }
-    (output_dir / "qa_report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    report["status"] = qa_result_status(report)
+    _atomic_write_json(qa_path, report)
     return report

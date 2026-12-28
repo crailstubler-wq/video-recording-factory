@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
 import re
@@ -17,7 +16,12 @@ import yaml
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 from pydantic import ValidationError
 
-from factory.ai_director import generate_ai_script_from_inputs
+from factory.ai_director import (
+    PreparedDirectorScript,
+    prepare_ai_script_from_inputs,
+    publish_ai_script,
+    script_write_lock,
+)
 from factory.ai_polish import (
     POLISH_STYLES,
     detect_polish_backend,
@@ -51,7 +55,14 @@ from factory.skill_registry import (
     recommend_skill,
     save_skill,
 )
-from factory.stage_gate import compute_stage_state, confirm_stage, reset_downstream
+from factory.stage_gate import (
+    compute_stage_state,
+    confirm_stage,
+    delivery_source_snapshot,
+    read_delivery_json,
+    reset_downstream,
+    video_artifact_paths,
+)
 from factory.tts.kokoro import is_kokoro_ready
 from factory.tts.qwen import (
     DEFAULT_QWEN_TTS_MODEL,
@@ -138,6 +149,17 @@ def _sanitize_filename(raw_name: str, allowed_exts: Set[str]) -> str:
     stem = Path(name).stem
     safe_stem = re.sub(r"[^\w\u4e00-\u9fff.-]+", "_", stem).strip("._-") or "file"
     return f"{safe_stem[:80]}{ext}"
+
+
+def _replace_file_atomically(dst: Path, write) -> None:
+    # Replacing the directory entry also isolates writes to legacy hardlinked inputs.
+    with tempfile.NamedTemporaryFile(prefix=".input-", dir=dst.parent, delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        write(staged)
+        staged.replace(dst)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _update_dotenv_file(dotenv_path: Path, updates: Dict[str, str], clear_keys: Set[str]) -> None:
@@ -730,18 +752,19 @@ def _stat_sig(path: Path) -> str:
 
 
 def _project_fingerprint(pdir: Path) -> str:
-    slug = pdir.name
     return "|".join(
         (
-            "v1",
+            "v2",
             _stat_sig(pdir),
             _stat_sig(pdir / "script.yaml"),
-            _stat_sig(pdir / "output" / f"{slug}.mp4"),
+            *(_stat_sig(path) for path in video_artifact_paths(pdir).values()),
             _stat_sig(pdir / "output" / "qa_report.json"),
+            _stat_sig(pdir / "output" / "cards_pack.zip"),
+            _stat_sig(pdir / "work" / "cards_delivery.json"),
             _stat_sig(pdir / "work" / "stage_state.json"),
             _stat_sig(pdir / "work" / "project_meta.json"),
             _stat_sig(pdir / "work" / "project_manifest.json"),
-            _stat_sig(pdir / "inputs"),
+            delivery_source_snapshot(pdir)[0],
         )
     )
 
@@ -938,7 +961,6 @@ def create_app(
         slug = pdir.name
         script_path = pdir / "script.yaml"
         mp4_path = pdir / "output" / f"{slug}.mp4"
-        qa_path = pdir / "output" / "qa_report.json"
         title = slug
         scene_count = 0
         aspect_ratio = "16:9"
@@ -954,12 +976,7 @@ def create_app(
                 is_ppt_deck = bool(sc.scenes and all(s.template == "slide_deck" for s in sc.scenes))
             except Exception:
                 pass
-        qa_passed = None
-        if qa_path.is_file():
-            try:
-                qa_passed = bool(json.loads(qa_path.read_text(encoding="utf-8")).get("passed"))
-            except Exception:
-                qa_passed = None
+        stage_state = compute_stage_state(pdir)
         proj_meta = _load_project_meta(pdir, is_ppt_deck=is_ppt_deck)
         return {
             "slug": slug,
@@ -972,9 +989,9 @@ def create_app(
             "aspect_ratio": aspect_ratio,
             "tts_profile": tts_profile,
             "has_video": mp4_path.is_file(),
-            "qa_passed": qa_passed,
+            **stage_state["delivery"],
             "updated_at": pdir.stat().st_mtime,
-            "stage_state": compute_stage_state(pdir),
+            "stage_state": stage_state,
         }
 
     def _get_project_summary(
@@ -1108,13 +1125,9 @@ def create_app(
             if fp.is_file():
                 outputs[key] = fp.relative_to(pdir).as_posix()
 
-        qa_report = None
-        qa_path = output_dir / "qa_report.json"
-        if qa_path.is_file():
-            try:
-                qa_report = json.loads(qa_path.read_text(encoding="utf-8"))
-            except Exception:
-                qa_report = None
+        qa_report = read_delivery_json(output_dir / "qa_report.json") or None
+        stage_state = compute_stage_state(pdir)
+        delivery = stage_state["delivery"]
 
         slides_dir = pdir / "work" / "ppt_slides"
         slide_paths = sorted(slides_dir.glob("slide_*.png")) if slides_dir.is_dir() else []
@@ -1238,6 +1251,8 @@ def create_app(
                 "cover_path": cover_fp.relative_to(pdir).as_posix() if cover_fp.is_file() else (card_files[0] if card_files else ""),
                 "cards": card_files,
                 "count": len(card_files),
+                "aspect": delivery.get("cards_aspect"),
+                "cards_status": delivery["cards_status"],
             }
 
         # Lightweight pre-flight readiness summary for 3-step Studio (never locks navigation)
@@ -1293,6 +1308,7 @@ def create_app(
             "script_preview": preview_path.read_text(encoding="utf-8") if preview_path.is_file() else "",
             "has_polish_backup": backup_path.is_file(),
             "outputs": outputs,
+            **delivery,
             "cards_pack": cards_pack,
             "qa_report": qa_report,
             "visual_critic": visual_critic_data,
@@ -1302,7 +1318,7 @@ def create_app(
             "needs_attention_count": needs_attention_count,
             "needs_attention_scene_ids": needs_attention_scene_ids,
             "latest_job": jobs.latest_for_slug(slug, pdir),
-            "stage_state": compute_stage_state(pdir),
+            "stage_state": stage_state,
         }
 
     @app.errorhandler(ValueError)
@@ -1369,7 +1385,11 @@ def create_app(
         cfg = _cfg()
         projects = _collect_project_summaries()
         delivered_projects = sum(
-            1 for p in projects if p.get("has_video") and p.get("qa_passed") is not False
+            1 for p in projects
+            if p.get("has_video")
+            and p.get("qa_passed") is not False
+            and p.get("video_status") != "stale"
+            and p.get("qa_status") != "stale"
         )
         live_slugs = [p["slug"] for p in projects]
         task_stats = jobs.task_stats(allowed_slugs=live_slugs)
@@ -1703,7 +1723,8 @@ def create_app(
         dst = (inputs_dir / safe_name).resolve()
         if not dst.is_relative_to(inputs_dir.resolve()):
             raise ValueError("保存文件名非法")
-        dst.write_text(content, encoding="utf-8")
+        with script_write_lock(pdir):
+            _replace_file_atomically(dst, lambda staged: staged.write_text(content, encoding="utf-8"))
         ingest_project_inputs(pdir)
         refresh_project_manifest(pdir, skills_root=_skills_root())
         rel_path = dst.relative_to(pdir).as_posix()
@@ -1815,7 +1836,8 @@ def create_app(
             dst = (inputs_dir / safe_name).resolve()
             if not dst.is_relative_to(inputs_dir.resolve()):
                 raise ValueError("上传文件名非法")
-            f.save(dst)
+            with script_write_lock(pdir):
+                _replace_file_atomically(dst, f.save)
             saved.append(dst.relative_to(pdir).as_posix())
         if not saved:
             raise ValueError("未接收到有效文件")
@@ -1890,6 +1912,23 @@ def create_app(
         aspect = str(body.get("aspect") or "3:4").strip()
         if aspect not in ("3:4", "9:16", "16:9"):
             raise ValueError("aspect 仅支持 3:4、9:16 或 16:9")
+        if _wants_async(body):
+            from factory.card_export import prepare_knowledge_cards, publish_knowledge_cards
+
+            def _worker(emit_progress, check_cancel):
+                check_cancel()
+                emit_progress(10, "渲染图文卡", f"正在渲染 {aspect} 图文卡", step=1)
+                return prepare_knowledge_cards(pdir, stage_dir, aspect=aspect, check_cancelled=check_cancel)
+
+            task = jobs.submit_task(
+                "card_export",
+                slug,
+                f"导出图文卡 · {slug}",
+                _worker,
+                project_dir=pdir,
+                publish=publish_knowledge_cards,
+            )
+            return jsonify(task), 202
         from factory.card_export import export_knowledge_cards
 
         result = export_knowledge_cards(pdir, stage_dir, aspect=aspect)
@@ -1989,7 +2028,7 @@ def create_app(
         dst = (vid_dir / f"{scene_id}_{safe_name}").resolve()
         if not dst.is_relative_to(vid_dir.resolve()):
             raise ValueError("视频文件名非法")
-        f.save(dst)
+        _replace_file_atomically(dst, f.save)
 
         # Probe duration and extract a poster frame for stage thumbnail/fallback
         dur_sec = 0.0
@@ -2062,7 +2101,8 @@ def create_app(
             dst = (inputs_dir / safe_name).resolve()
             if not dst.is_relative_to(inputs_dir.resolve()):
                 raise ValueError("上传文件名非法")
-            f.save(dst)
+            with script_write_lock(pdir):
+                _replace_file_atomically(dst, f.save)
             saved_paths.append(dst)
         if not saved_paths:
             raise ValueError("未接收到有效的 PPTX 或 PDF 文件")
@@ -2148,13 +2188,17 @@ def create_app(
             if "target_duration_sec" in body
             else lcfg["target_duration_sec"]
         )
-        script = generate_draft_from_inputs(
-            pdir,
-            title=str(body.get("title") or ""),
-            tts_profile=str(body.get("tts_profile") or "draft"),
-            aspect_ratio=eff_aspect,
-            theme=eff_theme,
-        )
+        with script_write_lock(pdir):
+            script_path = pdir / "script.yaml"
+            if body.get("backup") and script_path.is_file():
+                save_script(load_script(script_path), pdir / "work" / "script_backup.yaml")
+            script = generate_draft_from_inputs(
+                pdir,
+                title=str(body.get("title") or ""),
+                tts_profile=str(body.get("tts_profile") or "draft"),
+                aspect_ratio=eff_aspect,
+                theme=eff_theme,
+            )
         meta_dirty = False
         if eff_bgm != "none" or script.meta.bgm != eff_bgm:
             script.meta.bgm = eff_bgm
@@ -2213,58 +2257,63 @@ def create_app(
         else:
             eff_target_dur = None
 
-        dir_params = inspect.signature(generate_ai_script_from_inputs).parameters
-        extra_kwargs: Dict[str, Any] = {}
-        if "target_duration_sec" in dir_params:
-            extra_kwargs["target_duration_sec"] = eff_target_dur
-        if "bgm" in dir_params:
-            extra_kwargs["bgm"] = eff_bgm
-        if "sfx" in dir_params:
-            extra_kwargs["sfx"] = eff_sfx
+        class ScriptRevisionConflict(RuntimeError):
+            pass
 
-        def _apply_audio_meta(script_obj: VideoScript) -> None:
-            dirty = False
-            if script_obj.meta.bgm != eff_bgm:
-                script_obj.meta.bgm = eff_bgm
-                dirty = True
-            if abs(script_obj.meta.bgm_volume - eff_bgm_vol) > 1e-6:
-                script_obj.meta.bgm_volume = eff_bgm_vol
-                dirty = True
-            if script_obj.meta.sfx != eff_sfx:
-                script_obj.meta.sfx = eff_sfx
-                dirty = True
-            if eff_target_dur is not None and script_obj.meta.target_duration_sec != eff_target_dur:
-                script_obj.meta.target_duration_sec = eff_target_dur
-                dirty = True
-            if dirty:
-                save_script(script_obj, pdir / "script.yaml")
+        def _script_revision():
+            project_stat = pdir.stat()
+            try:
+                with (pdir / "script.yaml").open("rb") as script_file:
+                    script_stat = os.fstat(script_file.fileno())
+                    script_version = (
+                        script_stat.st_ino,
+                        script_stat.st_mtime_ns,
+                        hashlib.sha256(script_file.read()).digest(),
+                    )
+            except FileNotFoundError:
+                script_version = None
+            return project_stat.st_ino, script_version
+
+        lock = script_write_lock(pdir)
+        with lock:
+            original_revision = _script_revision()
+        cfg = _cfg()
+
+        def _prepare() -> PreparedDirectorScript:
+            prepared = prepare_ai_script_from_inputs(
+                pdir,
+                config=cfg,
+                brief=brief,
+                tts_profile=tts_profile,
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                style=style,
+                target_duration_sec=eff_target_dur,
+                bgm=eff_bgm,
+                sfx=eff_sfx,
+            )
+            prepared.script.meta.bgm_volume = eff_bgm_vol
+            return prepared
+
+        def _publish(prepared: PreparedDirectorScript) -> dict:
+            with lock:
+                try:
+                    current_revision = _script_revision()
+                except FileNotFoundError as exc:
+                    raise ScriptRevisionConflict("项目已删除，AI 编导结果未写入。") from exc
+                if current_revision != original_revision:
+                    raise ScriptRevisionConflict("编导期间分镜脚本已更新，已保留当前版本。请重新发起 AI 编导。")
+                publish_ai_script(pdir, prepared, config=cfg, style=style)
+            return {"scene_count": len(prepared.script.scenes), "title": prepared.script.meta.title}
 
         if _wants_async(body):
-            cfg = _cfg()
-
             def _worker(emit_progress, check_cancel):
                 emit_progress(15, "分析项目素材", "正在读取输入文档并规划多模板分镜...", step=1)
                 check_cancel()
-                script = generate_ai_script_from_inputs(
-                    pdir,
-                    config=cfg,
-                    brief=brief,
-                    tts_profile=tts_profile,
-                    aspect_ratio=aspect_ratio,
-                    theme=theme,
-                    style=style,
-                    **extra_kwargs,
-                )
-                _apply_audio_meta(script)
-                check_cancel()
-                emit_progress(
-                    100,
-                    "AI 编导完成",
-                    f"AI 智能编导完成，已生成 {len(script.scenes)} 幕分镜脚本",
-                    step=3,
-                    detail={"scene_count": len(script.scenes), "title": script.meta.title},
-                )
-                return {"scene_count": len(script.scenes), "title": script.meta.title}
+                try:
+                    return _prepare()
+                finally:
+                    check_cancel()
 
             task = jobs.submit_task(
                 "ai_director",
@@ -2273,21 +2322,17 @@ def create_app(
                 _worker,
                 project_dir=pdir,
                 total_steps=3,
+                publish=_publish,
             )
             return jsonify(task), 202
 
         try:
-            script = generate_ai_script_from_inputs(
-                pdir,
-                config=_cfg(),
-                brief=brief,
-                tts_profile=tts_profile,
-                aspect_ratio=aspect_ratio,
-                theme=theme,
-                style=style,
-                **extra_kwargs,
-            )
-            _apply_audio_meta(script)
+            prepared = _prepare()
+            _publish(prepared)
+            script = prepared.script
+        except ScriptRevisionConflict as exc:
+            _log_api("WARN", "ai", str(exc), project=slug, t0=t0)
+            return jsonify({"error": str(exc)}), 409
         except RuntimeError as exc:
             _log_api("ERROR", "ai", f"AI 智能编导失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": str(exc)}), 502
@@ -2320,12 +2365,19 @@ def create_app(
             _log_api("WARN", "system", f"分镜脚本校验失败: {exc}", project=slug, t0=t0)
             return jsonify({"error": f"脚本格式校验失败: {exc}"}), 400
 
-        should_clear_lock = narration_lines_changed(pdir, script)
-
-        save_script(script, pdir / "script.yaml")
-        render_script_preview(script, pdir / "script_preview.md")
-        if should_clear_lock:
-            clear_narration_lock(pdir)
+        script_path = pdir / "script.yaml"
+        with script_write_lock(pdir):
+            if "expected_yaml" in body or body.get("backup"):
+                current_yaml = script_path.read_text(encoding="utf-8") if script_path.is_file() else ""
+                if "expected_yaml" in body and current_yaml != body["expected_yaml"]:
+                    return jsonify({"error": "磁盘讲稿已更新，请重新打开作品后再替换。"}), 409
+                if body.get("backup") and current_yaml:
+                    save_script(load_script(script_path), pdir / "work" / "script_backup.yaml")
+            should_clear_lock = narration_lines_changed(pdir, script)
+            save_script(script, script_path)
+            render_script_preview(script, pdir / "script_preview.md")
+            if should_clear_lock:
+                clear_narration_lock(pdir)
         _log_api(
             "INFO",
             "system",
@@ -2666,7 +2718,7 @@ def create_app(
         md_content = body.get("markdown_content")
         md_filename = str(body.get("filename") or "content.md").strip()
         brief_override = str(body.get("brief") or "").strip()
-        regenerate = bool(body.get("regenerate", False))
+        regenerate = _is_truthy(body.get("regenerate"))
         lcfg = _load_launch_config(pdir)
         if "skip_clean" in body and body.get("skip_clean") is not None:
             skip_clean = bool(body.get("skip_clean"))
@@ -2676,6 +2728,106 @@ def create_app(
         cfg = _cfg()
         proj_meta = _load_project_meta(pdir)
         skills_base = _skills_root()
+        script_path = pdir / "script.yaml"
+        generation_path = pdir / "work" / "express_generation.json"
+        lock = script_write_lock(pdir)
+
+        markdown = None
+        if not url and isinstance(md_content, str) and md_content.strip():
+            safe_name = _sanitize_filename(md_filename or "content.md", MARKDOWN_SAVE_EXTS)
+            inputs_dir = (pdir / "inputs").resolve()
+            dst = (inputs_dir / safe_name).resolve()
+            if not dst.is_relative_to(inputs_dir):
+                raise ValueError("保存文件名非法")
+            markdown = md_content.encode("utf-8")
+
+        eff_brief = brief_override or lcfg["focus_brief"]
+        eff_aspect = lcfg["aspect_ratio"]
+        raw_theme = lcfg["theme"]
+        eff_theme = _resolve_auto_theme(eff_brief, proj_meta["skill_id"]) if raw_theme == "auto" else raw_theme
+        eff_bgm = lcfg["bgm"]
+        eff_bgm_vol = lcfg["bgm_volume"]
+        eff_sfx = lcfg["sfx"]
+        eff_target_dur = lcfg["target_duration_sec"]
+        llm = detect_polish_backend(cfg) if mode != "rule" else {"backend": "none"}
+        use_ai = mode == "ai" or (mode == "auto" and llm["backend"] != "none")
+        generation_config = {
+            "brief": eff_brief,
+            "aspect_ratio": eff_aspect,
+            "theme": eff_theme,
+            "bgm": eff_bgm,
+            "bgm_volume": eff_bgm_vol,
+            "sfx": eff_sfx,
+            "target_duration_sec": eff_target_dur,
+            "generator": [llm["backend"], llm.get("model"), llm.get("base_url")] if use_ai else ["rule"],
+            "project_meta": proj_meta,
+        }
+        config_hash = hashlib.sha256(json.dumps(generation_config, sort_keys=True).encode()).hexdigest()
+
+        def _script_hash() -> str | None:
+            try:
+                return hashlib.sha256(script_path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                return None
+
+        def _sources(status: dict) -> dict[str, str]:
+            return {
+                item["path"]: item["current_sha256"]
+                for item in status["files"]
+                if item["status"] != "missing"
+            }
+
+        with lock:
+            project_inode = pdir.stat().st_ino
+            original_script = _script_hash()
+            inspection = inspect_project_manifest(pdir, skills_root=skills_base)
+            source_status = inspection["source_status"]
+            current_sources = _sources(source_status)
+            expected_sources = dict(current_sources)
+            if markdown is not None:
+                expected_sources[dst.relative_to(pdir).as_posix()] = hashlib.sha256(markdown).hexdigest()
+            try:
+                baseline = json.loads(generation_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                baseline = None
+            if isinstance(baseline, dict) and baseline.get("script_hash"):
+                changed = (
+                    expected_sources != baseline.get("sources")
+                    or config_hash != baseline.get("config_hash")
+                )
+                protected = original_script != baseline["script_hash"]
+            else:
+                # Legacy scripts can still be recorded without regeneration when no
+                # material change or generation override is visible.
+                protected = True
+                changed = (
+                    expected_sources != current_sources
+                    or (bool(brief_override) and brief_override != lcfg["focus_brief"])
+                    or (inspection["persisted"] and source_status["has_drift"])
+                )
+                if original_script is not None and not changed:
+                    script_mtime = script_path.stat().st_mtime_ns
+                    changed = any(
+                        (pdir / rel).stat().st_mtime_ns > script_mtime
+                        for rel in current_sources
+                    )
+            changed = changed or bool(url)
+            if original_script is not None and changed and protected and not regenerate:
+                return jsonify({
+                    "code": "regenerate_required",
+                    "error": "素材或生成设置已变化。请先确认保留现有讲稿的副本，再以 regenerate=true 重新生成分镜。",
+                }), 409
+            generate = regenerate or original_script is None or changed
+            if generate and (inspection.get("narration_lock") or {}).get("active"):
+                return jsonify({"error": "讲稿已锁定，请先解除讲稿锁定再重新生成分镜。"}), 409
+            if source_status["has_locked_drift"]:
+                return jsonify({"error": "锁定素材已变化或缺失，请先恢复素材或确认更新素材基线。"}), 409
+
+        def _check_revision():
+            if not pdir.is_dir() or pdir.stat().st_ino != project_inode or _script_hash() != original_script:
+                raise RuntimeError("准备期间作品或讲稿已更新，已保留当前讲稿。请重新发起制片。")
+            if _load_launch_config(pdir) != lcfg or _load_project_meta(pdir) != proj_meta:
+                raise RuntimeError("准备期间制片设置已更新，请重新发起制片。")
 
         def _worker(emit_progress, check_cancel):
             # Step 1 (15%): Optional material import & ingest
@@ -2687,81 +2839,86 @@ def create_app(
                 extracted = fetch_and_extract_url(url, pdir)
                 emit_progress(15, "网页抓取完成", f"已抓取文章：{extracted.get('title') or url}", step=1)
                 check_cancel()
-            elif isinstance(md_content, str) and md_content.strip():
-                safe_name = _sanitize_filename(md_filename or "content.md", MARKDOWN_SAVE_EXTS)
-                inputs_dir = pdir / "inputs"
-                inputs_dir.mkdir(parents=True, exist_ok=True)
-                dst = (inputs_dir / safe_name).resolve()
-                if not dst.is_relative_to(inputs_dir.resolve()):
-                    raise ValueError("保存文件名非法")
-                dst.write_text(md_content, encoding="utf-8")
+            elif markdown is not None:
+                with lock:
+                    check_cancel()
+                    _check_revision()
+                    if expected_sources != current_sources:
+                        try:
+                            actual = hashlib.sha256(dst.read_bytes()).hexdigest()
+                        except FileNotFoundError:
+                            actual = None
+                        if actual != current_sources.get(dst.relative_to(pdir).as_posix()):
+                            raise RuntimeError("准备期间正文已被更新，已保留当前素材。请重新发起制片。")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        _replace_file_atomically(dst, lambda staged: staged.write_bytes(markdown))
                 emit_progress(15, "正文已保存", f"已保存正文素材：{safe_name}", step=1)
                 check_cancel()
-            ingest_project_inputs(pdir)
-            refresh_project_manifest(pdir, skills_root=skills_base)
-            check_cancel()
+            with lock:
+                _check_revision()
+                manifest = refresh_project_manifest(pdir, skills_root=skills_base)
+                sources = {
+                    item["path"]: item.get("current_sha256", item["sha256"])
+                    for item in manifest["sources"]
+                    if not item.get("missing_detected")
+                }
+                if not url and sources != expected_sources:
+                    raise RuntimeError("准备期间素材已更新，请重新发起制片。")
+                if any(item.get("drift_detected") or item.get("missing_detected") for item in manifest["sources"]):
+                    raise RuntimeError("锁定素材已变化或缺失，请先恢复素材或确认更新素材基线。")
 
-            # Step 2 (35%): Generate script if absent or regenerate=True
-            script_path = pdir / "script.yaml"
-            if regenerate or not script_path.is_file():
-                eff_brief = brief_override or str(lcfg.get("focus_brief") or "")
-                eff_aspect = str(lcfg.get("aspect_ratio") or "16:9")
-                raw_theme = str(lcfg.get("theme") or "auto")
-                eff_theme = _resolve_auto_theme(eff_brief, proj_meta["skill_id"]) if raw_theme == "auto" else raw_theme
-                eff_bgm = str(lcfg.get("bgm") or "none")
-                eff_bgm_vol = float(lcfg.get("bgm_volume") if lcfg.get("bgm_volume") is not None else 0.14)
-                eff_sfx = bool(lcfg.get("sfx", False))
-                eff_target_dur = lcfg.get("target_duration_sec")
-
-                llm_ready = detect_polish_backend(cfg).get("backend") != "none"
-                use_ai = mode == "ai" or (mode == "auto" and llm_ready)
+            # Step 2 (35%): Regenerate when the recorded inputs or settings changed.
+            if generate:
                 emit_progress(
                     25,
                     "生成分镜脚本",
                     "正在使用 AI 智能编导生成分镜..." if use_ai else "正在使用规则引擎快速拆解分镜...",
                     step=2,
                 )
+                prepared = None
                 if use_ai:
-                    dir_params = inspect.signature(generate_ai_script_from_inputs).parameters
-                    extra_kw: Dict[str, Any] = {}
-                    if "target_duration_sec" in dir_params:
-                        extra_kw["target_duration_sec"] = eff_target_dur
-                    if "bgm" in dir_params:
-                        extra_kw["bgm"] = eff_bgm
-                    if "sfx" in dir_params:
-                        extra_kw["sfx"] = eff_sfx
-                    script_obj = generate_ai_script_from_inputs(
+                    prepared = prepare_ai_script_from_inputs(
                         pdir,
                         config=cfg,
                         brief=eff_brief,
                         tts_profile="draft",
                         aspect_ratio=eff_aspect,
                         theme=eff_theme,
-                        **extra_kw,
+                        target_duration_sec=eff_target_dur,
+                        bgm=eff_bgm,
+                        sfx=eff_sfx,
                     )
-                else:
-                    script_obj = generate_draft_from_inputs(
-                        pdir,
-                        tts_profile="draft",
-                        aspect_ratio=eff_aspect,
-                        theme=eff_theme,
+                with lock:
+                    check_cancel()
+                    _check_revision()
+                    if prepared is not None:
+                        if _sources(inspect_project_manifest(pdir)["source_status"]) != sources:
+                            raise RuntimeError("编导期间素材已更新，已保留当前讲稿。请重新发起制片。")
+                        script_obj = prepared.script
+                        script_obj.meta.bgm_volume = eff_bgm_vol
+                        publish_ai_script(pdir, prepared, config=cfg, style="lecture")
+                    else:
+                        if original_script is not None:
+                            _replace_file_atomically(
+                                pdir / "work" / "script_backup.yaml",
+                                lambda staged: shutil.copyfile(script_path, staged),
+                            )
+                        script_obj = generate_draft_from_inputs(
+                            pdir,
+                            tts_profile="draft",
+                            aspect_ratio=eff_aspect,
+                            theme=eff_theme,
+                        )
+                        script_obj.meta.bgm = eff_bgm
+                        script_obj.meta.bgm_volume = eff_bgm_vol
+                        script_obj.meta.sfx = eff_sfx
+                        script_obj.meta.target_duration_sec = eff_target_dur
+                        save_script(script_obj, script_path)
+                        render_script_preview(script_obj, pdir / "script_preview.md")
+                    generation = {"sources": sources, "config_hash": config_hash, "script_hash": _script_hash()}
+                    _replace_file_atomically(
+                        generation_path, lambda staged: staged.write_text(json.dumps(generation), encoding="utf-8")
                     )
-                meta_dirty = False
-                if script_obj.meta.bgm != eff_bgm:
-                    script_obj.meta.bgm = eff_bgm
-                    meta_dirty = True
-                if abs(script_obj.meta.bgm_volume - eff_bgm_vol) > 1e-6:
-                    script_obj.meta.bgm_volume = eff_bgm_vol
-                    meta_dirty = True
-                if script_obj.meta.sfx != eff_sfx:
-                    script_obj.meta.sfx = eff_sfx
-                    meta_dirty = True
-                if eff_target_dur is not None and script_obj.meta.target_duration_sec != int(eff_target_dur):
-                    script_obj.meta.target_duration_sec = int(eff_target_dur)
-                    meta_dirty = True
-                if meta_dirty:
-                    save_script(script_obj, script_path)
-                    render_script_preview(script_obj, pdir / "script_preview.md")
                 emit_progress(35, "分镜脚本已就绪", f"已生成 {len(script_obj.scenes)} 幕分镜脚本", step=2)
                 check_cancel()
             else:
@@ -2804,14 +2961,17 @@ def create_app(
             emit_progress(100, "已完成", "[DONE] 一键自动制片完成！", step=4)
             return dict(proxy_job.outputs)
 
-        task = jobs.submit_task(
-            "video_build",
-            slug,
-            f"一键自动制片 · {slug}",
-            _worker,
-            project_dir=pdir,
-            total_steps=4,
-        )
+        with lock:
+            if jobs.is_slug_active(slug):
+                return jsonify({"error": f"项目 '{slug}' 正在运行任务，请等待完成后重试"}), 409
+            task = jobs.submit_task(
+                "video_build",
+                slug,
+                f"一键自动制片 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=4,
+            )
         _log_api("INFO", "render", f"启动一键自动制片任务: {slug}", project=slug, job_id=task["id"], t0=t0, detail={"mode": mode, "skip_clean": skip_clean})
         return jsonify(task), 202
 

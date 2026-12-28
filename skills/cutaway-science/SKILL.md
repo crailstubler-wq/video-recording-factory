@@ -31,14 +31,14 @@
 - 内置标杆预设用法：`template: cutaway_3d`，`cutaway_preset: <预设ID>`，`cutaway_stage: 1..5`：
   1. **`ac_heat_pump`（空调热量搬运）**：双色语义 `低温/吸热`（冰青） vs `高温/放热`（橙红）
      - Stage 1 开头钩子（悬浮室内机+冷气出风）→ Stage 2 外壳剖开（贯流风轮/蒸发器盘管/毛细管）→ Stage 3 蒸发器吸热特写 → Stage 4 室外机压缩放热 → Stage 5 双机闭环全景
-  2. **`jet_engine`（喷气式涡扇发动机）**：双色语义 `低温进气/涵道`（冰青） vs `高温燃气/推力`（橙红）
-     - Stage 1 涡扇短舱悬浮与进排气 → Stage 2 钛合金机匣剖开露同轴双转子 → Stage 3 多级压气机压缩进气 → Stage 4 环形燃烧室膨胀驱动涡轮 → Stage 5 双涵道推力全景（外涵冷气~80%推力+内涵热喷流）
-  3. **`heart_circulation`（人体心脏双循环）**：双色语义 `缺氧静脉血`（冰青） vs `富氧动脉血`（赤橙）
-     - Stage 1 跳动心脏与大血管 → Stage 2 四腔室心肌剖开与瓣膜 → Stage 3 右心肺循环（RA→RV→肺动脉）→ Stage 4 左心体循环（LA→LV→主动脉弓）→ Stage 5 肺-心-全身双循环闭环
+  2. **`jet_engine`（喷气式涡扇发动机）**：双色语义 `进气 / 外涵道`（冰青） vs `高温燃气`（橙红）
+     - Stage 1 涡扇短舱悬浮与进排气 → Stage 2 钛合金机匣剖开露同轴双转子 → Stage 3 多级压气机压缩进气 → Stage 4 环形燃烧室膨胀驱动涡轮 → Stage 5 双涵道推力全景（两股气流共同提供推力，比例随型号和工况变化）
+  3. **`heart_circulation`（人体心脏双循环）**：双色语义 `低氧血`（冰青） vs `富氧血`（赤橙）
+     - Stage 1 跳动心脏与大血管 → Stage 2 四腔室心肌剖开与瓣膜 → Stage 3 右心泵低氧血入肺（右心房→右心室→肺动脉）→ Stage 4 富氧血回左心并泵向全身（肺静脉→左心房→左心室→主动脉）→ Stage 5 肺-心-全身双循环闭环
   4. **`mechanical_watch`（机械表擒纵机构）**：双色语义 `等时节拍`（冰青） vs `发条力矩`（橙金）
      - Stage 1 蓝宝石表壳与指针 → Stage 2 表盘剖开露发条盒/齿轮系/擒纵摆轮 → Stage 3 发条与齿轮啮合传动 → Stage 4 瑞士杠杆擒纵与游丝摆轮逐齿锁放 → Stage 5 机芯能量调控全链路全景
-  5. **`chip_transistor`（芯片 MOSFET 晶体管）**：双色语义 `栅极电场`（冰青） vs `导通电流 (1)`（橙金）
-     - Stage 1 纳米芯片封装与引脚 → Stage 2 封装剖开露衬底/源漏极/氧化层/栅极 → Stage 3 栅极电场吸引载流子形成沟道 → Stage 4 源漏导通 0/1 开关脉冲 → Stage 5 十亿晶体管阵列互联全景
+  5. **`chip_transistor`（芯片 MOSFET 晶体管）**：双色语义 `栅极电场`（冰青） vs `电子移动`（橙金）
+     - Stage 1 芯片封装与引脚 → Stage 2 封装剖开露衬底/源漏极/氧化层/栅极 → Stage 3 栅极电场吸引载流子形成沟道 → Stage 4 N 沟道导通（漏极电势高于源极时，电子从源极移向漏极，常规电流方向相反）→ Stage 5 晶体管互连。输出逻辑电平取决于电路，禁止把导通直接等同于输出 1。
 - 通用任意主题自定义剖面：`template: cutaway_3d`，`cutaway_preset: custom`，通过 `cutaway_spec` 声明 `{shell_label, peel_from, peel_to, camera, nodes: [{id, label, x, y, z, w, h, d, shape, role}], flows: [{from, to, role, speed, label}]}`；用 `items` 填 1~3 条极简 HUD 部件标注并通过 `beats[].reveal_index` 逐条点亮。
 
 ## 科学逻辑防穿帮硬核查清单（交付前必检）
