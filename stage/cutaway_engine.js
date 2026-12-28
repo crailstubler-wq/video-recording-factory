@@ -879,7 +879,7 @@
       const p = samplePath(path, s);
       const col = opts.colorAt ? opts.colorAt(s) : opts.color;
       const trail = [1, 2].map((j) => samplePath(path, Math.max(0, s - j * (opts.trail || 0.008))));
-      b.particle(p, col, opts.size || 0.032, (opts.alpha ?? 0.9) * smoothstep(0, 0.02, s) * smoothstep(1, 0.97, s), trail);
+      b.particle(p, col, opts.size || 0.032, (opts.alpha ?? 0.9) * smoothstep(0, 0.02, s) * (1 - smoothstep(0.97, 1, s)), trail);
     }
     return path;
   }
@@ -1256,11 +1256,141 @@
     };
   }
 
-  // ------------------------------------------------------------------ public API
+  // ------------------------------------------------------------------ shared 3D preset helpers
+  function mapAxis(c, axis, a, u, v) {
+    return axis === "x"
+      ? [c[0] + a, c[1] + u, c[2] + v]
+      : axis === "y"
+        ? [c[0] + u, c[1] + a, c[2] + v]
+        : [c[0] + u, c[1] + v, c[2] + a];
+  }
+
+  function loftFrustum(b, c0, r0, c1, r1, axis, style, seg = 24, opts = {}) {
+    const aStart = opts.arcStart ?? 0;
+    const aEnd = opts.arcEnd ?? TAU;
+    const span = aEnd - aStart;
+    const isFull = Math.abs(span - TAU) < 1e-4;
+    const steps = Math.max(4, seg);
+    const ring0 = [];
+    const ring1 = [];
+    for (let i = 0; i <= steps; i++) {
+      const th = aStart + (i / steps) * span;
+      const cs = Math.cos(th);
+      const sn = Math.sin(th);
+      ring0.push(mapAxis(c0, axis, 0, r0 * cs, r0 * sn));
+      ring1.push(mapAxis(c1, axis, 0, r1 * cs, r1 * sn));
+    }
+    const mid = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2, (c0[2] + c1[2]) / 2];
+    for (let i = 0; i < steps; i++) {
+      const th = aStart + ((i + 0.5) / steps) * span;
+      const out = mapAxis(mid, axis, 0, Math.cos(th) * 4, Math.sin(th) * 4);
+      const q = [ring0[i], ring1[i], ring1[i + 1], ring0[i + 1]];
+      b.face(orient(q, out), style);
+    }
+    if (!isFull && opts.cutEdgeColor) {
+      b.glowLine([ring0[0], ring1[0]], opts.cutEdgeColor, opts.cutEdgeWidth || 0.012, opts.cutEdgeAlpha ?? 0.65);
+      b.glowLine([ring0[steps], ring1[steps]], opts.cutEdgeColor, opts.cutEdgeWidth || 0.012, opts.cutEdgeAlpha ?? 0.65);
+    }
+    if (isFull && opts.cap0 && r0 > 1e-3) {
+      b.face(orient(ring0.slice(0, steps), mapAxis(c0, axis, -2, 0, 0)), opts.capStyle || style);
+    }
+    if (isFull && opts.cap1 && r1 > 1e-3) {
+      b.face(orient(ring1.slice(0, steps), mapAxis(c1, axis, 2, 0, 0)), opts.capStyle || style);
+    }
+  }
+
+  function gearWheel(b, c, axis, rOuter, rRoot, thick, teeth, rot, style) {
+    const h = thick / 2;
+    const n = Math.max(6, Math.round(teeth));
+    const discSeg = Math.min(24, Math.max(12, n));
+    b.cylinder(c, axis, rRoot, thick, style, discSeg);
+    const toothHalfW = (TAU / n) * 0.24;
+    for (let i = 0; i < n; i++) {
+      const a0 = rot + (i / n) * TAU;
+      const aL = a0 - toothHalfW;
+      const aR = a0 + toothHalfW;
+      const aTL = a0 - toothHalfW * 0.68;
+      const aTR = a0 + toothHalfW * 0.68;
+      const rIn = rRoot * 0.94;
+      const pBL = mapAxis(c, axis, -h, rIn * Math.cos(aL), rIn * Math.sin(aL));
+      const pBR = mapAxis(c, axis, -h, rIn * Math.cos(aR), rIn * Math.sin(aR));
+      const pFL = mapAxis(c, axis, h, rIn * Math.cos(aL), rIn * Math.sin(aL));
+      const pFR = mapAxis(c, axis, h, rIn * Math.cos(aR), rIn * Math.sin(aR));
+      const tBL = mapAxis(c, axis, -h, rOuter * Math.cos(aTL), rOuter * Math.sin(aTL));
+      const tBR = mapAxis(c, axis, -h, rOuter * Math.cos(aTR), rOuter * Math.sin(aTR));
+      const tFL = mapAxis(c, axis, h, rOuter * Math.cos(aTL), rOuter * Math.sin(aTL));
+      const tFR = mapAxis(c, axis, h, rOuter * Math.cos(aTR), rOuter * Math.sin(aTR));
+      const out = mapAxis(c, axis, 0, Math.cos(a0) * 5, Math.sin(a0) * 5);
+      b.face(orient([tBL, tFL, tFR, tBR], out), style);
+      b.face(orient([pFL, tFL, tFR, pFR], mapAxis(c, axis, 3, 0, 0)), style);
+      b.face(orient([pBL, pBR, tBR, tBL], mapAxis(c, axis, -3, 0, 0)), style);
+    }
+  }
+
+  function ellipsoid(b, c, rx, ry, rz, style, uSeg = 16, vSeg = 10, opts = {}) {
+    const phiStart = opts.phiStart ?? 0;
+    const phiEnd = opts.phiEnd ?? TAU;
+    const thStart = opts.thStart ?? 0.08;
+    const thEnd = opts.thEnd ?? Math.PI - 0.08;
+    const pt = (u, v) => {
+      const th = lerp(thStart, thEnd, v);
+      const ph = lerp(phiStart, phiEnd, u);
+      const st = Math.sin(th);
+      return [c[0] + rx * st * Math.cos(ph), c[1] + ry * Math.cos(th), c[2] + rz * st * Math.sin(ph)];
+    };
+    for (let iv = 0; iv < vSeg; iv++) {
+      const v0 = iv / vSeg;
+      const v1 = (iv + 1) / vSeg;
+      for (let iu = 0; iu < uSeg; iu++) {
+        const u0 = iu / uSeg;
+        const u1 = (iu + 1) / uSeg;
+        const p00 = pt(u0, v0);
+        const p10 = pt(u1, v0);
+        const p11 = pt(u1, v1);
+        const p01 = pt(u0, v1);
+        const mid = centroid([p00, p10, p11, p01]);
+        const out = [c[0] + (mid[0] - c[0]) * 4, c[1] + (mid[1] - c[1]) * 4, c[2] + (mid[2] - c[2]) * 4];
+        b.face(orient([p00, p10, p11, p01], out), style);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ preset registry & public API
+  const DEFAULT_LEGEND = { cold: "低温 / 吸热", hot: "高温 / 放热" };
+  const presetRegistry = new Map();
+
+  function registerPreset(id, def) {
+    const key = String(id || "").trim().toLowerCase();
+    if (!key || !def || typeof def.plan !== "function") return false;
+    const stageNames =
+      Array.isArray(def.stageNames) && def.stageNames.length === 5
+        ? def.stageNames.map((s) => String(s || ""))
+        : CUSTOM_STAGE_NAMES.slice();
+    const leg = def.legend && typeof def.legend === "object" ? def.legend : {};
+    presetRegistry.set(key, {
+      id: key,
+      label: String(def.label || key),
+      stageNames,
+      legend: {
+        cold: String(leg.cold || DEFAULT_LEGEND.cold),
+        hot: String(leg.hot || DEFAULT_LEGEND.hot),
+      },
+      plan: def.plan,
+    });
+    return true;
+  }
+
+  registerPreset("ac_heat_pump", {
+    label: "空调热量搬运",
+    stageNames: AC_STAGE_NAMES,
+    legend: DEFAULT_LEGEND,
+    plan: planAC,
+  });
+
   function resolvePreset(sc) {
     const raw = String((sc && sc.cutaway_preset) || "").trim().toLowerCase();
     if (raw === "custom") return "custom";
-    if (raw === "ac_heat_pump") return "ac_heat_pump";
+    if (raw && presetRegistry.has(raw)) return raw;
     if (!raw && sc && sc.cutaway_spec && typeof sc.cutaway_spec === "object") return "custom";
     return "ac_heat_pump";
   }
@@ -1272,7 +1402,25 @@
   function stageName(sc) {
     const preset = resolvePreset(sc);
     const stage = resolveStage(sc);
-    return (preset === "ac_heat_pump" ? AC_STAGE_NAMES : CUSTOM_STAGE_NAMES)[stage - 1];
+    const reg = presetRegistry.get(preset);
+    const names = reg ? reg.stageNames : CUSTOM_STAGE_NAMES;
+    return names[stage - 1] || CUSTOM_STAGE_NAMES[stage - 1];
+  }
+
+  function getLegend(sc) {
+    const preset = resolvePreset(sc);
+    const reg = presetRegistry.get(preset);
+    if (reg && reg.legend) return { cold: reg.legend.cold, hot: reg.legend.hot };
+    return { cold: DEFAULT_LEGEND.cold, hot: DEFAULT_LEGEND.hot };
+  }
+
+  function listPresets() {
+    return Array.from(presetRegistry.values()).map((p) => ({
+      id: p.id,
+      label: p.label,
+      stageNames: p.stageNames.slice(),
+      legend: { cold: p.legend.cold, hot: p.legend.hot },
+    }));
   }
 
   function sanitizeView(v, W, H) {
@@ -1284,12 +1432,44 @@
   }
 
   const engine = {
-    version: "1.0.0",
+    version: "1.1.0",
     lastStats: null,
     stageName,
     resolvePreset,
     resolveStage,
+    registerPreset,
+    getLegend,
+    listPresets,
     AC_STAGE_NAMES: AC_STAGE_NAMES.slice(),
+    _kit: {
+      TAU,
+      clamp,
+      lerp,
+      fract,
+      easeOutCubic,
+      easeInOutCubic,
+      smoothstep,
+      hash1,
+      num,
+      COL,
+      ROLE_COLORS,
+      rgba,
+      mixc,
+      scalec,
+      newell,
+      centroid,
+      orient,
+      boxFaces,
+      makePath,
+      samplePath,
+      pathS,
+      tubeFlow,
+      buildShell,
+      glowSprite,
+      loftFrustum,
+      gearWheel,
+      ellipsoid,
+    },
     render(ctx, opts) {
       const o = opts || {};
       const W = num(o.width, 1080, 16, 8192);
@@ -1310,7 +1490,13 @@
       ctx.globalAlpha = 1;
       drawBackdrop(ctx, W, H, view, time);
 
-      const plan = preset === "custom" ? planCustom(sc.cutaway_spec, stage, t, time) : planAC(stage, t, time, portrait);
+      const reg = presetRegistry.get(preset);
+      const plan =
+        preset === "custom"
+          ? planCustom(sc.cutaway_spec, stage, t, time)
+          : reg
+            ? reg.plan(stage, t, time, portrait)
+            : planAC(stage, t, time, portrait);
       const cam = makeCamera(view, plan.camera);
       const b = new Builder(cam);
       plan.build(b);
@@ -1331,6 +1517,7 @@
         preset,
         stage,
         stage_name: stageName(sc),
+        legend: getLegend(sc),
         portrait,
         faces: b.stats.faces,
         lines: b.stats.lines,

@@ -158,7 +158,7 @@ def _build_director_prompt(
    - `quote_excerpt`：原文真迹微距（title, tag, quote: 原文摘录 1~3 句, excerpt_source: 来源标题/页码, excerpt_highlights: 1~3 个随口播逐段高亮的原句片段, beats 按 reveal_index=0,1,2 触发划线）
    - `metric_chart`：动态数据柱状图（title, chart_unit, chart_max, items: [{{title, value, detail, badge, icon}}]，beats 按 reveal_index 逐项增长动画）
    - `keyword_morph`：同位词替换转折（title, morph_prefix, morph_from, morph_to, morph_suffix, subtitle, 保留上下文稳态仅高亮替换核心词）
-   - `cutaway_3d`：3D 剖面原理动画（cutaway_preset: "ac_heat_pump" 或 "custom", cutaway_stage: 1..5, cutaway_spec: 自定义 3D 剖面 {{shell_label, nodes[], flows[]}}, items: 标注卡片）
+   - `cutaway_3d`：3D 剖面原理动画（cutaway_preset: "ac_heat_pump" | "jet_engine" | "heart_circulation" | "mechanical_watch" | "chip_transistor" | "custom", cutaway_stage: 1..5, cutaway_spec: 自定义 3D 剖面 {{shell_label, nodes[], flows[]}}, items: 标注卡片）
    - `summary`：关键数据/行动总结（title, items: [{{value, title, detail, icon}}]，beats）
    - 可选 `icon` 图标键（简洁几何图标）：`brain, cpu, shield, lock, database, bolt, warning, chart, layers, spark, search, check, clock, book, code, target, globe, link, eye, rocket`
 3. **证据引用与事实核验**：

@@ -1009,8 +1009,12 @@ function renderSceneForm() {
           <label class="field-stack">
             <span>剖面预设</span>
             <select data-sc-field="cutaway_preset">
-              <option value="ac_heat_pump" ${curPreset === "ac_heat_pump" ? "selected" : ""}>空调热量搬运五段式 (ac_heat_pump)</option>
-              <option value="custom" ${curPreset === "custom" ? "selected" : ""}>自定义声明式 3D 剖面 (custom)</option>
+              <option value="ac_heat_pump" ${curPreset === "ac_heat_pump" ? "selected" : ""}>空调热量搬运（5 阶段内置）</option>
+              <option value="jet_engine" ${curPreset === "jet_engine" ? "selected" : ""}>喷气式涡扇发动机（5 阶段内置）</option>
+              <option value="heart_circulation" ${curPreset === "heart_circulation" ? "selected" : ""}>人体心脏双循环（5 阶段内置）</option>
+              <option value="mechanical_watch" ${curPreset === "mechanical_watch" ? "selected" : ""}>机械表擒纵机构（5 阶段内置）</option>
+              <option value="chip_transistor" ${curPreset === "chip_transistor" ? "selected" : ""}>芯片 MOSFET 晶体管（5 阶段内置）</option>
+              <option value="custom" ${curPreset === "custom" ? "selected" : ""}>自定义 3D 剖面（JSON 规格）</option>
             </select>
           </label>
           <label class="field-stack">

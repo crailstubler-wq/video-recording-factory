@@ -692,7 +692,13 @@
       case "cutaway_3d": {
         const items = sc.items || [];
         const stageNum = sc.cutaway_stage ? `STAGE 0${sc.cutaway_stage}` : "3D CUTAWAY";
-        const kicker = sc.tag || sc.section_title || `${stageNum} · 3D 剖面解析`;
+        const eng = window.CutawayEngine;
+        const stageLabel = eng && typeof eng.stageName === "function" ? eng.stageName(sc) : "3D 剖面解析";
+        const legend =
+          eng && typeof eng.getLegend === "function"
+            ? eng.getLegend(sc)
+            : { cold: "低温 / 吸热", hot: "高温 / 放热" };
+        const kicker = sc.tag || sc.section_title || `${stageNum} · ${stageLabel}`;
         return `
           <div class="cutaway-scene">
             <canvas id="cutaway-canvas" class="cutaway-canvas"></canvas>
@@ -700,8 +706,8 @@
               <div class="cutaway-kicker-row">
                 <span class="cutaway-kicker">${esc(kicker)}</span>
                 <div class="cutaway-legend" aria-label="双色物理语义图例">
-                  <span class="legend-chip is-cold"><i class="legend-dot"></i>低温 / 吸热</span>
-                  <span class="legend-chip is-hot"><i class="legend-dot"></i>高温 / 放热</span>
+                  <span class="legend-chip is-cold"><i class="legend-dot"></i>${esc(legend.cold)}</span>
+                  <span class="legend-chip is-hot"><i class="legend-dot"></i>${esc(legend.hot)}</span>
                 </div>
               </div>
               ${sc.title ? `<h2 class="cutaway-title">${esc(sc.title)}</h2>` : ""}

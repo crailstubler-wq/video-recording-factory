@@ -4,6 +4,15 @@ from pathlib import Path
 from factory.ai_director import ALLOWED_DIRECTOR_TEMPLATES, _build_director_prompt, _sanitize_ai_scenes
 from factory.renderer import is_frame_active
 from factory.schema import SceneTimeline
+from factory.skill_registry import recommend_skill
+
+BUILTIN_CUTAWAY_PRESETS = (
+    "ac_heat_pump",
+    "jet_engine",
+    "heart_circulation",
+    "mechanical_watch",
+    "chip_transistor",
+)
 
 
 class TestCutawayPipelineE2E(unittest.TestCase):
@@ -100,6 +109,61 @@ class TestCutawayPipelineE2E(unittest.TestCase):
         )
         self.assertIn('"cutaway_3d"', store_js)
         self.assertIn("3D 剖面动画", store_js)
+
+    def test_director_and_app_js_expose_all_five_builtin_presets(self):
+        prompt = _build_director_prompt(
+            project_name="gallery",
+            brief="3D 剖面原理科普",
+            style="lecture",
+            aspect_ratio="9:16",
+            docs=[("inputs/src.md", "内部工作原理拆解。")],
+            images=[],
+        )
+        for pid in BUILTIN_CUTAWAY_PRESETS:
+            with self.subTest(preset=pid):
+                self.assertIn(pid, prompt)
+                cleaned = _sanitize_ai_scenes(
+                    [
+                        {
+                            "id": "s01",
+                            "template": "cutaway_3d",
+                            "cutaway_preset": pid,
+                            "cutaway_stage": 3,
+                            "beats": [{"id": "b01", "lines": ["讲解核心机制。"]}],
+                        }
+                    ],
+                    valid_images=set(),
+                    valid_sources={"inputs/src.md"},
+                )
+                self.assertEqual(cleaned[0]["cutaway_preset"], pid)
+
+        app_js = (Path(__file__).resolve().parent.parent / "factory" / "web" / "static" / "app.js").read_text(
+            encoding="utf-8"
+        )
+        for pid in (*BUILTIN_CUTAWAY_PRESETS, "custom"):
+            self.assertIn(f'value="{pid}"', app_js)
+
+    def test_recommend_skill_routes_new_cutaway_topics_without_breaking_existing_routes(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        for intent in (
+            "喷气式涡扇发动机原理",
+            "人体心脏血液双循环",
+            "机械表擒纵机构原理",
+            "芯片 MOSFET 晶体管如何做 0 和 1 开关",
+        ):
+            with self.subTest(intent=intent):
+                rec = recommend_skill({"files": ["note.md"], "intent": intent}, root_dir=repo_root)
+                self.assertEqual(rec["skill_id"], "cutaway-science", rec)
+
+        # Ensure existing specialized skills are NOT broken by new triggers
+        self.assertEqual(
+            recommend_skill({"files": ["arch.md"], "intent": "深入拆解分布式系统技术架构与源码原理"}, root_dir=repo_root)["skill_id"],
+            "tech-architecture",
+        )
+        self.assertEqual(
+            recommend_skill({"files": ["topic.md"], "intent": "视频号竖屏杂志科普"}, root_dir=repo_root)["skill_id"],
+            "editorial-science",
+        )
 
 
 if __name__ == "__main__":

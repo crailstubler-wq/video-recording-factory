@@ -14,6 +14,16 @@ triggers:
   - cutaway
   - 空调
   - 发动机
+  - 喷气发动机
+  - 涡扇
+  - 心脏
+  - 血液循环
+  - 机械表
+  - 手表
+  - 擒纵
+  - 芯片
+  - 晶体管
+  - MOSFET
 inputs:
   accepted:
     - md
