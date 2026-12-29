@@ -1274,6 +1274,482 @@
     }
   }
 
+  // =========================================================================
+  // 5. code_motion: Sandboxed AI Per-Scene Motion Code + High-Level Toolkit M
+  // =========================================================================
+  const FORBIDDEN_CODE_RE = /\b(window|document|globalThis|self|top|parent|frames|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|importScripts|eval|Function|localStorage|sessionStorage|indexedDB|navigator|location|history|alert|confirm|prompt|setTimeout|setInterval|requestAnimationFrame|Reflect|Proxy|constructor|__proto__|prototype|process|require|module|exports)\b|import\s*\(/;
+  const _compiledCache = new Map();
+
+  function compileSafeMotionFn(rawCode) {
+    const code = String(rawCode || "").trim();
+    if (!code) return { fn: null, error: "empty_motion_code" };
+    if (code.length > 14000) return { fn: null, error: "motion_code_too_long" };
+    const bad = code.match(FORBIDDEN_CODE_RE);
+    if (bad) return { fn: null, error: `forbidden_identifier:${bad[0]}` };
+    if (_compiledCache.has(code)) return _compiledCache.get(code);
+    let entry;
+    try {
+      // Shadow all browser/global entry points so AI code can ONLY use (ctx, M, Math)
+      const fn = new Function(
+        "ctx",
+        "M",
+        "window",
+        "document",
+        "globalThis",
+        "self",
+        "fetch",
+        "XMLHttpRequest",
+        "Function",
+        "setTimeout",
+        "setInterval",
+        "localStorage",
+        "navigator",
+        "location",
+        `"use strict";\n${code}`
+      );
+      entry = { fn, error: null };
+    } catch (err) {
+      entry = { fn: null, error: `syntax_error:${err && err.message ? err.message : String(err)}` };
+    }
+    if (_compiledCache.size >= 48) {
+      const firstKey = _compiledCache.keys().next().value;
+      _compiledCache.delete(firstKey);
+    }
+    _compiledCache.set(code, entry);
+    return entry;
+  }
+
+  function drawToolkitIcon(ctx, name, cx, cy, size, color, bgColor) {
+    const kind = String(name || "check").toLowerCase();
+    if (kind === "bank") {
+      drawBankGlyph(ctx, cx, cy, size, color, bgColor, false);
+      return;
+    }
+    if (kind === "server" || kind === "database") {
+      drawServerGlyph(ctx, cx, cy, size, color, bgColor);
+      return;
+    }
+    ctx.save();
+    ctx.translate(cx, cy);
+    const s = size * 0.5;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = Math.max(2.6, size * 0.08);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    if (kind === "shield") {
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.88);
+      ctx.lineTo(s * 0.78, -s * 0.54);
+      ctx.lineTo(s * 0.78, s * 0.08);
+      ctx.quadraticCurveTo(s * 0.74, s * 0.68, 0, s * 0.92);
+      ctx.quadraticCurveTo(-s * 0.74, s * 0.68, -s * 0.78, s * 0.08);
+      ctx.lineTo(-s * 0.78, -s * 0.54);
+      ctx.closePath();
+      ctx.stroke();
+    } else if (kind === "lock") {
+      roundRect(ctx, -s * 0.68, -s * 0.14, s * 1.36, s * 0.96, s * 0.22);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.18, s * 0.44, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = bgColor;
+      ctx.beginPath();
+      ctx.arc(0, s * 0.26, s * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === "book") {
+      roundRect(ctx, -s * 0.68, -s * 0.82, s * 1.36, s * 1.64, s * 0.16);
+      ctx.fill();
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(-s * 0.42, -s * 0.46, s * 0.84, s * 0.14);
+      ctx.fillRect(-s * 0.42, -s * 0.16, s * 0.66, s * 0.14);
+      ctx.fillRect(-s * 0.42, s * 0.14, s * 0.76, s * 0.14);
+    } else if (kind === "coin") {
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.82, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = bgColor;
+      ctx.lineWidth = Math.max(2, size * 0.06);
+      ctx.beginPath();
+      ctx.arc(0, 0, s * 0.58, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = bgColor;
+      ctx.font = `900 ${Math.round(size * 0.46)}px ${FONT_NUM}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("$", 0, 1);
+    } else if (kind === "chip" || kind === "cpu") {
+      roundRect(ctx, -s * 0.56, -s * 0.56, s * 1.12, s * 1.12, s * 0.18);
+      ctx.fill();
+      for (const p of [-0.32, 0, 0.32]) {
+        ctx.beginPath();
+        ctx.moveTo(p * s, -s * 0.56); ctx.lineTo(p * s, -s * 0.90);
+        ctx.moveTo(p * s, s * 0.56); ctx.lineTo(p * s, s * 0.90);
+        ctx.moveTo(-s * 0.56, p * s); ctx.lineTo(-s * 0.90, p * s);
+        ctx.moveTo(s * 0.56, p * s); ctx.lineTo(s * 0.90, p * s);
+        ctx.stroke();
+      }
+      ctx.fillStyle = bgColor;
+      roundRect(ctx, -s * 0.24, -s * 0.24, s * 0.48, s * 0.48, s * 0.08);
+      ctx.fill();
+    } else if (kind === "globe") {
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.80, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(0, 0, s * 0.38, s * 0.80, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 0.78, 0); ctx.lineTo(s * 0.78, 0); ctx.stroke();
+    } else if (kind === "user") {
+      ctx.beginPath(); ctx.arc(0, -s * 0.38, s * 0.34, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, s * 0.82, s * 0.68, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.fill();
+    } else if (kind === "bolt") {
+      ctx.beginPath();
+      ctx.moveTo(s * 0.14, -s * 0.90);
+      ctx.lineTo(-s * 0.58, s * 0.08);
+      ctx.lineTo(s * 0.02, s * 0.08);
+      ctx.lineTo(-s * 0.16, s * 0.90);
+      ctx.lineTo(s * 0.58, -s * 0.08);
+      ctx.lineTo(-s * 0.02, -s * 0.08);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kind === "code") {
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.34, -s * 0.48); ctx.lineTo(-s * 0.80, 0); ctx.lineTo(-s * 0.34, s * 0.48);
+      ctx.moveTo(s * 0.34, -s * 0.48); ctx.lineTo(s * 0.80, 0); ctx.lineTo(s * 0.34, s * 0.48);
+      ctx.moveTo(s * 0.12, -s * 0.62); ctx.lineTo(-s * 0.12, s * 0.62);
+      ctx.stroke();
+    } else if (kind === "warning") {
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.82); ctx.lineTo(s * 0.86, s * 0.72); ctx.lineTo(-s * 0.86, s * 0.72);
+      ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -s * 0.24); ctx.lineTo(0, s * 0.22); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, s * 0.48, Math.max(2.5, size * 0.06), 0, Math.PI * 2); ctx.fill();
+    } else if (kind === "lens" || kind === "search") {
+      ctx.beginPath(); ctx.arc(-s * 0.16, -s * 0.16, s * 0.54, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(s * 0.24, s * 0.24); ctx.lineTo(s * 0.80, s * 0.80); ctx.stroke();
+    } else if (kind === "chart") {
+      const bw = s * 0.34;
+      roundRect(ctx, -s * 0.72, s * 0.08, bw, s * 0.72, 4); ctx.fill();
+      roundRect(ctx, -bw / 2, -s * 0.34, bw, s * 1.14, 4); ctx.fill();
+      roundRect(ctx, s * 0.72 - bw, -s * 0.76, bw, s * 1.56, 4); ctx.fill();
+    } else if (kind === "gear") {
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.52, 0, Math.PI * 2); ctx.stroke();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * s * 0.56, Math.sin(a) * s * 0.56);
+        ctx.lineTo(Math.cos(a) * s * 0.84, Math.sin(a) * s * 0.84);
+        ctx.stroke();
+      }
+    } else if (kind === "flame" || kind === "rocket") {
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.88);
+      ctx.quadraticCurveTo(s * 0.76, -s * 0.12, s * 0.52, s * 0.56);
+      ctx.quadraticCurveTo(0, s * 0.94, -s * 0.52, s * 0.56);
+      ctx.quadraticCurveTo(-s * 0.76, -s * 0.12, 0, -s * 0.88);
+      ctx.fill();
+    } else {
+      // check
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.58, s * 0.04);
+      ctx.lineTo(-s * 0.12, s * 0.50);
+      ctx.lineTo(s * 0.64, -s * 0.44);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function buildMotionToolkit(ctx, opts) {
+    const { width: W, height: H, scene, beats, durationMs, localMs, dark } = opts;
+    const bgColor = dark ? PALETTE.dark : PALETTE.paper;
+    const C = {
+      bg: bgColor,
+      surface: dark ? PALETTE.darkSurface : PALETTE.white,
+      ink: dark ? PALETTE.inkLight : PALETTE.ink,
+      muted: dark ? PALETTE.mutedDark : PALETTE.muted,
+      accent: dark ? PALETTE.terraBright : PALETTE.terra,
+      accentTint: dark ? PALETTE.terraTintDark : PALETTE.terraTint,
+      slate: dark ? PALETTE.slateBright : PALETTE.slate,
+      green: dark ? PALETTE.greenBright : PALETTE.green,
+      white: PALETTE.white,
+      dark: PALETTE.dark,
+    };
+
+    const normBeats = (Array.isArray(beats) && beats.length ? beats : [{ local_start_ms: 200, local_end_ms: durationMs }]).map((b, i) => ({
+      id: b.beat_id || b.id || `b${String(i + 1).padStart(2, "0")}`,
+      start: Number.isFinite(b.local_start_ms) ? Number(b.local_start_ms) : 0,
+      end: Number.isFinite(b.local_end_ms) ? Number(b.local_end_ms) : durationMs,
+      dur: Math.max(1, (Number(b.local_end_ms) || durationMs) - (Number(b.local_start_ms) || 0)),
+    }));
+    let activeBeat = 0;
+    normBeats.forEach((b, i) => { if (localMs >= b.start) activeBeat = i; });
+
+    const SPRING_PRESETS = {
+      snappy: SPRING_SNAPPY,
+      liquid: SPRING_LIQUID,
+      bouncy: SPRING_BOUNCY,
+      gentle: SPRING_GENTLE,
+    };
+
+    return {
+      W,
+      H,
+      cx: W / 2,
+      cy: H / 2,
+      isWide: W > H,
+      safeTop: Math.round(H * 0.19),
+      safeBottom: Math.round(H * 0.84),
+      safeLeft: Math.round(W * 0.08),
+      safeRight: Math.round(W * 0.92),
+      t: localMs,
+      dur: Math.max(1, durationMs),
+      p: clamp(localMs / Math.max(1, durationMs), 0, 1),
+      beats: normBeats,
+      activeBeat,
+      beat(idx) {
+        if (idx >= 0 && idx < normBeats.length) return normBeats[idx];
+        const frac = clamp(idx / Math.max(1, normBeats.length), 0, 0.92);
+        return { id: `b${idx + 1}`, start: Math.round(durationMs * frac), end: durationMs, dur: Math.max(1, durationMs * (1 - frac)) };
+      },
+      dark,
+      C,
+      FONT,
+      FONT_NUM,
+      scene: {
+        id: scene.id || "",
+        title: scene.title || "",
+        subtitle: scene.subtitle || "",
+        items: Array.isArray(scene.items) ? scene.items : [],
+        spec: scene.motion_spec || {},
+      },
+      clamp,
+      lerp,
+      norm,
+      ease: easeInOutCubic,
+      expo: easeOutExpo,
+      spring(elapsedMs, presetOrCfg) {
+        const cfg = typeof presetOrCfg === "string" ? (SPRING_PRESETS[presetOrCfg] || SPRING_SNAPPY) : presetOrCfg;
+        return spring(elapsedMs, cfg);
+      },
+      shake(hitMs, amp = 7, decayMs = 140) {
+        return impactShake(localMs, hitMs, amp, decayMs);
+      },
+      wave(periodMs = 1400, phase = 0) {
+        return 0.5 + 0.5 * Math.sin((localMs / Math.max(50, periodMs)) * Math.PI * 2 + phase);
+      },
+      counter(from, to, progress, decimals = 0) {
+        const val = lerp(Number(from) || 0, Number(to) || 0, clamp(progress, 0, 1));
+        return decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
+      },
+      bg(color) {
+        ctx.fillStyle = color || C.bg;
+        ctx.fillRect(0, 0, W, H);
+      },
+      headline(part1, part2, hOpts) {
+        const [d1, d2] = part2 === undefined ? splitHeadline(part1 || scene.title) : [part1, part2];
+        drawHeadline(ctx, W, H, d1, d2, Object.assign({ dark, localMs, part2StartMs: normBeats[0].start + 220 }, hOpts || {}));
+      },
+      roundRect(x, y, w, h, r, fill, stroke, lw = 2) {
+        ctx.save();
+        roundRect(ctx, x, y, w, h, r);
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+        if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+        ctx.restore();
+      },
+      card(x, y, w, h, cOpts) {
+        const co = cOpts || {};
+        ctx.save();
+        if (co.alpha !== undefined) ctx.globalAlpha = clamp(co.alpha, 0, 1);
+        ctx.shadowColor = dark ? "rgba(0,0,0,0.42)" : "rgba(25, 22, 18, 0.11)";
+        ctx.shadowBlur = co.shadowBlur ?? 36;
+        ctx.shadowOffsetY = co.shadowY ?? 14;
+        roundRect(ctx, x, y, w, h, co.radius ?? 22);
+        ctx.fillStyle = co.fill || C.surface;
+        ctx.fill();
+        if (co.stroke) {
+          ctx.shadowColor = "transparent";
+          ctx.strokeStyle = co.stroke;
+          ctx.lineWidth = co.lineWidth ?? 2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      },
+      pill(cx, cy, label, pOpts) {
+        const po = pOpts || {};
+        const txt = String(label || "");
+        const size = po.size ?? 26;
+        ctx.save();
+        if (po.alpha !== undefined) ctx.globalAlpha = clamp(po.alpha, 0, 1);
+        ctx.font = `${po.weight ?? 800} ${size}px ${po.num ? FONT_NUM : FONT}`;
+        const padX = po.padX ?? 22;
+        const bw = Math.max(po.minW ?? 0, ctx.measureText(txt).width + padX * 2);
+        const bh = po.h ?? Math.round(size * 1.75);
+        roundRect(ctx, cx - bw / 2, cy - bh / 2, bw, bh, po.radius ?? bh / 2);
+        ctx.fillStyle = po.bg || C.accent;
+        ctx.fill();
+        if (po.stroke) {
+          ctx.strokeStyle = po.stroke;
+          ctx.lineWidth = po.lineWidth ?? 2.5;
+          ctx.stroke();
+        }
+        ctx.fillStyle = po.color || "#FFFFFF";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, cx, cy + 1);
+        ctx.restore();
+        return { w: bw, h: bh };
+      },
+      text(str, x, y, tOpts) {
+        const to = tOpts || {};
+        ctx.save();
+        if (to.alpha !== undefined) ctx.globalAlpha = clamp(to.alpha, 0, 1);
+        ctx.fillStyle = to.color || C.ink;
+        ctx.font = `${to.weight ?? 700} ${to.size ?? 30}px ${to.num ? FONT_NUM : FONT}`;
+        ctx.textAlign = to.align || "left";
+        ctx.textBaseline = to.baseline || "middle";
+        if (to.maxWidth) {
+          ctx.fillText(String(str ?? ""), x, y, to.maxWidth);
+        } else {
+          ctx.fillText(String(str ?? ""), x, y);
+        }
+        ctx.restore();
+      },
+      strikethrough(x, y, width, progress, color, lw = 5) {
+        const p = clamp(progress, 0, 1);
+        if (p <= 0.005) return;
+        ctx.save();
+        ctx.strokeStyle = color || C.accent;
+        ctx.lineWidth = lw;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + width * p, y);
+        ctx.stroke();
+        ctx.restore();
+      },
+      path(ptsOrFn, progress, pOpts) {
+        const po = pOpts || {};
+        const p = clamp(progress, 0, 1);
+        if (p <= 0.002) return null;
+        let evalPt;
+        if (typeof ptsOrFn === "function") {
+          evalPt = ptsOrFn;
+        } else if (Array.isArray(ptsOrFn) && ptsOrFn.length >= 2) {
+          const pts = ptsOrFn.map((pt) => (Array.isArray(pt) ? { x: Number(pt[0]) || 0, y: Number(pt[1]) || 0 } : pt));
+          evalPt = (u) => {
+            const scaled = clamp(u, 0, 1) * (pts.length - 1);
+            const i = Math.min(pts.length - 2, Math.floor(scaled));
+            const f = scaled - i;
+            const p0 = pts[Math.max(0, i - 1)];
+            const p1 = pts[i];
+            const p2 = pts[i + 1];
+            const p3 = pts[Math.min(pts.length - 1, i + 2)];
+            const f2 = f * f, f3 = f2 * f;
+            return {
+              x: 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * f + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * f2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * f3),
+              y: 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * f + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * f2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * f3),
+            };
+          };
+        } else {
+          return null;
+        }
+        ctx.save();
+        if (po.alpha !== undefined) ctx.globalAlpha = clamp(po.alpha, 0, 1);
+        const tip = traceContinuousPath(ctx, evalPt, p, po.steps || 80);
+        if (po.halo) {
+          ctx.strokeStyle = po.haloColor || C.bg;
+          ctx.lineWidth = (po.width ?? 10) + 14;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.stroke();
+        }
+        ctx.strokeStyle = po.color || C.accent;
+        ctx.lineWidth = po.width ?? 10;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (po.dashed) {
+          ctx.setLineDash(Array.isArray(po.dashed) ? po.dashed : [14, 10]);
+          ctx.lineDashOffset = -(localMs * 0.045);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (tip && po.dot) {
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, po.dotRadius ?? 11, 0, Math.PI * 2);
+          ctx.fillStyle = po.color || C.accent;
+          ctx.fill();
+        }
+        ctx.restore();
+        return tip;
+      },
+      wall(x, y, w, h, label, alpha = 1) {
+        drawLockedWall(ctx, x, y, w, h, alpha, label, dark);
+      },
+      cursor(x, y, scale = 1) {
+        drawMouseCursor(ctx, x, y, scale);
+      },
+      arrow(x, y, angle, scale = 1, color) {
+        drawCursorArrow(ctx, x, y, angle, scale, color || C.ink);
+      },
+      icon(name, cx, cy, size = 56, color) {
+        drawToolkitIcon(ctx, name, cx, cy, size, color || C.accent, C.bg);
+      },
+      ring(cx, cy, r, rOpts) {
+        const ro = rOpts || {};
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+        if (ro.fill) { ctx.fillStyle = ro.fill; ctx.fill(); }
+        if (ro.stroke) { ctx.strokeStyle = ro.stroke; ctx.lineWidth = ro.width ?? 3; ctx.stroke(); }
+        ctx.restore();
+      },
+    };
+  }
+
+  function renderCodeMotion(ctx, opts) {
+    global.__lastMotionError = null;
+    const rawCode = String(opts.scene?.motion_code || "").trim();
+    if (!rawCode) {
+      global.__lastMotionError = "empty_motion_code";
+      renderMetaphor(ctx, opts);
+      return;
+    }
+    const compiled = compileSafeMotionFn(rawCode);
+    if (!compiled.fn) {
+      global.__lastMotionError = compiled.error || "compile_failed";
+      renderMetaphor(ctx, opts);
+      return;
+    }
+    const M = buildMotionToolkit(ctx, opts);
+    // Pre-fill canvas cleanly so partial code never leaves transparent artifacts
+    M.bg();
+    ctx.save();
+    try {
+      compiled.fn(
+        ctx,
+        M,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined
+      );
+    } catch (err) {
+      ctx.restore();
+      global.__lastMotionError = `runtime_error:${err && err.message ? err.message : String(err)}`;
+      renderMetaphor(ctx, opts);
+      return;
+    }
+    ctx.restore();
+  }
+
   function render(ctx, params) {
     const scene = params.scene || {};
     const template = scene.template || "motion_metaphor";
@@ -1289,7 +1765,9 @@
       dark,
     };
 
-    if (template === "motion_ui_card") {
+    if (template === "code_motion") {
+      renderCodeMotion(ctx, opts);
+    } else if (template === "motion_ui_card") {
       renderUICard(ctx, opts);
     } else if (template === "motion_matrix") {
       renderMatrix(ctx, opts);
@@ -1305,6 +1783,7 @@
     spring,
     impactShake,
     resolveIsDark,
+    compileSafeMotionFn,
     render,
   };
 })(typeof window !== "undefined" ? window : globalThis);

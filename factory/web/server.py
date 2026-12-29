@@ -2105,6 +2105,124 @@ def create_app(
             }
         )
 
+    @app.post("/api/projects/<slug>/scenes/<scene_id>/generate-motion-code")
+    def api_generate_scene_motion_code(slug: str, scene_id: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        script_path = pdir / "script.yaml"
+        if not script_path.is_file():
+            raise ValueError("尚未生成分镜脚本，请先导入素材生成分镜")
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        concept_hint = str(body.get("concept_hint") or "").strip()[:200]
+        verify_browser = True if "verify_in_browser" not in body else _is_truthy(body.get("verify_in_browser"))
+
+        from factory.motion_coder import _load_real_scene_timeline, generate_motion_code_for_scene
+
+        cfg = _cfg()
+        script = load_script(script_path)
+        target = next((s for s in script.scenes if s.id == scene_id), None)
+        if target is None:
+            raise FileNotFoundError(f"未找到分镜 {scene_id}")
+        if target.template == "slide_deck":
+            raise ValueError("PPT 原画锁稿分镜不支持替换为代码动效")
+
+        tl = _load_real_scene_timeline(pdir, target, fps=script.meta.fps)
+        res = generate_motion_code_for_scene(
+            target,
+            config=cfg,
+            aspect_ratio=script.meta.aspect_ratio,
+            theme=script.meta.theme,
+            timeline_dict=tl,
+            concept_hint=concept_hint,
+            verify_in_browser=verify_browser,
+        )
+        if not res["ok"]:
+            raise ValueError(f"AI 专属动效校验未通过（已尝试 {res['attempts']} 轮）：{'; '.join(res['errors'])}")
+
+        lock = script_write_lock(pdir)
+        with lock:
+            latest = load_script(script_path)
+            latest_target = next((s for s in latest.scenes if s.id == scene_id), None)
+            if latest_target is None:
+                raise FileNotFoundError(f"未找到分镜 {scene_id}")
+            latest_target.template = "code_motion"
+            latest_target.motion_code = res["motion_code"]
+            latest_target.motion_concept = res["motion_concept"]
+            if res["motion_tone"] in ("auto", "light", "dark"):
+                latest_target.motion_tone = res["motion_tone"]
+            save_script(latest, script_path)
+            render_script_preview(latest, pdir / "script_preview.md")
+
+        _log_api(
+            "INFO",
+            "motion_coder",
+            f"已为 {scene_id} 生成专属 60fps 动效代码（{res['attempts']} 轮验证通过）",
+            project=slug,
+            t0=t0,
+            detail={"scene_id": scene_id, "concept": res["motion_concept"], "attempts": res["attempts"]},
+        )
+        return jsonify(
+            {
+                "ok": True,
+                "scene_id": scene_id,
+                "motion_concept": res["motion_concept"],
+                "motion_tone": res["motion_tone"],
+                "attempts": res["attempts"],
+                "stats": res["stats"],
+                "project": _project_detail(pdir),
+            }
+        )
+
+    @app.post("/api/projects/<slug>/design-code-motion")
+    def api_design_episode_code_motion(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        script_path = pdir / "script.yaml"
+        if not script_path.is_file():
+            raise ValueError("尚未生成分镜脚本，请先导入素材生成分镜")
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        raw_ids = body.get("scene_ids")
+        scene_ids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else None
+        max_scenes = max(1, min(12, int(body.get("max_scenes") or 6)))
+        sync_audio = _is_truthy(body.get("synthesize_timeline_first", False))
+
+        from factory.motion_coder import design_episode_code_motion
+
+        cfg = _cfg()
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                return design_episode_code_motion(
+                    pdir,
+                    config=cfg,
+                    scene_ids=scene_ids,
+                    max_scenes=max_scenes,
+                    synthesize_timeline_first=sync_audio,
+                    on_progress=lambda cur, tot, msg: emit_progress(cur, tot, msg),
+                    check_cancelled=check_cancel,
+                )
+
+            job = jobs.start_generic_job(
+                slug=slug,
+                kind="ai_director",
+                title=f"AI 专属动效设计 · {slug}",
+                worker=_worker,
+            )
+            return jsonify({"job": job.to_dict()}), 202
+
+        result = design_episode_code_motion(
+            pdir,
+            config=cfg,
+            scene_ids=scene_ids,
+            max_scenes=max_scenes,
+            synthesize_timeline_first=sync_audio,
+        )
+        _log_api("INFO", "motion_coder", f"批量专属动效完成：{result['upgraded_count']}/{result['total_targeted']} 幕", project=slug, t0=t0)
+        return jsonify({"result": result, "project": _project_detail(pdir)})
+
     @app.post("/api/projects/<slug>/ingest-ppt")
     def api_ingest_ppt(slug: str):
         t0 = time.monotonic()

@@ -21,6 +21,7 @@ CONTINUOUS_ANIMATION_TEMPLATES = frozenset(
         "motion_ui_card",
         "motion_matrix",
         "motion_trend",
+        "code_motion",
     }
 )
 

@@ -6,6 +6,7 @@ export const TEMPLATE_GROUPS = [
   {
     label: "极简信息动效 (60fps)",
     options: [
+      ["code_motion", "AI 专属动效代码 (code_motion)"],
       ["motion_metaphor", "视觉隐喻剧场 (撞墙/节点流/阶梯)"],
       ["motion_ui_card", "真实 UI 交互卡 (篡改/公告/证言)"],
       ["motion_matrix", "象形数量矩阵爆发 (1→N)"],

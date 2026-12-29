@@ -1114,6 +1114,31 @@ function renderSceneForm() {
             </select>
           </label>
         </div>`;
+    } else if (sc.template === "code_motion") {
+      const curTone = sc.motion_tone || "auto";
+      templateFieldsHtml = `
+        <div class="form-grid-2">
+          <label class="field-stack">
+            <span>画布明暗情绪</span>
+            <select data-sc-field="motion_tone">
+              <option value="auto" ${curTone === "auto" ? "selected" : ""}>自动交替</option>
+              <option value="light" ${curTone === "light" ? "selected" : ""}>暖石纸底（亮场）</option>
+              <option value="dark" ${curTone === "dark" ? "selected" : ""}>炭黑转折（暗场）</option>
+            </select>
+          </label>
+          <div class="field-stack" style="justify-content:flex-end;">
+            <span>AI 专属动效设计师（60fps 弹簧沙箱）</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-gen-motion-code">✨ AI 重新生成本幕专属动效</button>
+          </div>
+        </div>
+        <label class="field-stack">
+          <span>视觉隐喻构思（可选，告诉 AI 这幕想画什么画面）</span>
+          <input data-sc-field="motion_concept" type="text" placeholder="例如：光刻机多面镜片折射光束聚焦到 3nm 晶圆..." value="${esc(sc.motion_concept || "")}" />
+        </label>
+        <details style="margin-top:6px;">
+          <summary class="muted" style="cursor:pointer;font-size:12.5px;">展开查看 / 微调本幕动效代码 (render(ctx, M))</summary>
+          <textarea data-sc-field="motion_code" rows="9" class="mono" style="margin-top:6px;font-size:12px;line-height:1.45;" placeholder="M.headline(M.scene.title); ...">${esc(sc.motion_code || "")}</textarea>
+        </details>`;
     } else if (["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template)) {
       const curTone = sc.motion_tone || "auto";
       const curVariant = sc.motion_variant || "";
@@ -1164,6 +1189,14 @@ function renderSceneForm() {
         <div class="form-grid-2">
           <label class="field-stack"><span>左栏标题</span><input data-sc-field="left_title" type="text" value="${esc(sc.left_title)}" /></label>
           <label class="field-stack"><span>右栏标题</span><input data-sc-field="right_title" type="text" value="${esc(sc.right_title)}" /></label>
+        </div>`;
+    }
+
+    if (sc.template !== "slide_deck" && sc.template !== "code_motion") {
+      templateFieldsHtml += `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px;padding:8px 12px;border-radius:10px;background:rgba(168,68,53,0.06);border:1px solid rgba(168,68,53,0.16);">
+          <span style="font-size:12.5px;color:var(--text-muted);">想让这一幕摆脱通用模板，长出贴合主题的专属动效？</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-gen-motion-code">✨ AI 定制本幕专属动效</button>
         </div>`;
     }
 
@@ -1383,6 +1416,34 @@ function renderSceneForm() {
       refreshPreview();
     });
   });
+  container.querySelector("#btn-gen-motion-code")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!state.activeSlug || !sc?.id) return;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "AI 正在编写并验证 60fps 动效...";
+    try {
+      if (state.dirty) await saveCurrentScript(true);
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/scenes/${encodeURIComponent(sc.id)}/generate-motion-code`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ concept_hint: sc.motion_concept || "" }),
+      });
+      if (res.project) {
+        state.project = res.project;
+        if (res.project.script) state.script = structuredClone(res.project.script);
+      }
+      renderSceneOutline();
+      renderSceneForm();
+      refreshPreview();
+      showToast(`本幕专属动效已生成并通过三帧动态验收（${res.attempts || 1} 轮）`, "ok");
+    } catch (err) {
+      showToast(err.message || "AI 动效生成失败", "err");
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
+
   container.querySelector("#btn-add-item")?.addEventListener("click", () => {
     sc.items = sc.items || [];
     sc.items.push({ title: "新要点", detail: "", badge: String(sc.items.length + 1).padStart(2, "0"), value: "", icon: "" });
@@ -1465,6 +1526,14 @@ function renderSceneForm() {
   });
   container.querySelector("#btn-add-beat")?.addEventListener("click", () => {
     const nextNum = (sc.beats?.length || 0) + 1;
+    if (sc.template !== "slide_deck" && sc.template !== "code_motion") {
+      templateFieldsHtml += `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px;padding:8px 12px;border-radius:10px;background:rgba(168,68,53,0.06);border:1px solid rgba(168,68,53,0.16);">
+          <span style="font-size:12.5px;color:var(--text-muted);">想让这一幕摆脱通用模板，长出贴合主题的专属动效？</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-gen-motion-code">✨ AI 定制本幕专属动效</button>
+        </div>`;
+    }
+
     const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "summary"].includes(sc.template);
     sc.beats.push({
       id: `b${String(nextNum).padStart(2, "0")}`,

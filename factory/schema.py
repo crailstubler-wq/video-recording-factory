@@ -29,6 +29,7 @@ TemplateType = Literal[
     "motion_ui_card",
     "motion_matrix",
     "motion_trend",
+    "code_motion",
     "summary",
 ]
 AspectRatioType = Literal["16:9", "9:16", "3:4"]
@@ -200,6 +201,8 @@ class Scene(BaseModel):
     motion_tone: Literal["auto", "light", "dark"] = "auto"
     motion_variant: str = ""
     motion_spec: Optional[Dict[str, Any]] = None
+    motion_concept: str = ""
+    motion_code: str = ""
     # comparison fields
     left_title: str = "传统方案"
     right_title: str = "优化方案"
@@ -231,6 +234,8 @@ class Scene(BaseModel):
         "morph_suffix",
         "cutaway_preset",
         "motion_variant",
+        "motion_concept",
+        "motion_code",
         mode="before",
     )
     @classmethod

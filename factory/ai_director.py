@@ -47,6 +47,7 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "motion_ui_card",
     "motion_matrix",
     "motion_trend",
+    "code_motion",
     "summary",
 }
 _ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
@@ -501,6 +502,23 @@ def _sanitize_ai_scenes(
                     sc.pop("motion_spec", None)
             else:
                 sc.pop("motion_spec", None)
+        if "motion_concept" in sc:
+            sc["motion_concept"] = str(sc.get("motion_concept") or "").strip()[:200]
+        if "motion_code" in sc:
+            raw_code = str(sc.get("motion_code") or "").strip()
+            if raw_code:
+                from factory.motion_coder import validate_motion_code
+
+                if validate_motion_code(raw_code):
+                    sc.pop("motion_code", None)
+                    if sc.get("template") == "code_motion":
+                        sc["template"] = "motion_metaphor"
+                else:
+                    sc["motion_code"] = raw_code
+            else:
+                sc.pop("motion_code", None)
+                if sc.get("template") == "code_motion":
+                    sc["template"] = "motion_metaphor"
         if "excerpt_source" in sc:
             sc["excerpt_source"] = str(sc.get("excerpt_source") or "").strip()[:160]
         if "excerpt_highlights" in sc:

@@ -822,6 +822,7 @@
       case "motion_ui_card":
       case "motion_matrix":
       case "motion_trend":
+      case "code_motion":
         return `
           <div class="motion-stage-wrap">
             <canvas id="motion-stage-canvas"></canvas>
@@ -919,7 +920,7 @@
     let overflowPx = 0;
     let subtitleOverlap = false;
     const isFullDeck = sc.template === "slide_deck" && sc.framing === "full";
-    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template);
+    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "code_motion"].includes(sc.template);
 
     if (sc.template !== "slide_deck" && !isMotionCanvas) {
       const inner = canvas.querySelector(".scene-fit-inner") || canvas;
@@ -1017,7 +1018,7 @@
 
     const canvas = document.getElementById("scene-canvas");
     const isSlideDeck = sceneData.template === "slide_deck";
-    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sceneData.template);
+    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "code_motion"].includes(sceneData.template);
     const isFullDeck = isSlideDeck && sceneData.framing === "full";
     canvas.className = isSlideDeck ? (isFullDeck ? "deck-full" : "deck-safe") : "";
     document.body.classList.toggle("is-slide-deck", isSlideDeck);
@@ -1332,7 +1333,7 @@
     }
 
     // Render 60fps Analytical Spring-Physics Editorial Motion Canvas
-    if (["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template) && window.MotionEngine) {
+    if (["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "code_motion"].includes(sc.template) && window.MotionEngine) {
       const mc = document.getElementById("motion-stage-canvas");
       if (mc) {
         const cw = Math.max(160, Math.round(state.cfg.width || 1080));
@@ -1606,7 +1607,7 @@
       // Smooth 140ms subtitle fade-in/out for liquid 60fps editorial motion feel
       const isMotionFeel =
         state.cfg.theme === "editorial-motion" ||
-        ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template);
+        ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "code_motion"].includes(sc.template);
       if (isMotionFeel) {
         const fadeIn = clamp((localMs - activeSub.local_start_ms) / 140, 0, 1);
         const fadeOut = clamp((activeSub.local_end_ms - localMs) / 120, 0, 1);
