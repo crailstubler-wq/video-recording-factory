@@ -150,6 +150,21 @@ class TestDirectorPlanWebWorkflow(unittest.TestCase):
             self.assertEqual(sc0["template"], "code_motion")
             self.assertIn("M.headline", sc0["motion_code"])
 
+            # 6. Verify async=True paths return 202 with top-level task id/status and succeed
+            import time
+            with patch("factory.director_plan._call_llm_text", return_value=SAMPLE_PLAN_JSON):
+                r_async = client.post("/api/projects/plan-demo/director-plan", json={"brief": "异步策划", "async": True})
+                self.assertEqual(r_async.status_code, 202, r_async.get_data(as_text=True))
+                job_data = r_async.get_json()
+                self.assertIn("id", job_data)
+                self.assertIn("status", job_data)
+                for _ in range(40):
+                    st = client.get(f"/api/tasks/{job_data['id']}").get_json()
+                    if st["status"] in ("succeeded", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["status"], "succeeded", st)
+
 
 if __name__ == "__main__":
     unittest.main()

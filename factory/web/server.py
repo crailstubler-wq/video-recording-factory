@@ -2202,23 +2202,29 @@ def create_app(
         cfg = _cfg()
         if _wants_async(body):
             def _worker(emit_progress, check_cancel):
+                def _on_prog(cur: int, tot: int, msg: str) -> None:
+                    pct = int(round((cur / max(1, tot)) * 95))
+                    emit_progress(max(5, pct), "生成专属动效", msg, step=cur)
+
                 return design_episode_code_motion(
                     pdir,
                     config=cfg,
                     scene_ids=scene_ids,
                     max_scenes=max_scenes,
                     synthesize_timeline_first=sync_audio,
-                    on_progress=lambda cur, tot, msg: emit_progress(cur, tot, msg),
+                    on_progress=_on_prog,
                     check_cancelled=check_cancel,
                 )
 
-            job = jobs.start_generic_job(
-                slug=slug,
-                kind="ai_director",
-                title=f"AI 专属动效设计 · {slug}",
-                worker=_worker,
+            task = jobs.submit_task(
+                "ai_director",
+                slug,
+                f"AI 专属动效设计 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=max_scenes,
             )
-            return jsonify({"job": job.to_dict()}), 202
+            return jsonify(task), 202
 
         result = design_episode_code_motion(
             pdir,
@@ -2260,7 +2266,7 @@ def create_app(
         if _wants_async(body):
             def _worker(emit_progress, check_cancel):
                 check_cancel()
-                emit_progress(0, 2, "正在通读素材并构思反常识钩子与每幕视觉隐喻...")
+                emit_progress(20, "策划剧本与隐喻", "正在通读素材并构思反常识钩子与每幕视觉隐喻...", step=1)
                 plan = generate_director_plan(
                     pdir,
                     config=cfg,
@@ -2270,16 +2276,18 @@ def create_app(
                     theme=theme,
                     fps=fps,
                 )
-                emit_progress(2, 2, f"策划案已生成（共 {len(plan['scenes'])} 幕），请审核确认")
+                emit_progress(100, "策划完成", f"策划案已生成（共 {len(plan['scenes'])} 幕），请审核确认", step=2)
                 return {"scene_count": len(plan["scenes"]), "title": plan["title"]}
 
-            job = jobs.start_generic_job(
-                slug=slug,
-                kind="ai_director",
-                title=f"制片智能体策划 · {slug}",
-                worker=_worker,
+            task = jobs.submit_task(
+                "ai_director",
+                slug,
+                f"制片智能体策划 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=2,
             )
-            return jsonify({"job": job.to_dict()}), 202
+            return jsonify(task), 202
 
         plan = generate_director_plan(
             pdir,
@@ -2319,18 +2327,20 @@ def create_app(
         if _wants_async(body):
             def _worker(emit_progress, check_cancel):
                 check_cancel()
-                emit_progress(0, 2, "制片智能体正在按你的意见调整剧本与视觉隐喻...")
+                emit_progress(25, "按意见重调策划", "制片智能体正在按你的意见调整剧本与视觉隐喻...", step=1)
                 plan = revise_director_plan(pdir, config=cfg, feedback=feedback, current_plan=cur_plan)
-                emit_progress(2, 2, f"策划案已按意见更新（共 {len(plan['scenes'])} 幕）")
+                emit_progress(100, "调整完成", f"策划案已按意见更新（共 {len(plan['scenes'])} 幕）", step=2)
                 return {"scene_count": len(plan["scenes"]), "title": plan["title"]}
 
-            job = jobs.start_generic_job(
-                slug=slug,
-                kind="ai_director",
-                title=f"调整制片策划案 · {slug}",
-                worker=_worker,
+            task = jobs.submit_task(
+                "ai_director",
+                slug,
+                f"调整制片策划案 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=2,
             )
-            return jsonify({"job": job.to_dict()}), 202
+            return jsonify(task), 202
 
         plan = revise_director_plan(pdir, config=cfg, feedback=feedback, current_plan=cur_plan)
         _log_api("INFO", "director_plan", f"已按用户意见调整策划案（{len(plan['scenes'])} 幕）", project=slug, t0=t0)
@@ -2358,6 +2368,10 @@ def create_app(
         cfg = _cfg()
         if _wants_async(body):
             def _worker(emit_progress, check_cancel):
+                def _on_prog(cur: int, tot: int, msg: str) -> None:
+                    pct = int(round((cur / max(1, tot)) * 95))
+                    emit_progress(max(5, pct), "制作 60fps 动效", msg, step=cur)
+
                 return commit_director_plan(
                     pdir,
                     config=cfg,
@@ -2369,17 +2383,19 @@ def create_app(
                     synthesize_audio=synth_audio,
                     generate_code=gen_code,
                     verify_in_browser=verify_browser,
-                    on_progress=lambda c, t, m: emit_progress(c, t, m),
+                    on_progress=_on_prog,
                     check_cancelled=check_cancel,
                 )
 
-            job = jobs.start_generic_job(
-                slug=slug,
-                kind="ai_director",
-                title=f"制片智能体生成 60fps 专属动效 · {slug}",
-                worker=_worker,
+            task = jobs.submit_task(
+                "ai_director",
+                slug,
+                f"制片智能体生成 60fps 专属动效 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=max(2, len((raw_plan or {}).get("scenes") or []) + 1),
             )
-            return jsonify({"job": job.to_dict()}), 202
+            return jsonify(task), 202
 
         result = commit_director_plan(
             pdir,
