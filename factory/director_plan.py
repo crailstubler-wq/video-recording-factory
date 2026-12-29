@@ -302,6 +302,34 @@ def revise_director_plan(
     return updated
 
 
+def _parse_tts_spec(raw_profile: str, speed: float = 1.04) -> Dict[str, Any]:
+    """Normalize composite UI voice keys like 'volc:<speaker>' or 'qwen:<voice>' into TTSOptions dict."""
+    val = str(raw_profile or "draft").strip() or "draft"
+    if val.startswith("volc:"):
+        voice = val[len("volc:"):].strip()
+        res_id = "seed-tts-3.0" if "_v3_" in voice or "uranus" in voice else "seed-tts-2.0"
+        return {
+            "profile": "pro",
+            "provider": "volcengine",
+            "voice": voice,
+            "resource_id": res_id,
+            "speed": speed,
+        }
+    if val.startswith("qwen:"):
+        voice = val[len("qwen:"):].strip()
+        return {
+            "profile": "qwen",
+            "provider": "qwen",
+            "voice": voice,
+            "resource_id": "",
+            "speed": speed,
+        }
+    if val.startswith("clone:"):
+        alias = val[len("clone:"):].strip() or "my-voice"
+        return {"profile": alias, "speed": speed}
+    return {"profile": val, "speed": speed}
+
+
 def commit_director_plan(
     project_dir: Path,
     *,
@@ -361,7 +389,7 @@ def commit_director_plan(
                 "bgm_volume": max(0.0, min(0.5, float(bgm_volume))),
                 "sfx": bool(sfx),
                 "target_duration_sec": clean_plan.get("target_duration_sec"),
-                "tts": {"profile": tts_profile, "speed": 1.04},
+                "tts": _parse_tts_spec(tts_profile, speed=1.04),
             },
             "scenes": script_scenes,
         }

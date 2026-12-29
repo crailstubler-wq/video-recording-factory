@@ -74,6 +74,22 @@ SAMPLE_MOTION_REPLY = json.dumps(
 
 
 class TestDirectorPlanWebWorkflow(unittest.TestCase):
+    def test_parse_composite_voice_keys(self):
+        from factory.director_plan import _parse_tts_spec
+
+        v = _parse_tts_spec("volc:multi_male_m191_v3_uranus_bigtts")
+        self.assertEqual(v["profile"], "pro")
+        self.assertEqual(v["provider"], "volcengine")
+        self.assertEqual(v["voice"], "multi_male_m191_v3_uranus_bigtts")
+        self.assertEqual(v["resource_id"], "seed-tts-3.0")
+
+        q = _parse_tts_spec("qwen:Ethan")
+        self.assertEqual(q["profile"], "qwen")
+        self.assertEqual(q["voice"], "Ethan")
+
+        c = _parse_tts_spec("clone:my-voice")
+        self.assertEqual(c["profile"], "my-voice")
+
     def test_generate_edit_revise_and_commit_director_plan_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
