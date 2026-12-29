@@ -97,3 +97,25 @@
   --code-bg: #05101d;
   --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, "PingFang SC", monospace;
 }
+
+.theme-editorial-motion {
+  --bg-primary: #eae6de;
+  --bg-secondary: #eae6de;
+  --paper-elevated: #fbf9f5;
+  --card-bg: transparent;
+  --card-active-bg: rgba(168, 68, 53, 0.08);
+  --card-border: rgba(34, 32, 30, 0.12);
+  --rule-strong: #22201e;
+  --rule-subtle: rgba(34, 32, 30, 0.12);
+  --accent: #a84435;
+  --accent-strong: #8c3428;
+  --accent-glow: rgba(168, 68, 53, 0.12);
+  --accent-soft: rgba(168, 68, 53, 0.10);
+  --text-primary: #22201e;
+  --text-secondary: #5a544c;
+  --text-muted: #7b746a;
+  --sub-bg: transparent;
+  --sub-text: #24211e;
+  --sub-border: transparent;
+  --code-bg: #1d1c1a;
+}

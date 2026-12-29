@@ -25,10 +25,14 @@ TemplateType = Literal[
     "metric_chart",
     "keyword_morph",
     "cutaway_3d",
+    "motion_metaphor",
+    "motion_ui_card",
+    "motion_matrix",
+    "motion_trend",
     "summary",
 ]
-AspectRatioType = Literal["16:9", "9:16"]
-ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper", "blueprint-tech"]
+AspectRatioType = Literal["16:9", "9:16", "3:4"]
+ThemeType = Literal["tech-dark", "biz-light", "warm-paper", "editorial-paper", "blueprint-tech", "editorial-motion"]
 BgmPresetType = Literal["none", "warm-piano", "tech-pulse", "minimal-doc"]
 ProductionTierType = Literal["custom", "express", "preview"]
 TransitionType = Literal["fade", "push", "cover", "wipe", "zoom", "none"]
@@ -75,7 +79,11 @@ class ScriptMeta(BaseModel):
 
     @property
     def dimensions(self) -> Tuple[int, int]:
-        return (1920, 1080) if self.aspect_ratio == "16:9" else (1080, 1920)
+        if self.aspect_ratio == "16:9":
+            return (1920, 1080)
+        if self.aspect_ratio == "3:4":
+            return (1080, 1440)
+        return (1080, 1920)
 
 
 class SpotlightRect(BaseModel):
@@ -188,6 +196,10 @@ class Scene(BaseModel):
     cutaway_preset: str = ""
     cutaway_stage: Optional[int] = Field(default=None, ge=1, le=5)
     cutaway_spec: Optional[Dict[str, Any]] = None
+    # editorial-motion (60fps Spring-Physics Minimal Infographic) fields
+    motion_tone: Literal["auto", "light", "dark"] = "auto"
+    motion_variant: str = ""
+    motion_spec: Optional[Dict[str, Any]] = None
     # comparison fields
     left_title: str = "传统方案"
     right_title: str = "优化方案"
@@ -218,6 +230,7 @@ class Scene(BaseModel):
         "morph_to",
         "morph_suffix",
         "cutaway_preset",
+        "motion_variant",
         mode="before",
     )
     @classmethod

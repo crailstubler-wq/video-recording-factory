@@ -21,6 +21,7 @@ class TestPhaseCSkillMatrix(unittest.TestCase):
             "ppt-lecture",
             "knowledge-explainer",
             "editorial-science",
+            "editorial-motion",
             "social-short",
             "exec-briefing",
             "tech-architecture",

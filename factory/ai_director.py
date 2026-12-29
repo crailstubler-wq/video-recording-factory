@@ -16,7 +16,7 @@ from PIL import Image
 from factory.ai_polish import POLISH_STYLES, _call_llm_text, _extract_json_object
 from factory.config import FactoryConfig
 from factory.doc_digest import build_structured_source_digest
-from factory.ingest import DOC_EXTS, IMG_EXTS, extract_text_from_file, ingest_project_inputs
+from factory.ingest import DOC_EXTS, IMG_EXTS, extract_docx_images, extract_text_from_file, ingest_project_inputs
 from factory.preview import render_script_preview
 from factory.project_manifest import clear_narration_lock, record_skill_execution, refresh_project_manifest
 from factory.schema import (
@@ -43,12 +43,56 @@ ALLOWED_DIRECTOR_TEMPLATES = {
     "metric_chart",
     "keyword_morph",
     "cutaway_3d",
+    "motion_metaphor",
+    "motion_ui_card",
+    "motion_matrix",
+    "motion_trend",
     "summary",
 }
 _ALLOWED_BGM_PRESETS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
 _ICON_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _CUTAWAY_PRESET_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 _CUTAWAY_SPEC_KEYS = ("shell_label", "peel_from", "peel_to", "camera", "nodes", "flows")
+_MOTION_TONES = {"auto", "light", "dark"}
+_MOTION_VARIANTS = {
+    "wall_bypass",
+    "bridge_flow",
+    "ladder_steps",
+    "tamper_diff",
+    "announcement",
+    "social_quote",
+    "combo",
+    "line",
+    "big_number",
+}
+_MOTION_SPEC_KEYS = {
+    "wall_label",
+    "blocked_label",
+    "target_label",
+    "bypass_label",
+    "pass_label",
+    "outcome_label",
+    "card_title",
+    "card_meta",
+    "stamp_prefix",
+    "stamp_word",
+    "before_text",
+    "after_text",
+    "action_label",
+    "result_label",
+    "quote",
+    "summary_bar",
+    "dot_count",
+    "from_count",
+    "to_count",
+    "unit",
+    "from_label",
+    "to_label",
+    "footnote",
+    "domino_count",
+    "domino_label",
+    "domino_start_ms",
+}
 
 _script_locks_guard = threading.Lock()
 _script_locks: WeakValueDictionary[Path, threading.RLock] = WeakValueDictionary()
@@ -88,6 +132,10 @@ def _collect_inputs(project_dir: Path) -> Tuple[List[Tuple[str, str]], List[Dict
     inputs_dir = project_dir / "inputs"
     if not inputs_dir.exists():
         raise ValueError(f"未找到素材目录: {inputs_dir}")
+    # Ensure embedded .docx images are extracted before collecting assets
+    for docx_file in sorted(inputs_dir.rglob("*.docx")):
+        if docx_file.is_file() and not any(part.startswith(".") for part in docx_file.relative_to(inputs_dir).parts):
+            extract_docx_images(docx_file, inputs_dir)
     docs: List[Tuple[str, str]] = []
     images: List[Dict[str, str]] = []
 
@@ -169,7 +217,11 @@ def _build_director_prompt(
 1. **彻底分离“画面视觉文字”与“口播讲解台词”**：
    - 画面标题/要点卡/流程节点/对比表格必须极度精炼（每条标题 4~12 字，detail ≤ 24 字），绝不把大段文档直接糊到屏幕上；
    - 口播台词（beats[].lines[].text）必须像真人对着屏幕自然讲解，每条短句控制在 10~24 个汉字，便于底部字幕单行清晰呈现与采样级同步。
-2. **智能选用全部 14 类动态图文模板**（根据内容语义灵活组合，不要全篇都用 bullets）：
+2. **智能选用全部 18 类动态图文模板（强制视觉多样性：纯文字卡 bullets/summary/section 占比不超过 30%，优先使用极简弹簧动效与数据可视化！）**：
+   - `motion_metaphor`（强推·机制/攻防/系统链路）：极简物理弹簧隐喻动效（motion_tone: "light"|"dark", motion_variant: "wall_bypass" 撞墙弹回与穿墙突破 | "bridge_flow" 极简无框节点流光 | "ladder_steps" 阶梯跃迁；motion_spec 可填 {{wall_label, blocked_label, target_label, bypass_label, pass_label, outcome_label}}，items 填步骤节点）
+   - `motion_ui_card`（强推·公告/篡改/对话/证言）：真实 UI 卡片微动效（motion_tone: "light"|"dark", motion_variant: "tamper_diff" 红线划除篡改+鼠标点击 | "announcement" 公告逐词显现盖章 | "social_quote" 社媒证言卡+底部实体圆点；motion_spec 可填 {{card_title, card_meta, stamp_prefix, stamp_word, before_text, after_text, action_label, result_label, quote, summary_bar, dot_count}}）
+   - `motion_matrix`（强推·数量级暴增/比例对比）：孤点裂变象形矩阵 + 指数飙升弧线 + 口径退淡提示（motion_tone: "light"|"dark", chart_unit, motion_spec: {{from_count, to_count, unit, from_label, to_label, footnote}}）
+   - `motion_trend`（强推·时间序列营收/增速/拐点）：亮/暗双场极简柱状 + 同比折线 + 连降/连涨多米诺块（motion_tone: "dark"|"light", chart_unit, chart_max, items: [{{title, value, detail: "含%同比如 -8.0%"}}], motion_spec: {{domino_count, domino_label, footnote}}）
    - `hero`：开场封面（tag, title, subtitle, 可选 icon）
    - `section`：大章节过渡（chapter_number, title, subtitle, chapters, 可选 icon）
    - `bullets`：递进要点卡（title, items: [{{title, detail, badge, icon}}]，每个 beat 通过 reveal_index=0,1,2... 逐条弹出）
@@ -182,7 +234,7 @@ def _build_director_prompt(
    - `quote_excerpt`：原文真迹微距（title, tag, quote: 原文摘录 1~3 句, excerpt_source: 来源标题/页码, excerpt_highlights: 1~3 个随口播逐段高亮的原句片段, beats 按 reveal_index=0,1,2 触发划线）
    - `metric_chart`：动态数据柱状图（title, chart_unit, chart_max, items: [{{title, value, detail, badge, icon}}]，beats 按 reveal_index 逐项增长动画）
    - `keyword_morph`：同位词替换转折（title, morph_prefix, morph_from, morph_to, morph_suffix, subtitle, 保留上下文稳态仅高亮替换核心词）
-   - `cutaway_3d`：3D 剖面原理动画（cutaway_preset: "ac_heat_pump" | "jet_engine" | "heart_circulation" | "mechanical_watch" | "chip_transistor" | "custom", cutaway_stage: 1..5, cutaway_spec: 自定义 3D 剖面 {{shell_label, nodes[], flows[]}}, items: 标注卡片）
+   - `cutaway_3d`：3D 剖面原理动画（**仅限实体机械/物理/生物结构**如空调/发动机/心脏/手表/芯片，软件或网络攻防链路严禁使用 cutaway_3d，请改用 motion_metaphor！cutaway_preset: "ac_heat_pump" | "jet_engine" | "heart_circulation" | "mechanical_watch" | "chip_transistor" | "custom", cutaway_stage: 1..5, cutaway_spec, items）
    - `summary`：关键数据/行动总结（title, items: [{{value, title, detail, icon}}]，beats）
    - 可选 `icon` 图标键（简洁几何图标）：`brain, cpu, shield, lock, database, bolt, warning, chart, layers, spark, search, check, clock, book, code, target, globe, link, eye, rocket`
 3. **证据引用与事实核验**：
@@ -421,6 +473,34 @@ def _sanitize_ai_scenes(
                     sc.pop("cutaway_spec", None)
             else:
                 sc.pop("cutaway_spec", None)
+        if "motion_tone" in sc:
+            mt = str(sc.get("motion_tone") or "auto").strip().lower()
+            sc["motion_tone"] = mt if mt in _MOTION_TONES else "auto"
+        if "motion_variant" in sc:
+            mv = str(sc.get("motion_variant") or "").strip().lower()
+            if mv in _MOTION_VARIANTS:
+                sc["motion_variant"] = mv
+            else:
+                sc.pop("motion_variant", None)
+        if "motion_spec" in sc:
+            raw_mspec = sc.get("motion_spec")
+            if isinstance(raw_mspec, dict):
+                clean_mspec: Dict[str, Any] = {}
+                for k, v in raw_mspec.items():
+                    if k not in _MOTION_SPEC_KEYS or v is None:
+                        continue
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        clean_mspec[k] = v
+                    else:
+                        sval = str(v).strip()[:160]
+                        if sval:
+                            clean_mspec[k] = sval
+                if clean_mspec:
+                    sc["motion_spec"] = clean_mspec
+                else:
+                    sc.pop("motion_spec", None)
+            else:
+                sc.pop("motion_spec", None)
         if "excerpt_source" in sc:
             sc["excerpt_source"] = str(sc.get("excerpt_source") or "").strip()[:160]
         if "excerpt_highlights" in sc:
@@ -459,6 +539,7 @@ def prepare_ai_script_from_inputs(
     target_duration_sec: Optional[int] = None,
     bgm: str = "none",
     sfx: bool = False,
+    fps: Optional[int] = None,
 ) -> PreparedDirectorScript:
     """Prepare AI-generated script and metadata without writing project files."""
     project_dir = Path(project_dir).resolve()
@@ -500,13 +581,14 @@ def prepare_ai_script_from_inputs(
     title = str(parsed.get("title") or project_dir.name).strip() or project_dir.name
     subtitle = str(parsed.get("subtitle") or "").strip()
 
+    eff_fps = int(fps) if fps in (24, 25, 30, 40, 48, 50, 60) else (60 if theme == "editorial-motion" else 30)
     script = VideoScript.model_validate(
         {
             "meta": {
                 "title": title,
                 "subtitle": subtitle,
                 "aspect_ratio": aspect_ratio,
-                "fps": 30,
+                "fps": eff_fps,
                 "theme": theme,
                 "bgm": eff_bgm,
                 "sfx": eff_sfx,
@@ -597,6 +679,7 @@ def generate_ai_script_from_inputs(
     target_duration_sec: Optional[int] = None,
     bgm: str = "none",
     sfx: bool = False,
+    fps: Optional[int] = None,
 ) -> VideoScript:
     """Generate and publish a script for callers that own the project."""
     project_dir = Path(project_dir).resolve()
@@ -612,6 +695,7 @@ def generate_ai_script_from_inputs(
         target_duration_sec=target_duration_sec,
         bgm=bgm,
         sfx=sfx,
+        fps=fps,
     )
     with script_write_lock(project_dir):
         publish_ai_script(project_dir, prepared, config=config, style=style)

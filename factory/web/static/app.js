@@ -1114,6 +1114,51 @@ function renderSceneForm() {
             </select>
           </label>
         </div>`;
+    } else if (["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template)) {
+      const curTone = sc.motion_tone || "auto";
+      const curVariant = sc.motion_variant || "";
+      const variantOptions =
+        sc.template === "motion_metaphor"
+          ? [
+              ["wall_bypass", "撞墙弹回与穿墙突破 (wall_bypass)"],
+              ["bridge_flow", "极简无框节点流光 (bridge_flow)"],
+              ["ladder_steps", "阶梯跃迁攀升 (ladder_steps)"],
+            ]
+          : sc.template === "motion_ui_card"
+            ? [
+                ["tamper_diff", "红线划除篡改 + 鼠标点击 (tamper_diff)"],
+                ["announcement", "公告逐词显现 + 盖章 (announcement)"],
+                ["social_quote", "社媒证言卡 + 人像圆点 (social_quote)"],
+              ]
+            : sc.template === "motion_trend"
+              ? [
+                  ["combo", "营收柱状 + 同比折线 + 多米诺 (combo)"],
+                  ["line", "指数趋势曲线 (line)"],
+                  ["big_number", "滚动大数字冲击 (big_number)"],
+                ]
+              : [["", "孤点裂变象形矩阵 + 飙升弧线"]];
+      templateFieldsHtml = `
+        <div class="form-grid-2">
+          <label class="field-stack">
+            <span>画布明暗情绪</span>
+            <select data-sc-field="motion_tone">
+              <option value="auto" ${curTone === "auto" ? "selected" : ""}>自动交替</option>
+              <option value="light" ${curTone === "light" ? "selected" : ""}>暖石纸底（亮场）</option>
+              <option value="dark" ${curTone === "dark" ? "selected" : ""}>炭黑转折（暗场）</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>动效形态</span>
+            <select data-sc-field="motion_variant">
+              ${variantOptions.map(([val, lbl]) => `<option value="${esc(val)}" ${curVariant === val ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+            </select>
+          </label>
+        </div>
+        ${sc.template === "motion_matrix" || sc.template === "motion_trend" ? `
+        <div class="form-grid-2">
+          <label class="field-stack"><span>数值单位（如 家 / 亿元）</span><input data-sc-field="chart_unit" type="text" value="${esc(sc.chart_unit)}" /></label>
+          <label class="field-stack"><span>最大值上限（可选）</span><input data-sc-field="chart_max" type="number" step="any" value="${esc(sc.chart_max ?? "")}" /></label>
+        </div>` : ""}`;
     } else if (sc.template === "comparison") {
       templateFieldsHtml = `
         <div class="form-grid-2">
@@ -1122,7 +1167,7 @@ function renderSceneForm() {
         </div>`;
     }
 
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "summary"].includes(sc.template);
     const itemsHtml = showItems
       ? `
         <div class="sub-card">
@@ -1420,7 +1465,7 @@ function renderSceneForm() {
   });
   container.querySelector("#btn-add-beat")?.addEventListener("click", () => {
     const nextNum = (sc.beats?.length || 0) + 1;
-    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "summary"].includes(sc.template);
+    const showItems = ["bullets", "split_media", "flow", "timeline", "cause_chain", "metric_chart", "cutaway_3d", "motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend", "summary"].includes(sc.template);
     sc.beats.push({
       id: `b${String(nextNum).padStart(2, "0")}`,
       reveal_index: showItems ? Math.min(nextNum - 1, Math.max(0, (sc.items || []).length - 1)) : null,
@@ -3050,6 +3095,9 @@ function openProjectSettingsDialog() {
   $("ps-theme-wrap").hidden = isPptProject(p);
   $("ps-theme-select").value = meta.theme || lc.theme || "auto";
   $("ps-aspect-select").value = meta.aspect_ratio || lc.aspect_ratio || "16:9";
+  if ($("ps-fps-select")) {
+    $("ps-fps-select").value = String(meta.fps || lc.fps || (meta.theme === "editorial-motion" ? 60 : 30));
+  }
   const dur = meta.target_duration_sec ?? lc.target_duration_sec;
   const durationSelect = $("ps-duration-select");
   durationSelect.querySelector("[data-current-duration]")?.remove();
@@ -3419,6 +3467,7 @@ function bindEvents() {
     const chosenSkill = $("ps-skill-select").value || "auto";
     const patch = {
       aspect_ratio: $("ps-aspect-select").value,
+      fps: $("ps-fps-select") ? Number($("ps-fps-select").value) : 30,
       target_duration_sec: rawDur ? Number(rawDur) : null,
       bgm: $("ps-bgm-select").value,
       sfx: Boolean($("ps-sfx-toggle").checked),

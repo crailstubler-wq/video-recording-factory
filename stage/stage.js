@@ -633,7 +633,10 @@
                 .map((it, idx) => {
                   const num = parsedVals[idx];
                   const pct = clamp((num / maxVal) * 100, 0, 100);
-                  const displayVal = String(it.value || "").trim() || `${num}${unit}`;
+                  const rawVal = String(it.value || "").trim();
+                  const displayVal = rawVal
+                    ? (unit && !rawVal.endsWith(unit) && /^-?\d+(?:\.\d+)?$/.test(rawVal) ? `${rawVal}${unit}` : rawVal)
+                    : `${num}${unit}`;
                   return `
                 <div class="chart-row anim-item" data-idx="${idx}" data-target-pct="${pct.toFixed(2)}">
                   <div class="chart-row-head">
@@ -815,6 +818,16 @@
         `;
       }
 
+      case "motion_metaphor":
+      case "motion_ui_card":
+      case "motion_matrix":
+      case "motion_trend":
+        return `
+          <div class="motion-stage-wrap">
+            <canvas id="motion-stage-canvas"></canvas>
+          </div>
+        `;
+
       case "summary":
       default:
         return `
@@ -840,9 +853,15 @@
     Object.assign(state.cfg, cfg || {});
     state.captionFloorPx = getCaptionFloorPx();
     const body = document.body;
-    body.className = `theme-${state.cfg.theme || "tech-dark"} ${
-      state.cfg.aspect_ratio === "9:16" ? "aspect-9-16" : "aspect-16-9"
-    } ${state.cfg.burn_subtitles === false ? "no-subtitles" : ""}`.trim();
+    const aspectClass =
+      state.cfg.aspect_ratio === "9:16"
+        ? "aspect-9-16"
+        : state.cfg.aspect_ratio === "3:4"
+          ? "aspect-3-4"
+          : "aspect-16-9";
+    body.className = `theme-${state.cfg.theme || "tech-dark"} ${aspectClass} ${
+      state.cfg.burn_subtitles === false ? "no-subtitles" : ""
+    }`.trim();
     body.classList.toggle("safe-deck", state.scene?.template === "slide_deck" && state.scene.framing !== "full");
   };
 
@@ -900,8 +919,9 @@
     let overflowPx = 0;
     let subtitleOverlap = false;
     const isFullDeck = sc.template === "slide_deck" && sc.framing === "full";
+    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template);
 
-    if (sc.template !== "slide_deck") {
+    if (sc.template !== "slide_deck" && !isMotionCanvas) {
       const inner = canvas.querySelector(".scene-fit-inner") || canvas;
       const cRect = canvas.getBoundingClientRect();
       const iRect = inner.getBoundingClientRect();
@@ -920,7 +940,7 @@
           issues.push(`主画布底部与字幕区重叠 ${Math.round(iRect.bottom - bRect.top)}px`);
         }
       }
-    } else if (!isFullDeck && state.cfg.burn_subtitles !== false && band) {
+    } else if (sc.template === "slide_deck" && !isFullDeck && state.cfg.burn_subtitles !== false && band) {
       const cRect = canvas.getBoundingClientRect();
       const bRect = band.getBoundingClientRect();
       if (bRect.height > 0 && cRect.bottom > bRect.top + 2) {
@@ -997,10 +1017,15 @@
 
     const canvas = document.getElementById("scene-canvas");
     const isSlideDeck = sceneData.template === "slide_deck";
+    const isMotionCanvas = ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sceneData.template);
     const isFullDeck = isSlideDeck && sceneData.framing === "full";
     canvas.className = isSlideDeck ? (isFullDeck ? "deck-full" : "deck-safe") : "";
     document.body.classList.toggle("is-slide-deck", isSlideDeck);
+    document.body.classList.toggle("is-motion-canvas", isMotionCanvas);
     document.body.classList.toggle("safe-deck", isSlideDeck && !isFullDeck);
+    if (!isMotionCanvas) {
+      document.body.classList.remove("motion-tone-dark");
+    }
 
     // Keep persistent SVG+SMIL iframe mounted across consecutive slides in the same deck
     const existingSvg = document.getElementById("deck-svg-frame");
@@ -1032,7 +1057,7 @@
     }
 
     const html = buildSceneHTML(sceneData);
-    canvas.innerHTML = sceneData.template === "slide_deck" ? html : `<div class="scene-fit-inner">${html}</div>`;
+    canvas.innerHTML = (sceneData.template === "slide_deck" || isMotionCanvas) ? html : `<div class="scene-fit-inner">${html}</div>`;
     populateQuoteExcerpt(canvas, sceneData);
     populateKeywordMorph(canvas, sceneData);
     hydrateIcons(canvas);
@@ -1306,6 +1331,32 @@
       if (beats.length === 1) maxRevealedIdx = 0;
     }
 
+    // Render 60fps Analytical Spring-Physics Editorial Motion Canvas
+    if (["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template) && window.MotionEngine) {
+      const mc = document.getElementById("motion-stage-canvas");
+      if (mc) {
+        const cw = Math.max(160, Math.round(state.cfg.width || 1080));
+        const ch = Math.max(160, Math.round(state.cfg.height || 1440));
+        if (mc.width !== cw || mc.height !== ch) {
+          mc.width = cw;
+          mc.height = ch;
+        }
+        const mctx = mc.getContext("2d");
+        if (mctx) {
+          const res = window.MotionEngine.render(mctx, {
+            width: cw,
+            height: ch,
+            scene: sc,
+            beats,
+            durationMs: tl.duration_ms || 4000,
+            localMs,
+            theme: state.cfg.theme || "editorial-motion",
+          });
+          document.body.classList.toggle("motion-tone-dark", !!(res && res.dark));
+        }
+      }
+    }
+
     // Render deterministic 3D Studio Cutaway canvas when template is cutaway_3d
     if (sc.template === "cutaway_3d" && window.CutawayEngine) {
       const c = document.getElementById("cutaway-canvas");
@@ -1552,6 +1603,20 @@
       pill.style.display = "inline-block";
       pill.textContent = activeSub.text;
       pill.style.fontSize = "";
+      // Smooth 140ms subtitle fade-in/out for liquid 60fps editorial motion feel
+      const isMotionFeel =
+        state.cfg.theme === "editorial-motion" ||
+        ["motion_metaphor", "motion_ui_card", "motion_matrix", "motion_trend"].includes(sc.template);
+      if (isMotionFeel) {
+        const fadeIn = clamp((localMs - activeSub.local_start_ms) / 140, 0, 1);
+        const fadeOut = clamp((activeSub.local_end_ms - localMs) / 120, 0, 1);
+        const op = Math.min(fadeIn, fadeOut);
+        pill.style.opacity = op.toFixed(3);
+        pill.style.transform = `translateY(${((1 - fadeIn) * 6).toFixed(2)}px)`;
+      } else {
+        pill.style.opacity = "1";
+        pill.style.transform = "";
+      }
       const band = document.getElementById("subtitle-band");
       let size = parseFloat(getComputedStyle(pill).fontSize);
       const fits = () => {

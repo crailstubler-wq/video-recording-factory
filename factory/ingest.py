@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import io
+import re
+import zipfile
 from pathlib import Path
 from typing import List
 
@@ -66,10 +70,60 @@ def extract_text_from_file(path: Path) -> str:
     return ""
 
 
+def extract_docx_images(docx_path: Path, inputs_dir: Path, *, min_dim: int = 80) -> List[Path]:
+    """Extract embedded raster images from a .docx archive into inputs/docx_images/<stem>/."""
+    docx_path = Path(docx_path)
+    if docx_path.suffix.lower() != ".docx" or not docx_path.is_file():
+        return []
+    safe_stem = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "_", docx_path.stem).strip("_") or "docx"
+    out_dir = Path(inputs_dir) / "docx_images" / safe_stem[:40]
+    extracted: List[Path] = []
+    seen_hashes: set[str] = set()
+    try:
+        with zipfile.ZipFile(docx_path, "r") as zf:
+            media_names = sorted(
+                n for n in zf.namelist()
+                if n.startswith("word/media/") and not n.endswith("/")
+            )
+            if not media_names:
+                return []
+            for idx, member in enumerate(media_names, start=1):
+                ext = Path(member).suffix.lower()
+                if ext not in IMG_EXTS:
+                    continue
+                raw = zf.read(member)
+                if len(raw) < 256 or len(raw) > 25 * 1024 * 1024:
+                    continue
+                digest = hashlib.sha256(raw).hexdigest()[:12]
+                if digest in seen_hashes:
+                    continue
+                try:
+                    with Image.open(io.BytesIO(raw)) as im:
+                        w, h = im.size
+                        if w < min_dim or h < min_dim:
+                            continue
+                except Exception:
+                    continue
+                seen_hashes.add(digest)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                dst = out_dir / f"img_{idx:02d}_{digest}{ext}"
+                if not dst.exists():
+                    dst.write_bytes(raw)
+                extracted.append(dst)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    return extracted
+
+
 def ingest_project_inputs(project_dir: Path) -> Path:
     project_dir = Path(project_dir).resolve()
     inputs_dir = project_dir / "inputs"
     inputs_dir.mkdir(parents=True, exist_ok=True)
+
+    # First extract any embedded images from .docx files so they appear in the image asset inventory
+    for item in sorted(inputs_dir.rglob("*.docx")):
+        if item.is_file() and not any(part.startswith(".") for part in item.relative_to(inputs_dir).parts):
+            extract_docx_images(item, inputs_dir)
 
     doc_sections: List[str] = []
     image_rows: List[str] = []

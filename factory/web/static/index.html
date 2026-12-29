@@ -1030,6 +1030,11 @@
               <span class="launch-theme-name">自动匹配</span>
               <span class="launch-theme-sub">按素材自动选风格</span>
             </button>
+            <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="editorial-motion">
+              <span class="launch-theme-swatch swatch-editorial" aria-hidden="true" style="background:linear-gradient(135deg,#EAE6DE 55%,#1D1C1A 55%);"></span>
+              <span class="launch-theme-name">极简动效</span>
+              <span class="launch-theme-sub">3:4 丝滑 · 暖纸暗场</span>
+            </button>
             <button type="button" class="launch-theme-card" role="radio" aria-checked="false" data-launch-theme="editorial-paper">
               <span class="launch-theme-swatch swatch-editorial" aria-hidden="true"></span>
               <span class="launch-theme-name">暖纸杂志</span>
@@ -1063,6 +1068,7 @@
           <div id="launch-aspect-row" class="launch-pill-row" hidden>
             <span class="launch-pill-label">输出画幅</span>
             <div id="launch-aspect-pills" class="launch-pills" role="radiogroup" aria-label="输出画幅">
+              <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-aspect="3:4">3:4 小红书</button>
               <button type="button" class="launch-pill" role="radio" aria-checked="false" data-launch-aspect="9:16">9:16 竖屏</button>
               <button type="button" class="launch-pill is-active" role="radio" aria-checked="true" data-launch-aspect="16:9">16:9 横屏</button>
             </div>
@@ -1154,6 +1160,7 @@
           <span class="launch-label">视觉风格</span>
           <select id="ps-theme-select">
             <option value="auto">自动匹配</option>
+            <option value="editorial-motion">极简动效（暖纸/炭黑双场）</option>
             <option value="editorial-paper">暖纸杂志</option>
             <option value="blueprint-tech">极简蓝图</option>
             <option value="tech-dark">深色科技</option>
@@ -1167,9 +1174,20 @@
             <span class="launch-label">输出画幅</span>
             <select id="ps-aspect-select">
               <option value="16:9">16:9 横屏</option>
-              <option value="9:16">9:16 竖屏</option>
+              <option value="3:4">3:4 小红书竖屏</option>
+              <option value="9:16">9:16 全屏竖屏</option>
             </select>
           </label>
+          <label class="field-stack" for="ps-fps-select">
+            <span class="launch-label">帧率顺滑度</span>
+            <select id="ps-fps-select">
+              <option value="30">30fps 标准</option>
+              <option value="60">60fps 液态丝滑</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="two-col">
           <label class="field-stack" for="ps-duration-select">
             <span class="launch-label">目标时长</span>
             <select id="ps-duration-select">
@@ -1179,9 +1197,6 @@
               <option value="75">75s 深度</option>
             </select>
           </label>
-        </div>
-
-        <div class="two-col">
           <label class="field-stack" for="ps-bgm-select">
             <span class="launch-label">背景音乐 BGM（自动闪避人声）</span>
             <select id="ps-bgm-select">
@@ -1191,6 +1206,9 @@
               <option value="minimal-doc">极简纪实</option>
             </select>
           </label>
+        </div>
+
+        <div class="two-col">
           <label class="field-stack" for="ps-transition-select">
             <span class="launch-label">切页转场</span>
             <select id="ps-transition-select">

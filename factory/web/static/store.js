@@ -4,6 +4,15 @@
 
 export const TEMPLATE_GROUPS = [
   {
+    label: "极简信息动效 (60fps)",
+    options: [
+      ["motion_metaphor", "视觉隐喻剧场 (撞墙/节点流/阶梯)"],
+      ["motion_ui_card", "真实 UI 交互卡 (篡改/公告/证言)"],
+      ["motion_matrix", "象形数量矩阵爆发 (1→N)"],
+      ["motion_trend", "柱线趋势与多米诺 (亮/暗场)"],
+    ],
+  },
+  {
     label: "常用排版",
     options: [
       ["slide_deck", "原版 PPT 画布"],
@@ -38,6 +47,7 @@ export const TEMPLATE_GROUPS = [
 export const TEMPLATES = TEMPLATE_GROUPS.flatMap((g) => g.options);
 
 export const THEME_OPTIONS = [
+  { value: "editorial-motion", label: "极简动效", swatch: "#EAE6DE" },
   { value: "tech-dark", label: "深色科技", swatch: "#0f172a" },
   { value: "biz-light", label: "浅色商务", swatch: "#e2e8f0" },
   { value: "warm-paper", label: "暖色纸感", swatch: "#f5e6cc" },
@@ -47,6 +57,7 @@ export const THEME_OPTIONS = [
 
 export const LAUNCH_THEME_META = {
   auto: { label: "自动匹配", desc: "根据素材与讲解目标自动挑选最契合的视觉语言与排版风格。" },
+  "editorial-motion": { label: "极简动效", desc: "暖石纸底与炭黑暗场交替、无框裸字字幕与 60fps 弹簧隐喻动效，适合 3:4 爆款科普。" },
   "editorial-paper": { label: "暖纸杂志", desc: "暖米纸纹理配宋体大字与陶土红撞色，适合深度热点与知识科普。" },
   "blueprint-tech": { label: "极简蓝图", desc: "深海工程蓝与精细毫米网格，锐利留白，适合系统架构与原理拆解。" },
   "tech-dark": { label: "深色科技", desc: "高对比深色舞台与清晰层级，适合技术课程与常规教程发布。" },

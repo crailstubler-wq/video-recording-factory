@@ -56,7 +56,7 @@ class TestCutawayPipelineE2E(unittest.TestCase):
             docs=[("inputs/ac.md", "空调通过蒸发器吸热、冷凝器放热搬运热量。")],
             images=[],
         )
-        self.assertIn("14 类动态图文模板", prompt)
+        self.assertIn("18 类动态图文模板", prompt)
         self.assertIn("cutaway_3d", prompt)
         self.assertIn("ac_heat_pump", prompt)
 

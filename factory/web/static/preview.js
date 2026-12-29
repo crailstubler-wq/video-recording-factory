@@ -49,8 +49,8 @@ export class StagePreviewController {
   }
 
   _fitViewport(aspectRatio) {
-    const stageW = aspectRatio === "9:16" ? 1080 : 1920;
-    const stageH = aspectRatio === "9:16" ? 1920 : 1080;
+    const stageW = aspectRatio === "16:9" ? 1920 : 1080;
+    const stageH = aspectRatio === "16:9" ? 1080 : aspectRatio === "3:4" ? 1440 : 1920;
     const availW = Math.max(240, this.outerEl.clientWidth - 32);
     const availH = Math.max(200, this.outerEl.clientHeight - 32);
     const scale = Math.min(availW / stageW, availH / stageH);

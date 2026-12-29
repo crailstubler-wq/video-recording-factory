@@ -75,13 +75,15 @@ from factory.tts.volc_clone import clone_personal_voice
 from factory.web.jobs import BuildJob, BuildJobManager
 
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_-]{0,63}$")
-LAUNCH_THEMES = {"auto", "editorial-paper", "blueprint-tech", "tech-dark", "biz-light", "warm-paper"}
-LAUNCH_ASPECTS = {"16:9", "9:16"}
+LAUNCH_THEMES = {"auto", "editorial-motion", "editorial-paper", "blueprint-tech", "tech-dark", "biz-light", "warm-paper"}
+LAUNCH_ASPECTS = {"16:9", "9:16", "3:4"}
 LAUNCH_TIERS = {"custom", "express", "preview"}
 LAUNCH_BGMS = {"none", "warm-piano", "tech-pulse", "minimal-doc"}
+LAUNCH_FPS_OPTIONS = {30, 60}
 LAUNCH_CONFIG_KEYS = {
     "theme",
     "aspect_ratio",
+    "fps",
     "target_duration_sec",
     "production_tier",
     "focus_brief",
@@ -666,8 +668,16 @@ def _normalize_launch_config(
         if "aspect_ratio" in raw and raw["aspect_ratio"] is not None:
             ar = str(raw["aspect_ratio"]).strip()
             if ar not in LAUNCH_ASPECTS:
-                raise ValueError("aspect_ratio 仅支持 16:9 或 9:16")
+                raise ValueError("aspect_ratio 仅支持 16:9、9:16 或 3:4")
             base["aspect_ratio"] = ar
+        if "fps" in raw and raw["fps"] is not None:
+            try:
+                fps_val = int(raw["fps"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("fps 必须为整数（30 或 60）") from exc
+            if fps_val not in LAUNCH_FPS_OPTIONS:
+                raise ValueError("fps 仅支持 30 或 60")
+            base["fps"] = fps_val
         if "target_duration_sec" in raw:
             td = raw["target_duration_sec"]
             if td is None or td == "" or str(td).strip().lower() in ("auto", "null", "none"):
@@ -729,6 +739,8 @@ def _save_launch_config(pdir: Path, cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 def _resolve_auto_theme(intent: str, skill_id: str) -> str:
     intent_l = (intent or "").lower()
+    if skill_id == "editorial-motion" or any(kw in intent_l for kw in ("极简动效", "信息动效", "stormzhang", "3:4", "视觉隐喻", "小红书动效")):
+        return "editorial-motion"
     if any(kw in intent_l for kw in ("架构", "蓝图", "blueprint", "系统设计", "拓扑", "协议", "源码", "工程图")):
         return "blueprint-tech"
     if skill_id != "ppt-lecture" and (
@@ -1476,6 +1488,9 @@ def create_app(
         else:
             project_type = "ppt"
 
+        is_motion_intent = skill_id == "editorial-motion" or any(
+            kw in intent_l for kw in ("极简动效", "信息动效", "stormzhang", "3:4", "视觉隐喻", "小红书动效")
+        )
         is_blueprint = any(kw in intent_l for kw in ("架构", "蓝图", "blueprint", "系统设计", "拓扑", "协议", "源码", "工程图"))
         is_portrait_intent = any(kw in intent_l for kw in ("竖屏", "9:16", "视频号", "小红书", "抖音", "reels", "shorts"))
         is_editorial_intent = skill_id == "editorial-science" or any(
@@ -1484,12 +1499,16 @@ def create_app(
 
         if req_aspect:
             aspect_ratio = req_aspect
+        elif is_motion_intent:
+            aspect_ratio = "3:4"
         elif skill_id == "editorial-science" or is_portrait_intent:
             aspect_ratio = "9:16"
         else:
             aspect_ratio = "16:9"
 
-        if is_blueprint:
+        if skill_id != "ppt-lecture" and is_motion_intent:
+            theme = "editorial-motion"
+        elif is_blueprint:
             theme = "blueprint-tech"
         elif skill_id != "ppt-lecture" and is_editorial_intent:
             theme = "editorial-paper"
@@ -1641,6 +1660,9 @@ def create_app(
                         dirty = True
                 if "aspect_ratio" in raw_patch and script_obj.meta.aspect_ratio != updated["aspect_ratio"]:
                     script_obj.meta.aspect_ratio = updated["aspect_ratio"]
+                    dirty = True
+                if "fps" in raw_patch and updated.get("fps") in LAUNCH_FPS_OPTIONS and script_obj.meta.fps != updated["fps"]:
+                    script_obj.meta.fps = int(updated["fps"])
                     dirty = True
                 if "bgm" in raw_patch and script_obj.meta.bgm != updated["bgm"]:
                     script_obj.meta.bgm = updated["bgm"]
@@ -2291,6 +2313,7 @@ def create_app(
                 target_duration_sec=eff_target_dur,
                 bgm=eff_bgm,
                 sfx=eff_sfx,
+                fps=lcfg.get("fps"),
             )
             prepared.script.meta.bgm_volume = eff_bgm_vol
             return prepared

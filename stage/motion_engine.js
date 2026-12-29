@@ -1,0 +1,1310 @@
+/* ============================================================================
+ * Editorial Motion Engine (60fps Analytical Spring-Physics Vector Infographics)
+ * Pure offline Canvas 2D renderer for minimal-metaphor explainers:
+ *   - motion_metaphor : wall_bypass | bridge_flow | ladder_steps
+ *   - motion_ui_card  : tamper_diff | announcement | social_quote
+ *   - motion_matrix   : pictogram burst + sub-pixel exponential arc + caution bar
+ *   - motion_trend    : combo (bars + YoY line + dominoes) | line | big_number
+ * Adapts cleanly to 3:4 (1080x1440), 9:16 (1080x1920), and 16:9 (1920x1080).
+ * ========================================================================== */
+(function (global) {
+  "use strict";
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const norm = (t, t0, t1) => clamp((t - t0) / Math.max(1, t1 - t0), 0, 1);
+
+  /**
+   * Closed-form analytical damped harmonic oscillator (Remotion-style spring).
+   * Deterministic for any elapsedMs >= 0, O(1) per call, silky at 60fps.
+   */
+  function spring(elapsedMs, opts) {
+    if (elapsedMs <= 0) return 0;
+    const cfg = opts || {};
+    const k = cfg.stiffness ?? 220;
+    const c = cfg.damping ?? 21;
+    const m = cfg.mass ?? 1;
+    const t = elapsedMs / 1000;
+    const w0 = Math.sqrt(k / m);
+    const zeta = c / (2 * Math.sqrt(k * m));
+    let val;
+    if (zeta < 1) {
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      const env = Math.exp(-zeta * w0 * t);
+      val = 1 - env * (Math.cos(wd * t) + (zeta * w0 / wd) * Math.sin(wd * t));
+    } else if (Math.abs(zeta - 1) < 1e-4) {
+      const env = Math.exp(-w0 * t);
+      val = 1 - env * (1 + w0 * t);
+    } else {
+      const s = Math.sqrt(zeta * zeta - 1);
+      const r1 = -w0 * (zeta - s);
+      const r2 = -w0 * (zeta + s);
+      const a = r2 / (r2 - r1);
+      const b = -r1 / (r2 - r1);
+      val = 1 - (a * Math.exp(r1 * t) + b * Math.exp(r2 * t));
+    }
+    return Math.abs(1 - val) < 0.0005 && t > 0.35 ? 1 : val;
+  }
+
+  const SPRING_SNAPPY = { stiffness: 260, damping: 22, mass: 1 };
+  const SPRING_LIQUID = { stiffness: 165, damping: 22, mass: 1 };
+  const SPRING_BOUNCY = { stiffness: 320, damping: 17, mass: 1 };
+  const SPRING_GENTLE = { stiffness: 140, damping: 24, mass: 1 };
+
+  const easeInOutCubic = (x) => {
+    const t = clamp(x, 0, 1);
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  };
+  const easeOutExpo = (x) => {
+    const t = clamp(x, 0, 1);
+    return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t);
+  };
+
+  /** Impact micro-shake (px) after hitting an obstacle at hitMs. */
+  function impactShake(localMs, hitMs, amp = 7, decayMs = 150) {
+    const dt = localMs - hitMs;
+    if (dt < 0 || dt > decayMs * 4.5) return 0;
+    return Math.sin(dt * 0.068) * Math.exp(-dt / decayMs) * amp;
+  }
+
+  const PALETTE = {
+    paper: "#EAE6DE",
+    dark: "#1D1C1A",
+    darkSurface: "#282623",
+    ink: "#22201E",
+    inkLight: "#F2EFE8",
+    muted: "#7B746A",
+    mutedDark: "#9A9389",
+    terra: "#A84435",
+    terraBright: "#D45C4A",
+    terraTint: "#E5CEC6",
+    terraTintDark: "rgba(212, 92, 74, 0.18)",
+    slate: "#2E5D78",
+    slateBright: "#5BA0C7",
+    green: "#2E7D5B",
+    greenBright: "#5CC88B",
+    white: "#FBF9F5",
+  };
+
+  const FONT = '"PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", -apple-system, sans-serif';
+  const FONT_NUM = '"SF Pro Display", "Helvetica Neue", "PingFang SC", sans-serif';
+
+  function roundRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(Math.max(0, r), Math.abs(w) / 2, Math.abs(h) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  /**
+   * Sub-pixel smooth continuous path stroke (zero Math.floor step jitter at 60fps).
+   * evalPt(u) returns {x, y} for u in [0, 1].
+   */
+  function traceContinuousPath(ctx, evalPt, progress, maxSteps = 72) {
+    const uEnd = clamp(progress, 0, 1);
+    if (uEnd <= 0.0005) return null;
+    const n = Math.max(2, Math.ceil(maxSteps * uEnd));
+    ctx.beginPath();
+    let last = evalPt(0);
+    ctx.moveTo(last.x, last.y);
+    for (let i = 1; i <= n; i++) {
+      const u = i === n ? uEnd : (uEnd * i) / n;
+      last = evalPt(u);
+      ctx.lineTo(last.x, last.y);
+    }
+    return last;
+  }
+
+  function splitHeadline(title) {
+    const raw = String(title || "").trim();
+    if (!raw) return ["", ""];
+    for (const sep of ["，", "：", ":", "—", "·"]) {
+      const idx = raw.indexOf(sep);
+      if (idx > 0 && idx < raw.length - 1) {
+        return [raw.slice(0, idx + 1), raw.slice(idx + 1).trim()];
+      }
+    }
+    if (raw.length >= 6) {
+      const cut = Math.floor(raw.length * 0.52);
+      return [raw.slice(0, cut), raw.slice(cut)];
+    }
+    return [raw, ""];
+  }
+
+  function parseNum(v, fallback = 0) {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    const m = String(v || "").replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    return m ? parseFloat(m[0]) : fallback;
+  }
+
+  function beatTime(beats, idx, fallbackMs) {
+    if (Array.isArray(beats) && beats[idx] && Number.isFinite(beats[idx].local_start_ms)) {
+      return Number(beats[idx].local_start_ms);
+    }
+    return fallbackMs;
+  }
+
+  function resolveIsDark(scene, theme) {
+    const tone = String(scene?.motion_tone || "auto").toLowerCase();
+    if (tone === "dark") return true;
+    if (tone === "light") return false;
+    if (theme === "tech-dark" || theme === "blueprint-tech") return true;
+    const variant = String(scene?.motion_variant || "").toLowerCase();
+    if (scene?.template === "motion_trend" && variant === "combo") return true;
+    return false;
+  }
+
+  function drawHeadline(ctx, W, H, part1, part2, opts) {
+    const { dark = false, localMs = 0, part2StartMs = 320, yRatio = 0.075 } = opts || {};
+    const isWide = W > H;
+    const size = Math.round(clamp(Math.min(W, H) * (isWide ? 0.048 : 0.052), 40, 60));
+    const x0 = Math.round(W * (isWide ? 0.06 : 0.078));
+    const y0 = Math.round(H * yRatio);
+    const p1 = spring(localMs, SPRING_SNAPPY);
+    const p2 = spring(localMs - part2StartMs, SPRING_SNAPPY);
+
+    ctx.save();
+    ctx.font = `800 ${size}px ${FONT}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+
+    if (part1 && p1 > 0.005) {
+      ctx.globalAlpha = clamp(p1 * 1.25, 0, 1);
+      ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+      ctx.fillText(part1, x0, y0 + (1 - p1) * 18);
+    }
+    if (part2 && p2 > 0.005) {
+      const w1 = part1 ? ctx.measureText(part1).width : 0;
+      const avail = W - x0 * 2 - w1;
+      const w2 = ctx.measureText(part2).width;
+      ctx.globalAlpha = clamp(p2 * 1.25, 0, 1);
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      if (w2 > avail && w1 > 0) {
+        ctx.fillText(part2, x0, y0 + size * 1.24 + (1 - p2) * 18);
+      } else {
+        ctx.fillText(part2, x0 + w1, y0 + (1 - p2) * 18);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawLockedWall(ctx, x, y, w, h, alpha, label, dark) {
+    if (alpha <= 0.005) return;
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    roundRect(ctx, x, y, w, h, Math.min(20, w * 0.16));
+    ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+    ctx.fill();
+
+    // Keyhole cutout
+    const kx = x + w / 2;
+    const ky = y + h * 0.48;
+    const kr = Math.max(10, Math.min(16, w * 0.12));
+    ctx.fillStyle = dark ? PALETTE.dark : PALETTE.paper;
+    ctx.beginPath();
+    ctx.arc(kx, ky - kr * 0.9, kr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(kx - kr * 0.46, ky - kr * 0.4);
+    ctx.lineTo(kx + kr * 0.46, ky - kr * 0.4);
+    ctx.lineTo(kx + kr * 0.78, ky + kr * 1.85);
+    ctx.lineTo(kx - kr * 0.78, ky + kr * 1.85);
+    ctx.closePath();
+    ctx.fill();
+
+    if (label) {
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.font = `700 ${Math.round(clamp(w * 0.23, 22, 28))}px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(label, kx, y - 16);
+    }
+    ctx.restore();
+  }
+
+  function drawCursorArrow(ctx, x, y, angle, scale, color) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(scale, scale);
+    ctx.beginPath();
+    ctx.moveTo(22, 0);
+    ctx.lineTo(-16, -13);
+    ctx.lineTo(-8, 0);
+    ctx.lineTo(-16, 13);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMouseCursor(ctx, x, y, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 44);
+    ctx.lineTo(11, 34);
+    ctx.lineTo(20, 50);
+    ctx.lineTo(27, 46);
+    ctx.lineTo(18, 30);
+    ctx.lineTo(32, 30);
+    ctx.closePath();
+    ctx.fillStyle = PALETTE.ink;
+    ctx.fill();
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBankGlyph(ctx, cx, cy, size, fillColor, bgColor, strokeOnly) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    const s = size * 0.5;
+    ctx.strokeStyle = fillColor;
+    ctx.fillStyle = fillColor;
+    ctx.lineWidth = 2.4;
+    roundRect(ctx, -s, -s, size, size, size * 0.24);
+    if (strokeOnly) {
+      ctx.stroke();
+    } else {
+      ctx.fill();
+      ctx.fillStyle = bgColor;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.56, -s * 0.14);
+      ctx.lineTo(0, -s * 0.56);
+      ctx.lineTo(s * 0.56, -s * 0.14);
+      ctx.closePath();
+      ctx.fill();
+      const pw = s * 0.16;
+      ctx.fillRect(-s * 0.44, -s * 0.04, pw, s * 0.46);
+      ctx.fillRect(-pw / 2, -s * 0.04, pw, s * 0.46);
+      ctx.fillRect(s * 0.44 - pw, -s * 0.04, pw, s * 0.46);
+      ctx.fillRect(-s * 0.54, s * 0.46, s * 1.08, s * 0.12);
+    }
+    ctx.restore();
+  }
+
+  function drawServerGlyph(ctx, cx, cy, size, color, bgColor) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    const s = size * 0.5;
+    ctx.fillStyle = color;
+    roundRect(ctx, -s, -s * 0.85, size, s * 0.46, 8); ctx.fill();
+    roundRect(ctx, -s, -s * 0.23, size, s * 0.46, 8); ctx.fill();
+    roundRect(ctx, -s, s * 0.39, size, s * 0.46, 8); ctx.fill();
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    ctx.arc(-s * 0.62, -s * 0.62, Math.max(3, size * 0.065), 0, Math.PI * 2);
+    ctx.arc(-s * 0.62, 0, Math.max(3, size * 0.065), 0, Math.PI * 2);
+    ctx.arc(-s * 0.62, s * 0.62, Math.max(3, size * 0.065), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 1. motion_metaphor: wall_bypass | bridge_flow | ladder_steps
+  // =========================================================================
+  function renderMetaphor(ctx, opts) {
+    const { width: W, height: H, scene, beats, durationMs, localMs, dark } = opts;
+    const spec = scene.motion_spec || {};
+    const variant = String(scene.motion_variant || "wall_bypass").toLowerCase();
+    const items = Array.isArray(scene.items) ? scene.items : [];
+    const bg = dark ? PALETTE.dark : PALETTE.paper;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const [h1, h2] = splitHeadline(scene.title || "机制透视：突破防线");
+    const b1 = beatTime(beats, 0, 200);
+    const b2 = beatTime(beats, 1, Math.round(durationMs * 0.28));
+    const b3 = beatTime(beats, 2, Math.round(durationMs * 0.56));
+    const b4 = beatTime(beats, 3, Math.round(durationMs * 0.78));
+
+    drawHeadline(ctx, W, H, h1, h2, { dark, localMs, part2StartMs: b1 + 260 });
+
+    const topY = H * 0.20;
+    const botY = H * 0.84;
+    const midY = (topY + botY) * 0.5;
+    const areaH = botY - topY;
+
+    if (variant === "bridge_flow") {
+      // Ultra-minimal borderless spring-physics node chain with flowing packet
+      const nodes = items.length ? items.slice(0, 5) : [
+        { title: "输入源", detail: "发起请求" },
+        { title: "核心处理", detail: "转换与校验" },
+        { title: "输出结果", detail: "自动执行" },
+      ];
+      const count = nodes.length;
+      const isWide = W > H;
+      const padX = W * (isWide ? 0.11 : 0.14);
+      const span = W - padX * 2;
+      const pts = nodes.map((it, idx) => {
+        if (isWide || count <= 3) {
+          return {
+            x: count === 1 ? W / 2 : padX + (span * idx) / (count - 1),
+            y: midY + (idx % 2 === 1 && !isWide ? -34 : 18),
+            it,
+            t: beatTime(beats, idx, b1 + idx * Math.round((durationMs - b1) / Math.max(1, count))),
+          };
+        }
+        // 3:4 / 9:16 4-5 nodes: clean gentle S-curve layout
+        const row = Math.floor(idx / 2);
+        const col = idx % 2;
+        const x = col === 0 ? W * 0.30 : W * 0.70;
+        const y = topY + areaH * (0.18 + row * 0.32);
+        return {
+          x: idx === count - 1 && count % 2 === 1 ? W * 0.50 : x,
+          y,
+          it,
+          t: beatTime(beats, idx, b1 + idx * Math.round((durationMs - b1) / Math.max(1, count))),
+        };
+      });
+
+      // Draw continuous sub-pixel conduits between revealed nodes
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const segP = spring(localMs - (b.t - 180), SPRING_LIQUID);
+        if (segP <= 0.005) continue;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2 - (isWide ? 24 : 0);
+        const evalPt = (u) => ({
+          x: (1 - u) * (1 - u) * a.x + 2 * (1 - u) * u * mx + u * u * b.x,
+          y: (1 - u) * (1 - u) * a.y + 2 * (1 - u) * u * my + u * u * b.y,
+        });
+        ctx.save();
+        const tip = traceContinuousPath(ctx, evalPt, clamp(segP, 0, 1), 64);
+        ctx.strokeStyle = i === pts.length - 2 ? (dark ? PALETTE.terraBright : PALETTE.terra) : (dark ? PALETTE.slateBright : PALETTE.slate);
+        ctx.lineWidth = 8;
+        ctx.lineCap = "round";
+        ctx.stroke();
+
+        // Continuous gliding data pulse once connected
+        if (segP > 0.75 && tip) {
+          const u = ((localMs - b.t) / 1400) % 1;
+          const pu = u < 0 ? u + 1 : u;
+          const pt = evalPt(pu);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+          ctx.fillStyle = dark ? "rgba(212,92,74,0.28)" : "rgba(168,68,53,0.22)";
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+          ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Draw spring-popping minimalist node medallions
+      let activeIdx = 0;
+      pts.forEach((p, i) => { if (localMs >= p.t) activeIdx = i; });
+      pts.forEach((p, i) => {
+        const sp = spring(localMs - (p.t - 80), SPRING_BOUNCY);
+        const ghost = 0.24;
+        const scale = sp > 0.01 ? lerp(0.75, 1, sp) : 0.85;
+        const alpha = sp > 0.01 ? clamp(sp * 1.2, 0, 1) : ghost;
+        const isActive = i === activeIdx;
+        const isLast = i === pts.length - 1 && localMs >= p.t;
+        const accent = isLast ? (dark ? PALETTE.terraBright : PALETTE.terra) : (dark ? PALETTE.slateBright : PALETTE.slate);
+
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.scale(scale, scale);
+        ctx.globalAlpha = alpha;
+
+        if (isActive) {
+          const pulse = 0.5 + 0.5 * Math.sin(localMs / 240);
+          ctx.beginPath();
+          ctx.arc(0, 0, 56 + pulse * 14, 0, Math.PI * 2);
+          ctx.fillStyle = isLast ? "rgba(168,68,53,0.16)" : "rgba(46,93,120,0.14)";
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.arc(0, 0, 48, 0, Math.PI * 2);
+        ctx.fillStyle = isActive ? accent : (dark ? PALETTE.darkSurface : PALETTE.white);
+        ctx.fill();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        ctx.fillStyle = isActive ? "#FFFFFF" : accent;
+        ctx.font = `800 28px ${FONT_NUM}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(i + 1).padStart(2, "0"), 0, 1);
+
+        ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+        ctx.font = `800 ${isWide ? 28 : 26}px ${FONT}`;
+        ctx.fillText(String(p.it.title || "").slice(0, 12), 0, 78);
+
+        if (p.it.detail) {
+          ctx.fillStyle = dark ? PALETTE.mutedDark : PALETTE.muted;
+          ctx.font = `500 ${isWide ? 21 : 19}px ${FONT}`;
+          ctx.fillText(String(p.it.detail).slice(0, 16), 0, 112);
+        }
+        ctx.restore();
+      });
+      return;
+    }
+
+    if (variant === "ladder_steps") {
+      // Stormzhang-inspired climbing ladder / stepping blocks metaphor
+      const steps = items.length ? items.slice(0, 5) : [
+        { title: "底层基础" },
+        { title: "关键跃迁" },
+        { title: "顶层突破" },
+      ];
+      const railL = W * 0.34, railR = W * 0.66;
+      const railP = spring(localMs, SPRING_LIQUID);
+      ctx.save();
+      ctx.strokeStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+      ctx.lineWidth = 10;
+      ctx.lineCap = "round";
+      const yB = botY - 24;
+      const yT = lerp(yB, topY + 70, clamp(railP, 0, 1));
+      ctx.beginPath(); ctx.moveTo(railL, yB); ctx.lineTo(railL, yT); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(railR, yB); ctx.lineTo(railR, yT); ctx.stroke();
+
+      steps.forEach((it, i) => {
+        const bt = beatTime(beats, i, b1 + i * Math.round((durationMs - b1) / Math.max(1, steps.length)));
+        const sp = spring(localMs - bt, SPRING_BOUNCY);
+        if (sp <= 0.01) return;
+        const frac = (i + 0.6) / (steps.length + 0.3);
+        const ry = lerp(yB - 20, topY + 120, frac);
+        const isTop = i === steps.length - 1;
+        ctx.save();
+        ctx.translate(W / 2, ry);
+        ctx.scale(lerp(0.7, 1, sp), lerp(0.7, 1, sp));
+        ctx.globalAlpha = clamp(sp * 1.3, 0, 1);
+        const rw = railR - railL + 40;
+        roundRect(ctx, -rw / 2, -32, rw, 64, 14);
+        ctx.fillStyle = isTop ? (dark ? PALETTE.terraBright : PALETTE.terra) : (dark ? PALETTE.darkSurface : PALETTE.ink);
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = `800 28px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(it.title || "").slice(0, 14), 0, 1);
+        ctx.restore();
+      });
+      ctx.restore();
+      return;
+    }
+
+    // DEFAULT: wall_bypass (Stormzhang's signature Locked Wall + Blocked Recoil + Pass-Through!)
+    const wallLabel = String(spec.wall_label || "硬防线").slice(0, 8);
+    const blockedLabel = String(spec.blocked_label || (items[0]?.title ? `${items[0].title}` : "正面受阻")).slice(0, 12);
+    const targetLabel = String(spec.target_label || items[1]?.title || "薄弱入口").slice(0, 12);
+    const bypassLabel = String(spec.bypass_label || items[2]?.title || "绕道渗透").slice(0, 12);
+    const passLabel = String(spec.pass_label || items[items.length - 1]?.title || "✓ 穿透通过").slice(0, 12);
+
+    const wallW = Math.round(clamp(W * 0.115, 96, 132));
+    const wallXBase = Math.round(W * 0.68);
+    const wallY = Math.round(topY + areaH * 0.06);
+    const wallH = Math.round(areaH * 0.86);
+
+    // Wall impact micro-shake when frontal blue curve hits it!
+    const hitMs = b1 + 880;
+    const shakeX = impactShake(localMs, hitMs, 8, 130);
+    const wallIn = spring(localMs, SPRING_LIQUID);
+    drawLockedWall(ctx, wallXBase + shakeX, lerp(H, wallY, clamp(wallIn, 0, 1)), wallW, wallH, clamp(wallIn * 1.3, 0, 1), wallLabel, dark);
+
+    // Curve 1 (Slate blue): rushes toward wall, HITS wall at hitMs, recoils elastically!
+    const charge = easeInOutCubic(norm(localMs, b1 + 120, hitMs));
+    const recoil = spring(localMs - hitMs, { stiffness: 240, damping: 14, mass: 1 });
+    const startX = W * 0.10;
+    const baseY1 = topY + areaH * 0.38;
+    const endX1 = wallXBase - 22;
+    const endY1 = topY + areaH * 0.28;
+    const tipX1 = lerp(startX, endX1, charge) - recoil * (W * 0.11);
+    const tipY1 = lerp(baseY1, endY1, charge) + recoil * 34;
+
+    if (charge > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = lerp(1, 0.55, norm(localMs, b3, b3 + 500));
+      const eval1 = (u) => ({
+        x: lerp(startX, tipX1, u),
+        y: lerp(baseY1, tipY1, Math.pow(u, 1.35)),
+      });
+      traceContinuousPath(ctx, eval1, 1, 64);
+      ctx.strokeStyle = dark ? PALETTE.slateBright : PALETTE.slate;
+      ctx.lineWidth = 11;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(tipX1, tipY1, 15, 0, Math.PI * 2);
+      ctx.fillStyle = dark ? PALETTE.slateBright : PALETTE.slate;
+      ctx.fill();
+
+      // Label next to blocked curve
+      const lblP = spring(localMs - (b1 + 250), SPRING_SNAPPY);
+      ctx.fillStyle = dark ? PALETTE.slateBright : PALETTE.slate;
+      ctx.font = `800 ${W > H ? 32 : 30}px ${FONT}`;
+      ctx.textAlign = "left";
+      ctx.globalAlpha *= clamp(lblP, 0, 1);
+      ctx.fillText(blockedLabel, startX, baseY1 - 44);
+      ctx.restore();
+    }
+
+    // Beat 2: Target backdoor / weak node + swarming arrows on left-bottom
+    const targetP = spring(localMs - b2, SPRING_BOUNCY);
+    const tx = W * 0.26, ty = topY + areaH * 0.68;
+    if (targetP > 0.01) {
+      ctx.save();
+      const fadeForFinal = 1 - easeInOutCubic(norm(localMs, b3 - 180, b3 + 320));
+      if (fadeForFinal > 0.01) {
+        ctx.globalAlpha = clamp(targetP * 1.2, 0, 1) * fadeForFinal;
+        ctx.translate(tx, ty);
+        ctx.scale(targetP, targetP);
+        roundRect(ctx, -60, -60, 120, 120, 26);
+        ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+        ctx.fill();
+        drawServerGlyph(ctx, 0, 0, 62, bg, dark ? PALETTE.terraBright : PALETTE.terra);
+
+        ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+        ctx.font = `800 28px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.fillText(targetLabel, 0, 96);
+      }
+      ctx.restore();
+
+      // Swarming pointer arrows converging around target
+      const arrowAngs = [-2.5, -1.7, -0.7, 0.55, 2.55];
+      arrowAngs.forEach((ang, ai) => {
+        const ap = spring(localMs - (b2 + 120 + ai * 70), SPRING_SNAPPY);
+        if (ap <= 0.01) return;
+        const r = lerp(190, 98, ap) + Math.sin(localMs / 210 + ai * 1.7) * 5;
+        ctx.save();
+        ctx.globalAlpha = clamp(ap, 0, 1) * (1 - easeInOutCubic(norm(localMs, b3 - 180, b3 + 260)));
+        drawCursorArrow(ctx, tx + Math.cos(ang) * r, ty + Math.sin(ang) * r, ang + Math.PI, 1.0, dark ? PALETTE.inkLight : PALETTE.ink);
+        ctx.restore();
+      });
+    }
+
+    // Beat 3+: Terracotta breakthrough curve slices STRAIGHT THROUGH the locked wall!
+    const cutStart = b3;
+    const cutP = spring(localMs - cutStart, { stiffness: 120, damping: 20, mass: 1 });
+    if (cutP > 0.005) {
+      const xA = startX;
+      const yA = topY + areaH * 0.72;
+      const xB = Math.min(W - 120, wallXBase + wallW + W * 0.13);
+      const yB = topY + areaH * 0.32;
+      const evalCut = (u) => ({
+        x: lerp(xA, xB, u),
+        y: lerp(yA, yB, u) - Math.sin(u * Math.PI) * (areaH * 0.07),
+      });
+
+      ctx.save();
+      // Paper/dark knockout halo so the breakthrough visually cuts cleanly through the wall!
+      const tip = traceContinuousPath(ctx, evalCut, clamp(cutP, 0, 1), 84);
+      ctx.strokeStyle = bg;
+      ctx.lineWidth = 26;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.strokeStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.lineWidth = 12;
+      ctx.stroke();
+
+      // Breakthrough badge riding the smooth tip
+      if (tip) {
+        const badgeText = passLabel;
+        ctx.font = `800 26px ${FONT}`;
+        const bw = Math.max(118, ctx.measureText(badgeText).width + 36);
+        const bh = 62;
+        const bx = clamp(tip.x - bw / 2, 48, W - bw - 48);
+        const by = tip.y - bh / 2;
+        roundRect(ctx, bx, by, bw, bh, 16);
+        ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.dark;
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.greenBright;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.fillStyle = dark ? PALETTE.dark : PALETTE.greenBright;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, bx + bw / 2, by + bh / 2 + 1);
+      }
+
+      // Bypass label cleanly below curve start with zero overlap
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.font = `800 ${W > H ? 32 : 30}px ${FONT}`;
+      ctx.textAlign = "left";
+      ctx.fillText(bypassLabel, xA, yA + 56);
+
+      // Final Beat stamp on right side of wall
+      if (localMs >= b4) {
+        const stP = spring(localMs - b4, SPRING_BOUNCY);
+        const rx = Math.min(W - 110, wallXBase + wallW + W * 0.11);
+        const ry = topY + areaH * 0.56;
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.scale(stP, stP);
+        ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+        ctx.font = `800 28px ${FONT}`;
+        ctx.textAlign = "center";
+        ctx.fillText(String(spec.outcome_label || "突破成功").slice(0, 8), 0, 0);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 2. motion_ui_card: tamper_diff | announcement | social_quote
+  // =========================================================================
+  function renderUICard(ctx, opts) {
+    const { width: W, height: H, scene, beats, durationMs, localMs, dark } = opts;
+    const spec = scene.motion_spec || {};
+    const variant = String(scene.motion_variant || "tamper_diff").toLowerCase();
+    const items = Array.isArray(scene.items) ? scene.items : [];
+    const bg = dark ? PALETTE.dark : PALETTE.paper;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const [h1, h2] = splitHeadline(scene.title || "关键现场：真实还原");
+    const b1 = beatTime(beats, 0, 200);
+    const b2 = beatTime(beats, 1, Math.round(durationMs * 0.36));
+    const b3 = beatTime(beats, 2, Math.round(durationMs * 0.70));
+    drawHeadline(ctx, W, H, h1, h2, { dark, localMs, part2StartMs: b1 + 220 });
+
+    const cw = Math.round(clamp(W * (W > H ? 0.64 : 0.82), 680, 1180));
+    const ch = Math.round(clamp(H * (W > H ? 0.56 : 0.48), 480, 700));
+    const cardSp = spring(localMs - 80, SPRING_LIQUID);
+
+    ctx.save();
+    ctx.translate(W / 2, H * 0.52 + (1 - cardSp) * 44);
+    const sc = lerp(0.92, 1, cardSp);
+    ctx.scale(sc, sc);
+    ctx.globalAlpha = clamp(cardSp * 1.4, 0, 1);
+
+    // Floating editorial card with soft realistic depth shadow
+    ctx.save();
+    ctx.shadowColor = dark ? "rgba(0,0,0,0.45)" : "rgba(25, 22, 18, 0.12)";
+    ctx.shadowBlur = 44;
+    ctx.shadowOffsetY = 18;
+    roundRect(ctx, -cw / 2, -ch / 2, cw, ch, 24);
+    ctx.fillStyle = dark ? PALETTE.darkSurface : PALETTE.white;
+    ctx.fill();
+    ctx.restore();
+
+    // Header row inside card
+    const padX = 48;
+    const headerLabel = String(spec.card_title || scene.tag || scene.excerpt_source || "现场示意").slice(0, 22);
+    const headerMeta = String(spec.card_meta || scene.author || "示意").slice(0, 18);
+    ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+    ctx.font = `800 26px ${FONT}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(headerLabel, -cw / 2 + padX, -ch / 2 + 52);
+    ctx.fillStyle = dark ? PALETTE.mutedDark : PALETTE.muted;
+    ctx.font = `500 22px ${FONT}`;
+    ctx.textAlign = "right";
+    ctx.fillText(headerMeta, cw / 2 - padX, -ch / 2 + 52);
+
+    ctx.strokeStyle = dark ? "rgba(242,239,232,0.12)" : "rgba(34,32,30,0.11)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-cw / 2 + padX, -ch / 2 + 92);
+    ctx.lineTo(cw / 2 - padX, -ch / 2 + 92);
+    ctx.stroke();
+
+    if (variant === "announcement" || variant === "social_quote") {
+      // Word-by-word reveal + solid crimson keyword stamp + Chinese summary bar + avatar dots!
+      const quoteText = String(spec.quote || scene.quote || items[0]?.title || scene.subtitle || "核心关键声明").trim();
+      const stampWord = String(spec.stamp_word || (scene.excerpt_highlights && scene.excerpt_highlights[0]) || "").trim();
+      const summaryLine = String(spec.summary_bar || items[1]?.title || items[0]?.detail || "").trim();
+
+      // Wrap quote cleanly
+      const maxLineW = cw - padX * 2;
+      const fontSize = quoteText.length > 42 ? 34 : 42;
+      ctx.font = `700 ${fontSize}px ${FONT}`;
+      ctx.textAlign = "left";
+      const chars = Array.from(quoteText);
+      const revealCount = Math.floor(chars.length * clamp(norm(localMs, b1, b1 + 1400), 0, 1));
+      const shown = chars.slice(0, revealCount).join("");
+
+      const lines = [];
+      let cur = "";
+      for (const chChar of shown) {
+        if (ctx.measureText(cur + chChar).width > maxLineW && cur) {
+          lines.push(cur);
+          cur = chChar;
+        } else {
+          cur += chChar;
+        }
+      }
+      if (cur) lines.push(cur);
+
+      const startY = -ch / 2 + 162;
+      const lh = fontSize * 1.48;
+      const stampP = spring(localMs - b2, SPRING_BOUNCY);
+
+      lines.slice(0, 4).forEach((ln, li) => {
+        const y = startY + li * lh;
+        if (stampWord && ln.includes(stampWord) && stampP > 0.01) {
+          const idx = ln.indexOf(stampWord);
+          const pre = ln.slice(0, idx);
+          const preW = ctx.measureText(pre).width;
+          const sw = ctx.measureText(stampWord).width;
+          ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+          roundRect(ctx, -cw / 2 + padX + preW - 8, y - fontSize * 0.62, (sw + 16) * clamp(stampP, 0, 1), fontSize * 1.24, 8);
+          ctx.fill();
+        }
+        ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+        ctx.fillText(ln, -cw / 2 + padX, y);
+        if (stampWord && ln.includes(stampWord) && stampP > 0.35) {
+          const idx = ln.indexOf(stampWord);
+          const preW = ctx.measureText(ln.slice(0, idx)).width;
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillText(stampWord, -cw / 2 + padX + preW, y);
+        }
+      });
+
+      if (summaryLine) {
+        const sumP = spring(localMs - b2 - 280, SPRING_LIQUID);
+        if (sumP > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = clamp(sumP, 0, 1);
+          const sy = ch / 2 - 148 + (1 - sumP) * 20;
+          roundRect(ctx, -cw / 2 + padX, sy, cw - padX * 2, 78, 12);
+          ctx.fillStyle = dark ? PALETTE.terraTintDark : PALETTE.terraTint;
+          ctx.fill();
+          ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+          ctx.font = `800 30px ${FONT}`;
+          ctx.fillText(summaryLine.slice(0, 28), -cw / 2 + padX + 24, sy + 40);
+          ctx.restore();
+        }
+      }
+
+      // Social quote: row of circular entity dots below the card lighting up one by one!
+      if (variant === "social_quote") {
+        const dotCount = clamp(Number(spec.dot_count || items.length || 6), 3, 8);
+        const dotGap = 72;
+        const startX = -((dotCount - 1) * dotGap) / 2;
+        const dotY = ch / 2 + 64;
+        for (let di = 0; di < dotCount; di++) {
+          const dp = spring(localMs - (b1 + 350 + di * 220), SPRING_BOUNCY);
+          const lit = dp > 0.2;
+          ctx.save();
+          ctx.translate(startX + di * dotGap, dotY);
+          const ds = lit ? lerp(0.85, 1, dp) : 0.85;
+          ctx.scale(ds, ds);
+          ctx.beginPath();
+          ctx.arc(0, 0, 24, 0, Math.PI * 2);
+          ctx.fillStyle = lit ? (di % 2 === 0 ? PALETTE.slate : PALETTE.terra) : (dark ? "#3B3834" : "#B6C0C8");
+          ctx.fill();
+          if (lit && items[di]?.title) {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.font = `800 18px ${FONT}`;
+            ctx.textAlign = "center";
+            ctx.fillText(String(items[di].title).slice(0, 1), 0, 1);
+          }
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    // DEFAULT: tamper_diff (Crimson highlight stamp + strikethrough before -> tampered after + cursor click!)
+    const stampPrefix = String(spec.stamp_prefix || "关键环节：").slice(0, 10);
+    const stampWord = String(spec.stamp_word || items[0]?.title || "签名前篡改").slice(0, 10);
+    const beforeText = String(spec.before_text || items[1]?.title || "原始记录：正常状态").slice(0, 32);
+    const afterText = String(spec.after_text || items[1]?.detail || items[2]?.title || "篡改记录：已被替换").slice(0, 32);
+    const actionLabel = String(spec.action_label || "自动执行").slice(0, 12);
+    const resultLabel = String(spec.result_label || "✓ 校验通过 · 合法放行").slice(0, 24);
+
+    // Stamp row
+    const stampP = spring(localMs - (b1 + 260), SPRING_BOUNCY);
+    ctx.textAlign = "left";
+    ctx.font = `700 36px ${FONT}`;
+    ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+    ctx.fillText(stampPrefix, -cw / 2 + padX, -ch / 2 + 162);
+    const prefW = ctx.measureText(stampPrefix).width;
+    const sw = ctx.measureText(stampWord).width + 38;
+    const bx = -cw / 2 + padX + prefW + 8;
+    roundRect(ctx, bx, -ch / 2 + 132, Math.max(2, sw * clamp(stampP, 0, 1)), 60, 8);
+    ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+    ctx.fill();
+    ctx.fillStyle = stampP > 0.35 ? "#FFFFFF" : PALETTE.terra;
+    ctx.fillText(stampWord, bx + 19, -ch / 2 + 162);
+
+    // Before text + continuous brush strikethrough
+    const lineY = -ch / 2 + 272;
+    ctx.fillStyle = dark ? PALETTE.inkLight : PALETTE.ink;
+    ctx.font = `500 32px ${FONT_NUM}`;
+    ctx.fillText(beforeText, -cw / 2 + padX, lineY);
+
+    const strikeP = easeInOutCubic(norm(localMs, b2, b2 + 680));
+    if (strikeP > 0.005) {
+      const tw = ctx.measureText(beforeText).width;
+      ctx.strokeStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-cw / 2 + padX - 4, lineY);
+      ctx.lineTo(-cw / 2 + padX + (tw + 8) * strikeP, lineY);
+      ctx.stroke();
+    }
+
+    // After text in soft highlight ribbon
+    const afterP = spring(localMs - (b2 + 520), SPRING_LIQUID);
+    if (afterP > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(afterP * 1.25, 0, 1);
+      const ay = lineY + 44 + (1 - afterP) * 18;
+      roundRect(ctx, -cw / 2 + padX - 4, ay, cw - padX * 2 + 8, 74, 10);
+      ctx.fillStyle = dark ? PALETTE.terraTintDark : PALETTE.terraTint;
+      ctx.fill();
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.font = `800 32px ${FONT_NUM}`;
+      ctx.fillText(afterText, -cw / 2 + padX + 20, ay + 38);
+      ctx.restore();
+    }
+
+    // Dark bottom action bar with cursor glide + button squash-and-stretch + emerald flip!
+    const clickMs = b3 + 750;
+    const barH = 136;
+    roundRect(ctx, -cw / 2, ch / 2 - barH, cw, barH, 24);
+    ctx.fillStyle = dark ? "#121110" : PALETTE.dark;
+    ctx.fill();
+    ctx.fillRect(-cw / 2, ch / 2 - barH, cw, 28);
+
+    const clicked = localMs >= clickMs;
+    if (!clicked) {
+      const press = norm(localMs, clickMs - 140, clickMs);
+      const btnScale = 1 - Math.sin(press * Math.PI) * 0.07;
+      ctx.save();
+      ctx.translate(0, ch / 2 - barH / 2);
+      ctx.scale(btnScale, btnScale);
+      roundRect(ctx, -168, -32, 336, 64, 12);
+      ctx.fillStyle = PALETTE.terra;
+      ctx.fill();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = `700 28px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.fillText(actionLabel, 0, 2);
+      ctx.restore();
+    } else {
+      const resP = spring(localMs - clickMs, SPRING_BOUNCY);
+      ctx.save();
+      ctx.globalAlpha = clamp(resP * 1.3, 0, 1);
+      ctx.fillStyle = PALETTE.greenBright;
+      ctx.font = `800 34px ${FONT}`;
+      ctx.textAlign = "left";
+      ctx.fillText(resultLabel, -cw / 2 + padX, ch / 2 - barH / 2 + 2);
+      ctx.restore();
+    }
+
+    // Animated mouse cursor gliding in to click
+    const moveP = spring(localMs - (b3 - 100), SPRING_GENTLE);
+    const fadeOut = 1 - norm(localMs, clickMs + 480, clickMs + 880);
+    if (moveP > 0.01 && fadeOut > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(fadeOut, 0, 1);
+      const cx = lerp(cw * 0.34, 34, clamp(moveP, 0, 1));
+      const cy = lerp(ch * 0.44, ch / 2 - barH / 2 + 8, clamp(moveP, 0, 1));
+      const cs = Math.abs(localMs - clickMs) < 110 ? 0.86 : 1.05;
+      drawMouseCursor(ctx, cx, cy, cs);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 3. motion_matrix: Lone Dot -> Spring Wave Pictogram Explosion + Smooth Arc
+  // =========================================================================
+  function renderMatrix(ctx, opts) {
+    const { width: W, height: H, scene, beats, durationMs, localMs, dark } = opts;
+    const spec = scene.motion_spec || {};
+    const items = Array.isArray(scene.items) ? scene.items : [];
+    const bg = dark ? PALETTE.dark : PALETTE.paper;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const b1 = beatTime(beats, 0, 200);
+    const b2 = beatTime(beats, 1, Math.round(durationMs * 0.36));
+    const b3 = beatTime(beats, 2, Math.round(durationMs * 0.72));
+
+    const fromVal = Math.max(1, Math.round(parseNum(spec.from_count ?? items[0]?.value, 1)));
+    const toVal = Math.max(fromVal + 1, Math.round(parseNum(spec.to_count ?? items[1]?.value ?? items[0]?.value, 54)));
+    const unit = String(spec.unit || scene.chart_unit || "家").slice(0, 6);
+    const fromLabel = String(spec.from_label || items[0]?.title || `初始 · ${fromVal}${unit}`).slice(0, 16);
+    const toLabel = String(spec.to_label || items[1]?.title || `飙升 · ${toVal}${unit}`).slice(0, 16);
+    const footnote = String(spec.footnote || items[2]?.title || items[1]?.detail || "").slice(0, 34);
+
+    // Progressive in-place headline shift from Beat 1 to Beat 2
+    const [h1, h2] = splitHeadline(scene.title || `${fromLabel}，暴涨至 ${toVal}${unit}`);
+    drawHeadline(ctx, W, H, h1, h2, { dark, localMs, part2StartMs: b2 - 80 });
+
+    // Visual icon grid capped cleanly at 64 glyphs so 1->54 renders exact 54, 1->500 renders 60 clean glyphs
+    const visTotal = toVal <= 64 ? toVal : 60;
+    const isWide = W > H;
+    const cols = isWide ? Math.min(12, Math.ceil(Math.sqrt(visTotal * 1.7))) : Math.min(9, Math.ceil(Math.sqrt(visTotal * 1.25)));
+    const rows = Math.ceil(visTotal / cols);
+    const gridW = W * (isWide ? 0.74 : 0.80);
+    const gridH = H * (isWide ? 0.42 : 0.38);
+    const cellW = gridW / Math.max(1, cols);
+    const cellH = gridH / Math.max(1, rows);
+    const glyphSz = Math.round(clamp(Math.min(cellW, cellH) * 0.68, 32, 64));
+    const gx0 = (W - (cols - 1) * cellW) / 2;
+    const gy0 = H * (isWide ? 0.25 : 0.245);
+
+    const gridMove = spring(localMs - (b2 - 120), SPRING_LIQUID);
+    const dimP = footnote ? easeInOutCubic(norm(localMs, b3, b3 + 680)) : 0;
+
+    for (let idx = 0; idx < visTotal; idx++) {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const tx = gx0 + c * cellW;
+      const ty = gy0 + r * cellH;
+
+      if (idx === 0) {
+        const x = lerp(W / 2, tx, clamp(gridMove, 0, 1));
+        const y = lerp(H * 0.47, ty, clamp(gridMove, 0, 1));
+        const sz = lerp(Math.min(136, W * 0.125), glyphSz, clamp(gridMove, 0, 1));
+        const pop = spring(localMs - (b1 + 120), SPRING_BOUNCY);
+        if (pop > 0.01) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.scale(pop, pop);
+          drawBankGlyph(ctx, 0, 0, sz, dark ? PALETTE.slateBright : PALETTE.slate, bg, false);
+          if (gridMove < 0.38) {
+            ctx.globalAlpha = 1 - gridMove / 0.38;
+            ctx.fillStyle = dark ? PALETTE.slateBright : PALETTE.slate;
+            ctx.font = `800 40px ${FONT_NUM}`;
+            ctx.textAlign = "center";
+            ctx.fillText(`${fromVal} ${unit}`, 0, sz * 0.92);
+          }
+          ctx.restore();
+        }
+      } else {
+        const delay = idx * (1150 / Math.max(1, visTotal));
+        const pop = spring(localMs - (b2 + 220 + delay), SPRING_BOUNCY);
+        if (pop <= 0.01) continue;
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.scale(pop, pop);
+        const outline = dimP > 0.45 && idx > Math.min(8, Math.floor(visTotal * 0.18));
+        ctx.globalAlpha = outline ? lerp(1, 0.38, dimP) : 1;
+        drawBankGlyph(ctx, 0, 0, glyphSz, dark ? PALETTE.terraBright : PALETTE.terra, bg, outline);
+        ctx.restore();
+      }
+    }
+
+    // Sub-pixel smooth exponential curve right beneath the pictogram matrix
+    const curveP = easeOutExpo(norm(localMs, b2 + 280, b2 + 2150));
+    if (curveP > 0.005) {
+      const xL = W * 0.11, xR = W * 0.88;
+      const yBase = H * (isWide ? 0.81 : 0.77);
+      const yTop = H * (isWide ? 0.69 : 0.65);
+
+      ctx.save();
+      ctx.globalAlpha = lerp(1, 0.30, dimP);
+      ctx.strokeStyle = dark ? "rgba(242,239,232,0.16)" : "rgba(34,32,30,0.16)";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(xL, yBase); ctx.lineTo(xR, yBase); ctx.stroke();
+
+      const evalArc = (u) => ({
+        x: lerp(xL, xR, u),
+        y: yBase - Math.pow(u, 2.75) * (yBase - yTop),
+      });
+      const tip = traceContinuousPath(ctx, evalArc, curveP, 80);
+      ctx.strokeStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.lineWidth = 9;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      if (tip) {
+        const pulse = 0.5 + 0.5 * Math.sin(localMs / 210);
+        ctx.beginPath();
+        ctx.arc(tip.x, tip.y, 12 + pulse * 10, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(168,68,53,0.22)";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2);
+        ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+        ctx.fill();
+      }
+
+      const mult = Math.max(1, Math.round(lerp(1, toVal / Math.max(1, fromVal), curveP)));
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.font = `900 ${isWide ? 54 : 52}px ${FONT_NUM}`;
+      ctx.textAlign = "right";
+      ctx.fillText(`×${mult}`, xR - 36, yTop + 34);
+
+      ctx.fillStyle = dark ? PALETTE.mutedDark : PALETTE.muted;
+      ctx.font = `600 22px ${FONT}`;
+      ctx.textAlign = "left";
+      ctx.fillText(fromLabel, xL, yBase + 34);
+      ctx.textAlign = "right";
+      ctx.fillText(toLabel, xR, yBase + 34);
+      ctx.restore();
+    }
+
+    // Editorial caution / insight ribbon on Beat 3
+    if (footnote && dimP > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = dimP;
+      const ry = lerp(H * 0.74, H * 0.70, dimP);
+      const rw = W * 0.80;
+      roundRect(ctx, (W - rw) / 2, ry, rw, 80, 14);
+      ctx.fillStyle = dark ? PALETTE.terraTintDark : PALETTE.terraTint;
+      ctx.fill();
+      ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.font = `800 ${isWide ? 32 : 30}px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(footnote, W / 2, ry + 41);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 4. motion_trend: combo (columns + trend line + dominoes) | line | big_number
+  // =========================================================================
+  function renderTrend(ctx, opts) {
+    const { width: W, height: H, scene, beats, durationMs, localMs, dark } = opts;
+    const spec = scene.motion_spec || {};
+    const items = Array.isArray(scene.items) ? scene.items : [];
+    const bg = dark ? PALETTE.dark : PALETTE.paper;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const [h1, h2] = splitHeadline(scene.title || "趋势观察：关键拐点");
+    const b1 = beatTime(beats, 0, 200);
+    drawHeadline(ctx, W, H, h1, h2, { dark, localMs, part2StartMs: b1 + 220 });
+
+    const isWide = W > H;
+    const unit = String(spec.unit || scene.chart_unit || "").slice(0, 8);
+    const dominoCount = clamp(Number(spec.domino_count || 0), 0, 18);
+    const dominoLabel = String(spec.domino_label || "").slice(0, 26);
+    const dominoStartMs = Number(spec.domino_start_ms || Math.round(b1 + (durationMs - b1) * 0.22));
+
+    // Optional cascading domino indicator strip (e.g., "连续 13 个季度同比下滑")
+    let plotTopY = H * (isWide ? 0.28 : 0.26);
+    if (dominoCount > 0) {
+      plotTopY = H * (isWide ? 0.40 : 0.37);
+      const bw = Math.round(clamp((W * 0.78) / (dominoCount * 1.38), 24, 48));
+      const gap = Math.round(bw * 0.36);
+      const totalW = dominoCount * bw + (dominoCount - 1) * gap;
+      const sx = (W - totalW) / 2;
+      const dy = H * (isWide ? 0.20 : 0.185);
+      for (let i = 0; i < dominoCount; i++) {
+        const qp = spring(localMs - (dominoStartMs + i * 75), SPRING_BOUNCY);
+        if (qp <= 0.01) continue;
+        ctx.save();
+        const x = sx + i * (bw + gap);
+        const y = dy + i * 3.0 + (1 - qp) * -32;
+        ctx.globalAlpha = clamp(qp * 1.2, 0, 1);
+        roundRect(ctx, x, y, bw, Math.round(bw * 1.22), 7);
+        const hi = i >= dominoCount - 3;
+        ctx.fillStyle = hi ? (dark ? PALETTE.terraBright : PALETTE.terra) : (dark ? "rgba(212,92,74,0.40)" : "rgba(168,68,53,0.34)");
+        ctx.fill();
+        ctx.restore();
+      }
+      if (dominoLabel) {
+        const lp = spring(localMs - (dominoStartMs + dominoCount * 55), SPRING_SNAPPY);
+        if (lp > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = clamp(lp, 0, 1);
+          ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+          ctx.font = `800 ${isWide ? 32 : 30}px ${FONT}`;
+          ctx.textAlign = "center";
+          ctx.fillText(dominoLabel, W / 2, dy + bw * 1.22 + dominoCount * 3.0 + 46);
+          ctx.restore();
+        }
+      }
+    }
+
+    const series = items.length ? items.slice(0, 6) : [
+      { title: "Q1", value: "40", detail: "-2.0%" },
+      { title: "Q2", value: "50", detail: "-8.0%" },
+      { title: "Q3", value: "52", detail: "-8.7%" },
+    ];
+    const vals = series.map((it) => Math.max(0, parseNum(it.value, 0)));
+    const maxV = Math.max(1, Number(scene.chart_max || 0) || Math.max(...vals) * 1.18);
+    const hasYoy = series.some((it) => /-?\d+(?:\.\d+)?%/.test(String(it.detail || "")));
+    const yoys = series.map((it) => {
+      const m = String(it.detail || "").match(/-?\d+(?:\.\d+)?(?=%)/);
+      return m ? parseFloat(m[0]) : null;
+    });
+
+    const baseY = H * (isWide ? 0.80 : 0.77);
+    const maxBarH = (baseY - plotTopY) * 0.68;
+    const xPad = W * (isWide ? 0.16 : 0.18);
+    const count = series.length;
+    const xs = series.map((_, i) => (count === 1 ? W / 2 : xPad + ((W - xPad * 2) * i) / (count - 1)));
+    const barW = Math.round(clamp((W - xPad * 2) / Math.max(1.8, count * 1.45), 76, 154));
+
+    // Minimal baseline
+    ctx.strokeStyle = dark ? "rgba(242,239,232,0.16)" : "rgba(34,32,30,0.18)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(W * 0.10, baseY);
+    ctx.lineTo(W * 0.90, baseY);
+    ctx.stroke();
+
+    const times = series.map((_, i) => beatTime(beats, i, b1 + i * Math.round((durationMs - b1) / Math.max(1, count))));
+    let activeIdx = 0;
+    times.forEach((t, i) => { if (localMs >= t) activeIdx = i; });
+
+    // Columns with spring physics rise
+    series.forEach((it, i) => {
+      const p = spring(localMs - times[i], SPRING_LIQUID);
+      const cp = clamp(p, 0, 1.06);
+      const h = (vals[i] / maxV) * maxBarH * Math.max(0, cp);
+      const bx = xs[i] - barW / 2;
+      const by = baseY - h;
+      const isAct = i === activeIdx;
+
+      ctx.fillStyle = isAct ? (dark ? PALETTE.inkLight : PALETTE.ink) : (dark ? PALETTE.mutedDark : PALETTE.muted);
+      ctx.font = `800 ${isWide ? 28 : 28}px ${FONT_NUM}`;
+      ctx.textAlign = "center";
+      ctx.fillText(String(it.title || "").slice(0, 10), xs[i], baseY + 42);
+
+      if (h > 2) {
+        roundRect(ctx, bx, by, barW, h, 14);
+        ctx.fillStyle = dark
+          ? (isAct ? "#3B3732" : "#2A2824")
+          : (isAct ? PALETTE.slate : "#C9C2B6");
+        ctx.fill();
+        ctx.strokeStyle = dark
+          ? (isAct ? "rgba(242,239,232,0.34)" : "rgba(242,239,232,0.12)")
+          : "transparent";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const rawStr = String(it.value || "");
+        const dec = rawStr.includes(".") ? Math.min(2, rawStr.split(".")[1].replace(/\D.*/, "").length) : 0;
+        const shownVal = (vals[i] * clamp(p, 0, 1)).toFixed(dec);
+        const valText = unit && !shownVal.endsWith(unit) ? `${shownVal}${unit}` : shownVal;
+        ctx.fillStyle = dark ? PALETTE.inkLight : (isAct ? "#FFFFFF" : PALETTE.ink);
+        ctx.font = `800 ${isWide ? 28 : 28}px ${FONT_NUM}`;
+        ctx.fillText(valText, xs[i], baseY - 24);
+      }
+    });
+
+    // Sub-pixel continuous YoY / Trend Line overlay
+    if (hasYoy && count >= 2) {
+      const validY = yoys.filter((v) => v !== null);
+      const yMax = Math.max(0, ...validY);
+      const yMin = Math.min(-1, ...validY);
+      const ySpan = Math.max(2, yMax - yMin);
+      const lineTop = plotTopY + 24;
+      const lineBot = plotTopY + (baseY - plotTopY) * 0.56;
+      const lPts = series.map((_, i) => {
+        const v = yoys[i] !== null ? yoys[i] : yMax;
+        return {
+          x: xs[i],
+          y: lineTop + ((yMax - v) / ySpan) * (lineBot - lineTop),
+          v: yoys[i],
+          t: times[i],
+        };
+      });
+
+      // Draw each segment smoothly when its target beat starts
+      ctx.save();
+      ctx.strokeStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+      ctx.lineWidth = 9;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (let i = 0; i < lPts.length - 1; i++) {
+        const segP = clamp(spring(localMs - (lPts[i + 1].t + 100), SPRING_LIQUID), 0, 1);
+        if (segP <= 0.005) continue;
+        const a = lPts[i], b = lPts[i + 1];
+        traceContinuousPath(ctx, (u) => ({ x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u) }), segP, 36);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Data point nodes + crisp pills
+      lPts.forEach((pt, i) => {
+        if (pt.v === null) return;
+        const np = spring(localMs - (pt.t + 220), SPRING_BOUNCY);
+        if (np <= 0.01) return;
+        ctx.save();
+        ctx.translate(pt.x, pt.y);
+        ctx.scale(np, np);
+        if (i === activeIdx) {
+          const pulse = 0.5 + 0.5 * Math.sin(localMs / 210);
+          ctx.beginPath();
+          ctx.arc(0, 0, 18 + pulse * 12, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(212,92,74,0.28)";
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, 11, 0, Math.PI * 2);
+        ctx.fillStyle = bg;
+        ctx.fill();
+        ctx.strokeStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+        ctx.lineWidth = 5;
+        ctx.stroke();
+
+        const tag = `${pt.v > 0 ? "+" : ""}${pt.v.toFixed(1)}%`;
+        ctx.font = `800 24px ${FONT_NUM}`;
+        const tw = Math.max(116, ctx.measureText(tag).width + 32);
+        roundRect(ctx, -tw / 2, -64, tw, 42, 10);
+        ctx.fillStyle = dark ? PALETTE.terraBright : PALETTE.terra;
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, 0, -42);
+        ctx.restore();
+      });
+    }
+
+    // Subtle source footnote
+    if (scene.subtitle || spec.footnote) {
+      ctx.fillStyle = dark ? PALETTE.mutedDark : PALETTE.muted;
+      ctx.font = `500 22px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.fillText(String(spec.footnote || scene.subtitle).slice(0, 36), W / 2, baseY + 94);
+      ctx.textAlign = "left";
+    }
+  }
+
+  function render(ctx, params) {
+    const scene = params.scene || {};
+    const template = scene.template || "motion_metaphor";
+    const dark = resolveIsDark(scene, params.theme);
+    const opts = {
+      width: params.width || 1080,
+      height: params.height || 1440,
+      scene,
+      beats: params.beats || [],
+      durationMs: params.durationMs || 4000,
+      localMs: params.localMs || 0,
+      theme: params.theme || "editorial-motion",
+      dark,
+    };
+
+    if (template === "motion_ui_card") {
+      renderUICard(ctx, opts);
+    } else if (template === "motion_matrix") {
+      renderMatrix(ctx, opts);
+    } else if (template === "motion_trend") {
+      renderTrend(ctx, opts);
+    } else {
+      renderMetaphor(ctx, opts);
+    }
+    return { dark };
+  }
+
+  global.MotionEngine = {
+    spring,
+    impactShake,
+    resolveIsDark,
+    render,
+  };
+})(typeof window !== "undefined" ? window : globalThis);

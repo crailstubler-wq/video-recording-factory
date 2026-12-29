@@ -19,6 +19,7 @@ BUILTIN_SKILL_IDS: Set[str] = {
     "ppt-lecture",
     "knowledge-explainer",
     "editorial-science",
+    "editorial-motion",
     "social-short",
     "exec-briefing",
     "tech-architecture",
@@ -675,16 +676,19 @@ def recommend_skill(
                 if (has_editorial_strong or sig["aspect_ratio"] == "9:16") and (sig["has_docs"] or sig["has_pdf"]):
                     scores[sid] += 1.5
                     rules_map[sid].append("editorial_doc_input")
-            elif sid in ("social-short", "exec-briefing", "tech-architecture", "cutaway-science"):
+            elif sid in ("social-short", "exec-briefing", "tech-architecture", "cutaway-science", "editorial-motion"):
                 intent_compact = re.sub(r"\s+", "", intent)
                 triggers = [str(t or "").strip().lower() for t in (skill.get("triggers") or []) if str(t or "").strip()]
                 trig_hits = 0
                 for trig in triggers:
                     trig_compact = re.sub(r"\s+", "", trig)
                     if trig in intent or (trig_compact and trig_compact in intent_compact):
-                        scores[sid] += 6.5 if sid == "cutaway-science" else 6.0
+                        scores[sid] += 6.5 if sid in ("cutaway-science", "editorial-motion") else 6.0
                         trig_hits += 1
                         rules_map[sid].append(f"trigger:{trig}")
+                if sid == "editorial-motion" and sig["aspect_ratio"] == "3:4":
+                    scores[sid] += 6.0
+                    rules_map[sid].append("aspect_3_4")
                 if sid == "social-short" and trig_hits > 0 and sig["aspect_ratio"] == "9:16":
                     scores[sid] += 4.0
                     rules_map[sid].append("portrait_9_16")
@@ -706,7 +710,10 @@ def recommend_skill(
             recommended_id = best["id"]
             best_score = scores[recommended_id]
             matched_rules = list(dict.fromkeys(rules_map[recommended_id]))
-            if recommended_id == "editorial-science":
+            if recommended_id == "editorial-motion":
+                confidence = "high" if best_score >= 6.0 else "medium"
+                reason = "检测到 3:4 极简信息动效/视觉隐喻科普意图，推荐极简信息动效 Skill（editorial-motion）。"
+            elif recommended_id == "editorial-science":
                 confidence = "high" if best_score >= 5.0 else "medium"
                 reason = "检测到竖屏/科普/杂志/社媒传播意图，推荐纸感杂志科普 Skill（editorial-science）。"
             elif recommended_id == "social-short":

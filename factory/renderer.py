@@ -14,6 +14,15 @@ from factory.schema import Scene, SceneTimeline, TimelineManifest, VideoScript
 
 CHROME_MAC_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 _VT_AVAILABLE: Optional[bool] = None
+CONTINUOUS_ANIMATION_TEMPLATES = frozenset(
+    {
+        "cutaway_3d",
+        "motion_metaphor",
+        "motion_ui_card",
+        "motion_matrix",
+        "motion_trend",
+    }
+)
 
 
 def supports_videotoolbox() -> bool:
@@ -415,7 +424,7 @@ def _render_single_scene_slice(
     )
     vframes = video_frames or []
     vframe_count = len(vframes)
-    continuous_anim = scene_dict.get("template") == "cutaway_3d"
+    continuous_anim = scene_dict.get("template") in CONTINUOUS_ANIMATION_TEMPLATES
     beat_effect_schedule: List[tuple[int, int]] = []
     if svg_active_mode:
         raw_beats = scene_dict.get("beats") or []

@@ -1,0 +1,64 @@
+id: editorial-motion
+name: 极简信息动效科普（3:4 · 60fps）
+version: 1.0.0
+description: 面向小红书与微信视频号的 3:4 极简信息动效短片 Skill：采用暖石纸底与炭黑暗场交替、60fps 解析弹簧物理动效、无框裸字字幕与强视觉隐喻（撞墙突破 / 报文篡改卡 / 象形数量矩阵 / 柱线多米诺趋势），彻底告别 PPT 文字播放感。
+triggers:
+  - 极简动效
+  - 信息动效
+  - stormzhang
+  - "3:4"
+  - 视觉隐喻
+  - 动效科普
+  - 曲线动效
+  - 深度解读动效
+  - 小红书动效
+inputs:
+  accepted:
+    - md
+    - txt
+    - docx
+    - pdf
+    - html
+  requirements:
+    - 提炼事件主线、核心机制与关键数字，以强视觉隐喻和极简留白驱动画面，每幕尽量避免大段列表文字
+constraints:
+  source_visual: generated_from_templates
+  narration: creative_with_evidence
+  external_upload: deny_by_default
+tools:
+  allow:
+    - ingest_docs
+    - extract_evidence
+    - direct_script
+    - polish_narration
+    - synthesize_audio
+    - build_timeline
+    - render
+    - qa
+workflow:
+  - id: ingest
+    tool: ingest_docs
+  - id: direct
+    tool: direct_script
+  - id: polish
+    tool: polish_narration
+  - id: audio
+    tool: synthesize_audio
+  - id: timeline
+    tool: build_timeline
+  - id: render
+    tool: render
+  - id: qa
+    tool: qa
+outputs:
+  - burned_mp4
+  - clean_mp4
+  - srt
+  - qa_report
+quality_gates:
+  - grounded_facts_with_sources
+  - valid_template_assets
+  - synchronized_cues
+  - layout_integrity
+  - content_coverage
+  - full_decode

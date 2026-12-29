@@ -25,6 +25,11 @@ body.aspect-9-16 #stage-root {
   height: 1920px;
 }
 
+body.aspect-3-4 #stage-root {
+  width: 1080px;
+  height: 1440px;
+}
+
 .bg-grid {
   position: absolute;
   inset: 0;
@@ -80,6 +85,42 @@ body.aspect-9-16 #scene-canvas {
   bottom: 290px;
 }
 
+body.aspect-3-4 #scene-canvas {
+  top: 72px;
+  left: 64px;
+  right: 64px;
+  bottom: 200px;
+}
+
+body.is-motion-canvas #scene-canvas {
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+}
+
+body.is-motion-canvas #top-progress-track,
+body.theme-editorial-motion #top-progress-track,
+body.theme-editorial-motion .bg-orb,
+body.theme-editorial-motion .bg-grid {
+  display: none !important;
+}
+
+.motion-stage-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+}
+
+#motion-stage-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 body.no-subtitles #scene-canvas {
   bottom: 56px;
 }
@@ -109,6 +150,13 @@ body.aspect-9-16 #subtitle-band {
   height: 120px;
 }
 
+body.aspect-3-4 #subtitle-band {
+  left: 56px;
+  right: 56px;
+  bottom: 58px;
+  height: 96px;
+}
+
 body.no-subtitles #subtitle-band {
   display: none !important;
 }
@@ -134,6 +182,26 @@ body.no-subtitles #subtitle-band {
 body.aspect-9-16 #subtitle-pill {
   font-size: 40px;
   padding: 16px 30px;
+}
+
+body.aspect-3-4 #subtitle-pill {
+  font-size: 36px;
+  padding: 12px 28px;
+}
+
+/* Signature bare minimal subtitles for editorial-motion (light & dark canvas aware) */
+body.theme-editorial-motion #subtitle-pill,
+body.is-motion-canvas #subtitle-pill {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 500;
+  padding: 8px 18px;
+  color: #24211e;
+}
+
+body.motion-tone-dark #subtitle-pill {
+  color: #edeae2 !important;
 }
 
 /* Shared Typography & Cards */
