@@ -375,13 +375,21 @@ def build_sfx_track_wav(
     return dst_wav
 
 
-def _encode_with_loudnorm_fallback(cmd_prefix: List[str], filter_graph: str, mixed_label: str, out_m4a: Path) -> Path:
+def _encode_with_loudnorm_fallback(
+    cmd_prefix: List[str],
+    filter_graph: str,
+    mixed_label: str,
+    out_m4a: Path,
+    *,
+    max_duration_sec: Optional[float] = None,
+) -> Path:
     out_m4a.parent.mkdir(parents=True, exist_ok=True)
+    trim_tail = f",atrim=0:{max_duration_sec:.6f},asetpts=PTS-STARTPTS" if max_duration_sec else ""
     with_norm = (
         cmd_prefix
         + [
             "-filter_complex",
-            f"{filter_graph};{mixed_label}loudnorm=I=-16:TP=-1.5:LRA=11[out]",
+            f"{filter_graph};{mixed_label}loudnorm=I=-16:TP=-1.5:LRA=11{trim_tail}[out]",
             "-map",
             "[out]",
             "-ar",
@@ -530,12 +538,12 @@ def build_mixed_audio_m4a(
             filter_graph = bgm_chain + "[voice_mix][bgm_duck][2:a]amix=inputs=3:duration=first:dropout_transition=0:normalize=0[mixed]"
         else:
             filter_graph = bgm_chain + "[voice_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"
-        return _encode_with_loudnorm_fallback(cmd_prefix, filter_graph, "[mixed]", out_m4a)
+        return _encode_with_loudnorm_fallback(cmd_prefix, filter_graph, "[mixed]", out_m4a, max_duration_sec=dur_sec)
 
     if sfx_track is not None:
         cmd_prefix = ["ffmpeg", "-y", "-v", "error", "-i", str(voice_wav), "-i", str(sfx_track)]
         filter_graph = "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]"
-        return _encode_with_loudnorm_fallback(cmd_prefix, filter_graph, "[mixed]", out_m4a)
+        return _encode_with_loudnorm_fallback(cmd_prefix, filter_graph, "[mixed]", out_m4a, max_duration_sec=dur_sec)
 
     # Fallback when sfx=True on a 1-scene video and bgm=none: plain loudness normalize
     res = subprocess.run(
