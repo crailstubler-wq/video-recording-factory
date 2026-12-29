@@ -309,11 +309,14 @@ function syncIngestGenUI() {
   const mode = state.unifiedGenMode;
   const btn = $("btn-generate-unified-script");
   const hint = $("unified-ai-unavailable-hint");
-  if (hint) hint.hidden = !(mode === "ai" && !aiAvailable);
+  if (hint) hint.hidden = !((mode === "ai" || mode === "agent") && !aiAvailable);
   if (btn) {
     if (isExpress) {
       btn.textContent = "一键自动制片 →";
       btn.disabled = false;
+    } else if (mode === "agent") {
+      btn.textContent = "🤖 策划剧本与视觉方案（关口 ①②）→";
+      btn.disabled = !aiAvailable;
     } else if (mode === "ai") {
       btn.textContent = "生成分镜并进入编排 →";
       btn.disabled = !aiAvailable;
@@ -765,7 +768,91 @@ function renderFocusedIngestCard() {
     ? "替换为新分镜…"
     : "或跳过导入，直接创建空白分镜";
   renderUnifiedInputPane();
+  renderDirectorPlanCard();
   syncIngestGenUI();
+}
+
+function collectDirectorPlanFromDOM() {
+  const base = state.project?.director_plan ? structuredClone(state.project.director_plan) : { scenes: [] };
+  base.title = ($("dp-title")?.value || "").trim() || base.title || state.activeSlug || "未命名策划案";
+  base.hook = ($("dp-hook")?.value || "").trim();
+  const rows = [...document.querySelectorAll("#dp-scenes-list .dp-scene-item")];
+  base.scenes = rows.map((row, idx) => {
+    const orig = (state.project?.director_plan?.scenes || [])[idx] || {};
+    const sid = row.dataset.sceneId || orig.id || `s${String(idx + 1).padStart(2, "0")}`;
+    const title = row.querySelector('[data-dp-field="title"]')?.value.trim() || `第 ${idx + 1} 幕`;
+    const motion_tone = row.querySelector('[data-dp-field="motion_tone"]')?.value || "light";
+    const visual_metaphor = row.querySelector('[data-dp-field="visual_metaphor"]')?.value.trim() || "";
+    const spoken_raw = row.querySelector('[data-dp-field="spoken_lines"]')?.value || "";
+    const spoken_lines = spoken_raw.split("\n").map((s) => s.trim()).filter(Boolean);
+    return {
+      ...orig,
+      id: sid,
+      title,
+      motion_tone,
+      visual_metaphor,
+      spoken_lines: spoken_lines.length ? spoken_lines : [`下面介绍${title}。`],
+    };
+  });
+  return base;
+}
+
+function renderDirectorPlanCard() {
+  const card = $("director-plan-card");
+  if (!card) return;
+  const p = state.project;
+  const plan = p && !isPptProject(p) ? p.director_plan : null;
+  card.hidden = !plan || !Array.isArray(plan.scenes) || !plan.scenes.length;
+  if (card.hidden) return;
+
+  $("dp-meta-badge").textContent = `${plan.scenes.length} 幕 · ${plan.aspect_ratio || "3:4"} · ${plan.fps || 60}fps · ${plan.status === "approved" ? "已确认" : "待确认"}`;
+  $("dp-title").value = plan.title || "";
+  $("dp-hook").value = plan.hook || "";
+  const listEl = $("dp-scenes-list");
+  listEl.innerHTML = plan.scenes.map((sc, idx) => `
+    <div class="dp-scene-item ${sc.motion_tone === "dark" ? "is-dark-tone" : "is-light-tone"}" data-scene-id="${esc(sc.id)}" data-dp-idx="${idx}">
+      <div class="dp-scene-head">
+        <span class="badge">${esc(sc.id)}</span>
+        <input type="text" data-dp-field="title" value="${esc(sc.title || "")}" placeholder="本幕两段式短标题（如：先拆误区：网闸不是防火墙）" />
+        <select data-dp-field="motion_tone" aria-label="画布明暗情绪">
+          <option value="light" ${sc.motion_tone !== "dark" ? "selected" : ""}>暖石亮场</option>
+          <option value="dark" ${sc.motion_tone === "dark" ? "selected" : ""}>炭黑暗场</option>
+        </select>
+        <button type="button" class="btn btn-ghost btn-sm" data-dp-del="${idx}" title="删除本幕">删除</button>
+      </div>
+      <div class="form-grid-2">
+        <label class="field-stack">
+          <span>本幕专属视觉隐喻（画面演什么、怎么动）</span>
+          <textarea rows="3" data-dp-field="visual_metaphor" placeholder="描述具体图形与动态演进...">${esc(sc.visual_metaphor || "")}</textarea>
+        </label>
+        <label class="field-stack">
+          <span>口播台词（每行一句，每句 12~24 字）</span>
+          <textarea rows="3" data-dp-field="spoken_lines" placeholder="每行一句口播短句...">${esc((sc.spoken_lines || []).join("\n"))}</textarea>
+        </label>
+      </div>
+    </div>
+  `).join("");
+
+  listEl.querySelectorAll("[data-dp-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.dpDel);
+      const cur = collectDirectorPlanFromDOM();
+      if (cur.scenes.length <= 1) {
+        showToast("至少保留 1 幕分镜。", "warn");
+        return;
+      }
+      cur.scenes.splice(idx, 1);
+      state.project.director_plan = cur;
+      renderDirectorPlanCard();
+    });
+  });
+  listEl.querySelectorAll('[data-dp-field="motion_tone"]').forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const item = sel.closest(".dp-scene-item");
+      item?.classList.toggle("is-dark-tone", sel.value === "dark");
+      item?.classList.toggle("is-light-tone", sel.value !== "dark");
+    });
+  });
 }
 
 function renderUnifiedInputPane() {
@@ -3287,10 +3374,11 @@ function initStaticControls() {
 
   ctrls.unifiedGenMode = createSegmentedControl($("ctrl-unified-gen-mode"), {
     label: "拆解方式",
-    value: "ai",
+    value: "agent",
     compact: true,
     options: [
-      { value: "ai", label: "AI 智能编导" },
+      { value: "agent", label: "🤖 制片智能体（先审剧本）" },
+      { value: "ai", label: "AI 一步编导" },
       { value: "rule", label: "免费规则快拆" },
     ],
     onChange(val) {
@@ -3734,7 +3822,7 @@ function bindEvents() {
     const pasteVal = state.unifiedInputMode === "paste" ? $("md-paste-content").value.trim() : "";
     const pasteName = $("md-paste-filename").value.trim() || "article.md";
 
-    if (!isExpress && state.script && !await confirmDialog({
+    if (!isExpress && mode !== "agent" && state.script && !await confirmDialog({
       title: "重新生成分镜",
       message: `将根据当前素材重新生成，现有 ${state.script.scenes.length} 页将备份。`,
       confirmLabel: "重新生成",
@@ -3811,6 +3899,27 @@ function bindEvents() {
         state.project = detail;
       }
 
+      if (mode === "agent") {
+        const res = await api(`${path}/director-plan`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ brief, async: true }),
+        });
+        if (workspaceVersion !== workspace) return;
+        attachInlineTaskStream(res, "ingest", {
+          async onSucceeded() {
+            const detail = await readCurrentWorkspace();
+            if (!detail) return;
+            state.project = detail;
+            renderFocusedIngestCard();
+            $("director-plan-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            showToast("导演策划案已生成！请审阅剧本与每幕视觉隐喻后再确认生成。", "ok");
+          },
+          onFinished() { btn.disabled = false; syncIngestGenUI(); },
+        });
+        return;
+      }
+
       const endpoint = mode === "ai" ? `${path}/generate-ai-script` : `${path}/generate-draft`;
       const res = await api(endpoint, {
         method: "POST",
@@ -3846,6 +3955,128 @@ function bindEvents() {
       btn.disabled = false;
       syncIngestGenUI();
       showToast(urlVal ? `${err.message}。也可以改用粘贴正文或上传 HTML。` : err.message, "err");
+    }
+  });
+
+  // Director Agent Co-Planning Gate (Gate 1 & Gate 2) Actions
+  $("btn-dp-add-scene")?.addEventListener("click", () => {
+    if (!state.project) return;
+    const cur = collectDirectorPlanFromDOM();
+    const nextIdx = cur.scenes.length + 1;
+    cur.scenes.push({
+      id: `s${String(nextIdx).padStart(2, "0")}`,
+      title: `第 ${nextIdx} 幕：新增要点`,
+      motion_tone: "light",
+      visual_metaphor: "用极简几何图形与动态连线清晰呈现这一幕的核心对比。",
+      spoken_lines: ["这里填写这一幕的口播讲解短句。"],
+      evidence: [],
+    });
+    state.project.director_plan = cur;
+    renderDirectorPlanCard();
+  });
+
+  $("btn-dp-save")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const btn = $("btn-dp-save");
+    btn.disabled = true;
+    try {
+      const plan = collectDirectorPlanFromDOM();
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/director-plan`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan }),
+      });
+      if (res.project) state.project = res.project;
+      renderDirectorPlanCard();
+      showToast("导演策划案修改已保存。", "ok");
+    } catch (err) {
+      showToast(err.message || "保存策划案失败", "err");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("btn-dp-revise")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const feedback = ($("dp-feedback-input")?.value || "").trim();
+    if (!feedback) {
+      showToast("请先输入你对策划案的修改意见。", "warn");
+      return;
+    }
+    const workspace = workspaceVersion;
+    const btn = $("btn-dp-revise");
+    btn.disabled = true;
+    try {
+      const plan = collectDirectorPlanFromDOM();
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/director-plan/revise`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback, plan, async: true }),
+      });
+      if (workspaceVersion !== workspace) return;
+      attachInlineTaskStream(res, "ingest", {
+        async onSucceeded() {
+          const detail = await readCurrentWorkspace();
+          if (!detail) return;
+          state.project = detail;
+          if ($("dp-feedback-input")) $("dp-feedback-input").value = "";
+          renderFocusedIngestCard();
+          showToast("策划案已按你的意见调整完成！", "ok");
+        },
+        onFinished() { btn.disabled = false; },
+      });
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || "调整策划案失败", "err");
+    }
+  });
+
+  $("btn-dp-commit")?.addEventListener("click", async () => {
+    if (!state.activeSlug) return;
+    const workspace = workspaceVersion;
+    const slug = state.activeSlug;
+    const plan = collectDirectorPlanFromDOM();
+    if (state.script && !await confirmDialog({
+      title: "确认策划案并生成新分镜",
+      message: `将按当前 ${plan.scenes.length} 幕策划案生成分镜并制作专属动效，原有 ${state.script.scenes.length} 页将自动备份。`,
+      confirmLabel: "确认并开始制作",
+    })) return;
+    if (workspaceVersion !== workspace) return;
+    const btn = $("btn-dp-commit");
+    btn.disabled = true;
+    const genCode = Boolean($("dp-gen-code-toggle")?.checked ?? true);
+    const defaultVoice = selectDefaultVoiceKey(state.voices, state.settings, state.script);
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(slug)}/director-plan/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan,
+          tts_profile: defaultVoice || "draft",
+          synthesize_audio: true,
+          generate_code: genCode,
+          async: true,
+        }),
+      });
+      if (workspaceVersion !== workspace) return;
+      attachInlineTaskStream(res, "ingest", {
+        async onSucceeded() {
+          const detail = await readCurrentWorkspace();
+          if (!detail) return;
+          state.project = detail;
+          state.script = structuredClone(detail.script);
+          state.activeSceneIdx = 0;
+          renderProjectHeader();
+          renderFocusedIngestCard();
+          renderEditorPanels();
+          switchStep("edit");
+          showToast(`策划案已落地为 ${state.script.scenes.length} 幕分镜与 60fps 专属动效！`, "ok");
+        },
+        onFinished() { btn.disabled = false; },
+      });
+    } catch (err) {
+      btn.disabled = false;
+      showToast(err.message || "确认策划案失败", "err");
     }
   });
 

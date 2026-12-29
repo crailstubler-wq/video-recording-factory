@@ -207,7 +207,7 @@ export const state = {
   // Step 1 input state
   pptFiles: [],
   unifiedInputMode: "url", // url | upload | paste
-  unifiedGenMode: "ai", // ai | rule
+  unifiedGenMode: "agent", // agent | ai | rule
   directorStyle: "lecture",
   polishStyle: "lecture",
   previewBurnSubs: true,

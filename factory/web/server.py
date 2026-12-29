@@ -713,6 +713,12 @@ def _normalize_launch_config(
     return base
 
 
+def _load_director_plan_safe(pdir: Path) -> Optional[Dict[str, Any]]:
+    from factory.director_plan import load_director_plan
+
+    return load_director_plan(pdir)
+
+
 def _load_launch_config(pdir: Path) -> Dict[str, Any]:
     path = pdir / "work" / "launch_config.json"
     if not path.is_file():
@@ -1307,6 +1313,7 @@ def create_app(
             "skill_id": proj_meta["skill_id"],
             "skill_mode": proj_meta["skill_mode"],
             "launch_config": _load_launch_config(pdir),
+            "director_plan": _load_director_plan_safe(pdir),
             "manifest_summary": manifest_summary,
             "is_ppt_deck": is_ppt_deck,
             "ppt_meta": ppt_meta,
@@ -2221,6 +2228,172 @@ def create_app(
             synthesize_timeline_first=sync_audio,
         )
         _log_api("INFO", "motion_coder", f"批量专属动效完成：{result['upgraded_count']}/{result['total_targeted']} 幕", project=slug, t0=t0)
+        return jsonify({"result": result, "project": _project_detail(pdir)})
+
+    @app.get("/api/projects/<slug>/director-plan")
+    def api_get_director_plan(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        from factory.director_plan import load_director_plan
+
+        return jsonify({"plan": load_director_plan(pdir)})
+
+    @app.post("/api/projects/<slug>/director-plan")
+    def api_generate_director_plan(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        lcfg = _load_launch_config(pdir)
+        proj_meta = _load_project_meta(pdir)
+        brief = str(body.get("brief") if body.get("brief") is not None else lcfg.get("focus_brief") or "")
+        aspect_ratio = str(body.get("aspect_ratio") or lcfg.get("aspect_ratio") or "3:4")
+        raw_theme = str(body.get("theme") or lcfg.get("theme") or "editorial-motion")
+        theme = _resolve_auto_theme(brief, proj_meta["skill_id"]) if raw_theme == "auto" else raw_theme
+        fps = int(body.get("fps") or lcfg.get("fps") or (60 if theme == "editorial-motion" else 30))
+        raw_dur = body.get("target_duration_sec") if "target_duration_sec" in body else lcfg.get("target_duration_sec")
+        eff_dur = int(raw_dur) if raw_dur is not None and str(raw_dur).strip() != "" else None
+
+        from factory.director_plan import generate_director_plan
+
+        cfg = _cfg()
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                check_cancel()
+                emit_progress(0, 2, "正在通读素材并构思反常识钩子与每幕视觉隐喻...")
+                plan = generate_director_plan(
+                    pdir,
+                    config=cfg,
+                    brief=brief,
+                    target_duration_sec=eff_dur,
+                    aspect_ratio=aspect_ratio,
+                    theme=theme,
+                    fps=fps,
+                )
+                emit_progress(2, 2, f"策划案已生成（共 {len(plan['scenes'])} 幕），请审核确认")
+                return {"scene_count": len(plan["scenes"]), "title": plan["title"]}
+
+            job = jobs.start_generic_job(
+                slug=slug,
+                kind="ai_director",
+                title=f"制片智能体策划 · {slug}",
+                worker=_worker,
+            )
+            return jsonify({"job": job.to_dict()}), 202
+
+        plan = generate_director_plan(
+            pdir,
+            config=cfg,
+            brief=brief,
+            target_duration_sec=eff_dur,
+            aspect_ratio=aspect_ratio,
+            theme=theme,
+            fps=fps,
+        )
+        _log_api("INFO", "director_plan", f"已生成制片策划案（{len(plan['scenes'])} 幕）", project=slug, t0=t0)
+        return jsonify({"plan": plan, "project": _project_detail(pdir)})
+
+    @app.put("/api/projects/<slug>/director-plan")
+    def api_save_director_plan(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        raw_plan = body.get("plan") if isinstance(body, dict) and isinstance(body.get("plan"), dict) else body
+        from factory.director_plan import save_director_plan
+
+        saved = save_director_plan(pdir, raw_plan)
+        return jsonify({"plan": saved, "project": _project_detail(pdir)})
+
+    @app.post("/api/projects/<slug>/director-plan/revise")
+    def api_revise_director_plan(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        feedback = str(body.get("feedback") or "").strip()
+        cur_plan = body.get("plan") if isinstance(body.get("plan"), dict) else None
+
+        from factory.director_plan import revise_director_plan
+
+        cfg = _cfg()
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                check_cancel()
+                emit_progress(0, 2, "制片智能体正在按你的意见调整剧本与视觉隐喻...")
+                plan = revise_director_plan(pdir, config=cfg, feedback=feedback, current_plan=cur_plan)
+                emit_progress(2, 2, f"策划案已按意见更新（共 {len(plan['scenes'])} 幕）")
+                return {"scene_count": len(plan["scenes"]), "title": plan["title"]}
+
+            job = jobs.start_generic_job(
+                slug=slug,
+                kind="ai_director",
+                title=f"调整制片策划案 · {slug}",
+                worker=_worker,
+            )
+            return jsonify({"job": job.to_dict()}), 202
+
+        plan = revise_director_plan(pdir, config=cfg, feedback=feedback, current_plan=cur_plan)
+        _log_api("INFO", "director_plan", f"已按用户意见调整策划案（{len(plan['scenes'])} 幕）", project=slug, t0=t0)
+        return jsonify({"plan": plan, "project": _project_detail(pdir)})
+
+    @app.post("/api/projects/<slug>/director-plan/commit")
+    def api_commit_director_plan(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        lcfg = _load_launch_config(pdir)
+        raw_plan = body.get("plan") if isinstance(body.get("plan"), dict) else None
+        tts_profile = str(body.get("tts_profile") or "draft").strip() or "draft"
+        synth_audio = _is_truthy(body.get("synthesize_audio", True))
+        gen_code = _is_truthy(body.get("generate_code", True))
+        verify_browser = True if "verify_in_browser" not in body else _is_truthy(body.get("verify_in_browser"))
+        bgm = str(body.get("bgm") if body.get("bgm") is not None else lcfg.get("bgm") or "minimal-doc")
+        bgm_vol = float(body.get("bgm_volume") if body.get("bgm_volume") is not None else lcfg.get("bgm_volume", 0.12))
+        sfx = bool(body.get("sfx")) if "sfx" in body else bool(lcfg.get("sfx", True))
+
+        from factory.director_plan import commit_director_plan
+
+        cfg = _cfg()
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                return commit_director_plan(
+                    pdir,
+                    config=cfg,
+                    plan=raw_plan,
+                    tts_profile=tts_profile,
+                    bgm=bgm,
+                    bgm_volume=bgm_vol,
+                    sfx=sfx,
+                    synthesize_audio=synth_audio,
+                    generate_code=gen_code,
+                    verify_in_browser=verify_browser,
+                    on_progress=lambda c, t, m: emit_progress(c, t, m),
+                    check_cancelled=check_cancel,
+                )
+
+            job = jobs.start_generic_job(
+                slug=slug,
+                kind="ai_director",
+                title=f"制片智能体生成 60fps 专属动效 · {slug}",
+                worker=_worker,
+            )
+            return jsonify({"job": job.to_dict()}), 202
+
+        result = commit_director_plan(
+            pdir,
+            config=cfg,
+            plan=raw_plan,
+            tts_profile=tts_profile,
+            bgm=bgm,
+            bgm_volume=bgm_vol,
+            sfx=sfx,
+            synthesize_audio=synth_audio,
+            generate_code=gen_code,
+            verify_in_browser=verify_browser,
+        )
+        _log_api("INFO", "director_plan", f"已确认策划案并生成 {result['upgraded_count']}/{result['scene_count']} 幕 60fps 动效", project=slug, t0=t0)
         return jsonify({"result": result, "project": _project_detail(pdir)})
 
     @app.post("/api/projects/<slug>/ingest-ppt")

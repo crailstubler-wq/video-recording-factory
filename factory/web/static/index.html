@@ -285,7 +285,55 @@
                   </div>
 
                   <div class="card-actions-end">
-                    <button id="btn-generate-unified-script" type="button" class="btn btn-primary btn-lg">生成分镜并进入编排 →</button>
+                    <button id="btn-generate-unified-script" type="button" class="btn btn-primary btn-lg">策划剧本与视觉方案（关口 ①②）→</button>
+                  </div>
+                </div>
+
+                <!-- Interactive Director Agent Co-Planning Gate (Gate 1 & Gate 2 inside Web Workbench) -->
+                <div id="director-plan-card" class="surface-card director-plan-card" hidden>
+                  <div class="dp-header">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <h3 style="margin:0;">制片智能体 · 剧本与视觉隐喻策划案</h3>
+                        <span id="dp-meta-badge" class="badge badge-info">关口 ①② 审核中</span>
+                      </div>
+                      <p class="muted" style="margin:4px 0 0;font-size:13px;">先在这里审定整片逻辑、口播与每幕量身定制的画面演法；确认后再由后台自动配音踩点并逐幕编写 60fps 专属动效。</p>
+                    </div>
+                    <div class="btn-group">
+                      <button id="btn-dp-add-scene" type="button" class="btn btn-ghost btn-sm">+ 新增一幕</button>
+                      <button id="btn-dp-save" type="button" class="btn btn-secondary btn-sm">保存修改</button>
+                    </div>
+                  </div>
+
+                  <div class="form-grid-2" style="margin-top:12px;">
+                    <label class="field-stack" for="dp-title">
+                      <span>视频主标题</span>
+                      <input id="dp-title" type="text" autocomplete="off" />
+                    </label>
+                    <label class="field-stack" for="dp-hook">
+                      <span>核心反常识钩子与叙事主线</span>
+                      <input id="dp-hook" type="text" autocomplete="off" />
+                    </label>
+                  </div>
+
+                  <div id="dp-scenes-list" class="dp-scenes-list"></div>
+
+                  <div class="dp-revise-bar">
+                    <input
+                      id="dp-feedback-input"
+                      type="text"
+                      placeholder="对策划案提修改意见（例如：第 3 幕砍短一点、第 5 幕重点突出央行规范、增加一幕总结）..."
+                      autocomplete="off"
+                    />
+                    <button id="btn-dp-revise" type="button" class="btn btn-secondary">✨ 按意见调整策划案</button>
+                  </div>
+
+                  <div class="dp-footer">
+                    <label class="dp-code-toggle" for="dp-gen-code-toggle">
+                      <input id="dp-gen-code-toggle" type="checkbox" checked />
+                      <span>确认后自动配音拿毫秒轴，并逐幕生成 60fps 专属动效代码（含三帧自检返修）</span>
+                    </label>
+                    <button id="btn-dp-commit" type="button" class="btn btn-primary btn-lg">✓ 确认方案，生成 60fps 专属动效 →</button>
                   </div>
                 </div>
 

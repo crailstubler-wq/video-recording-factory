@@ -3318,3 +3318,82 @@ textarea { width: 100%; resize: vertical; min-height: 68px; }
   border-radius: 8px;
 }
 
+/* Director Agent Co-Planning Gate Card (Gate 1 & Gate 2) */
+.director-plan-card {
+  margin-top: 16px;
+  padding: 20px 22px;
+  border: 1.5px solid rgba(168, 68, 53, 0.28);
+  background: linear-gradient(180deg, rgba(250, 248, 244, 0.96), #ffffff 42%);
+}
+.dp-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dp-scenes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+.dp-scene-item {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dp-scene-item.is-dark-tone {
+  border-left: 4px solid #1d1c1a;
+  background: #faf9f7;
+}
+.dp-scene-item.is-light-tone {
+  border-left: 4px solid #a84435;
+}
+.dp-scene-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dp-scene-head input[data-dp-field="title"] {
+  flex: 1;
+  min-width: 180px;
+  font-weight: 600;
+}
+.dp-scene-head select[data-dp-field="motion_tone"] {
+  width: 132px;
+}
+.dp-revise-bar {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+.dp-revise-bar input {
+  flex: 1;
+}
+.dp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.dp-code-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+

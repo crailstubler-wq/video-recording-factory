@@ -1,0 +1,463 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from factory.ai_director import (
+    MAX_SOURCE_CHARS,
+    _collect_inputs,
+    _sanitize_evidence,
+    script_write_lock,
+)
+from factory.ai_polish import _call_llm_text, _extract_json_object
+from factory.config import FactoryConfig
+from factory.doc_digest import build_structured_source_digest
+from factory.ingest import ingest_project_inputs
+from factory.motion_coder import design_episode_code_motion
+from factory.preview import render_script_preview
+from factory.project_manifest import clear_narration_lock, record_skill_execution, refresh_project_manifest
+from factory.schema import VideoScript, load_script, save_script
+from factory.skill_registry import build_skill_runtime_context
+from factory.stage_gate import confirm_stage
+
+PLAN_FILENAME = "director_plan.json"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def plan_path(project_dir: Path) -> Path:
+    return Path(project_dir).resolve() / "work" / PLAN_FILENAME
+
+
+def _atomic_write_json(dst: Path, payload: Dict[str, Any]) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def load_director_plan(project_dir: Path) -> Optional[Dict[str, Any]]:
+    path = plan_path(project_dir)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) and isinstance(raw.get("scenes"), list) else None
+    except (OSError, ValueError):
+        return None
+
+
+def sanitize_director_plan(
+    raw: Dict[str, Any],
+    *,
+    default_title: str = "未命名策划案",
+    aspect_ratio: str = "3:4",
+    theme: str = "editorial-motion",
+    fps: int = 60,
+    target_duration_sec: Optional[int] = None,
+    valid_sources: Optional[set[str]] = None,
+    existing_revisions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("导演策划案必须为 JSON 对象")
+    raw_scenes = raw.get("scenes")
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise ValueError("导演策划案至少需要包含 1 幕分镜")
+
+    cleaned_scenes: List[Dict[str, Any]] = []
+    used_ids: set[str] = set()
+    for idx, item in enumerate(raw_scenes, start=1):
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or f"s{idx:02d}").strip()
+        if not sid or sid in used_ids:
+            sid = f"s{idx:02d}"
+        while sid in used_ids:
+            idx += 1
+            sid = f"s{idx:02d}"
+        used_ids.add(sid)
+
+        title = str(item.get("title") or f"第 {len(cleaned_scenes) + 1} 幕").strip()[:60]
+        tone = str(item.get("motion_tone") or "light").strip().lower()
+        if tone not in ("light", "dark", "auto"):
+            tone = "light"
+        metaphor = str(item.get("visual_metaphor") or item.get("motion_concept") or "").strip()[:320]
+        if not metaphor:
+            metaphor = f"围绕「{title}」用极简几何图形与弹簧动效演进核心机制。"
+
+        raw_lines = item.get("spoken_lines")
+        lines: List[str] = []
+        if isinstance(raw_lines, list):
+            for ln in raw_lines:
+                s = str(ln or "").strip()
+                if s:
+                    lines.append(s[:120])
+        elif isinstance(raw_lines, str) and raw_lines.strip():
+            lines = [x.strip()[:120] for x in raw_lines.splitlines() if x.strip()]
+        if not lines:
+            lines = [f"下面看{title}的核心逻辑。"]
+
+        ev = _sanitize_evidence(item.get("evidence"), valid_sources) if valid_sources is not None else (
+            item.get("evidence") if isinstance(item.get("evidence"), list) else []
+        )
+        cleaned_scenes.append(
+            {
+                "id": sid,
+                "title": title,
+                "motion_tone": tone,
+                "visual_metaphor": metaphor,
+                "spoken_lines": lines[:8],
+                "evidence": ev,
+            }
+        )
+
+    if not cleaned_scenes:
+        raise ValueError("导演策划案有效分镜为空")
+
+    ar = str(raw.get("aspect_ratio") or aspect_ratio or "3:4").strip()
+    if ar not in ("16:9", "9:16", "3:4"):
+        ar = "3:4"
+    eff_theme = str(raw.get("theme") or theme or "editorial-motion").strip()
+    if eff_theme not in ("tech-dark", "biz-light", "warm-paper", "editorial-paper", "blueprint-tech", "editorial-motion"):
+        eff_theme = "editorial-motion"
+    try:
+        eff_fps = int(raw.get("fps") or fps or 60)
+    except (TypeError, ValueError):
+        eff_fps = 60
+    if eff_fps not in (24, 25, 30, 48, 50, 60):
+        eff_fps = 60 if eff_theme == "editorial-motion" else 30
+
+    raw_dur = raw.get("target_duration_sec", target_duration_sec)
+    eff_dur: Optional[int] = None
+    if raw_dur is not None and str(raw_dur).strip() != "":
+        try:
+            eff_dur = max(15, min(1800, int(raw_dur)))
+        except (TypeError, ValueError):
+            eff_dur = target_duration_sec
+
+    revs = list(existing_revisions or [])
+    if isinstance(raw.get("revision_notes"), list):
+        for r in raw["revision_notes"]:
+            sr = str(r or "").strip()
+            if sr and sr not in revs:
+                revs.append(sr)
+
+    return {
+        "schema_version": 1,
+        "status": str(raw.get("status") or "draft"),
+        "title": str(raw.get("title") or default_title).strip()[:80] or default_title,
+        "subtitle": str(raw.get("subtitle") or "").strip()[:120],
+        "hook": str(raw.get("hook") or "").strip()[:240],
+        "audience": str(raw.get("audience") or "").strip()[:120],
+        "aspect_ratio": ar,
+        "theme": eff_theme,
+        "fps": eff_fps,
+        "target_duration_sec": eff_dur,
+        "revision_notes": revs[-12:],
+        "updated_at": _utc_now(),
+        "scenes": cleaned_scenes,
+    }
+
+
+def save_director_plan(project_dir: Path, plan: Dict[str, Any]) -> Dict[str, Any]:
+    existing = load_director_plan(project_dir) or {}
+    clean = sanitize_director_plan(
+        plan,
+        default_title=existing.get("title") or Path(project_dir).name,
+        aspect_ratio=existing.get("aspect_ratio") or "3:4",
+        theme=existing.get("theme") or "editorial-motion",
+        fps=int(existing.get("fps") or 60),
+        target_duration_sec=existing.get("target_duration_sec"),
+        existing_revisions=existing.get("revision_notes"),
+    )
+    _atomic_write_json(plan_path(project_dir), clean)
+    return clean
+
+
+def generate_director_plan(
+    project_dir: Path,
+    *,
+    config: FactoryConfig,
+    brief: str = "",
+    target_duration_sec: Optional[int] = None,
+    aspect_ratio: str = "3:4",
+    theme: str = "editorial-motion",
+    fps: int = 60,
+) -> Dict[str, Any]:
+    """Gate 1 & 2: Read source docs and co-plan a concise script + per-scene custom visual metaphors."""
+    project_dir = Path(project_dir).resolve()
+    docs, _ = _collect_inputs(project_dir)
+    if not docs:
+        raise ValueError("请先上传文档、抓取网页或粘贴正文素材，再启动制片智能体策划")
+
+    digest_info = build_structured_source_digest(docs, max_chars=min(MAX_SOURCE_CHARS, 12000))
+    source_text = digest_info.get("digest_text") or ""
+    valid_sources = {rel for rel, _ in docs}
+    valid_list = "、".join(sorted(valid_sources))
+    dur_hint = f"约 {int(target_duration_sec)} 秒" if target_duration_sec else "约 90~120 秒（5~7 幕）"
+    focus_hint = brief.strip() or "提炼最抓人的反常识冲突、底层原理与硬核证据，让观众一眼看懂。"
+
+    prompt = f"""你是顶级科普短视频制片导演（参考 stormzhang / Vox 极简信息动效风格）。
+先不要写代码，请通读素材，帮用户策划一份**结构清晰、逻辑递进、每幕都有量身定制视觉隐喻**的导演策划案 JSON，直接快速输出 JSON，不要多余解释。
+
+【目标】时长：{dur_hint} | 画幅：{aspect_ratio} | 讲解侧重点：{focus_hint}
+【可用原文路径（仅能引用这里面的路径）】{valid_list}
+
+【策划铁律】
+1. **反常识钩子开场**：第 1 幕先抛观众最容易误解的问题或冲突，再层层拆解，最后收口闭环。
+2. **每幕专属视觉隐喻（严禁套话、严禁列表卡片）**：`visual_metaphor` 必须具体写出这一幕画什么物体、怎么动、怎么随口播变化（例如“上半区防火墙双粗管数据洪流 vs 下半区网闸机械摆渡开关左右交替通断”“千兆粗管道里飘过一粒 0.002% 蓝色脉冲点”）。
+3. **明暗情绪节奏**：整体以 `light`（暖石纸底）为主，在数据冲击、危机转折或收尾闭环安排 1~2 幕 `dark`（炭黑暗场）。
+4. **口播自然简短**：每幕 `spoken_lines` 放 3~4 句口语短句，每句 12~24 汉字，全部事实数据严格忠于原文。
+
+仅输出严格 JSON：
+{{
+  "title": "吸引人的主标题",
+  "subtitle": "一句话副标题",
+  "hook": "一句话说明整片反常识钩子与叙事主线",
+  "audience": "目标观众画像",
+  "scenes": [
+    {{
+      "id": "s01",
+      "title": "两段式短标题（可用，或：分隔，后半句高亮）",
+      "motion_tone": "light 或 dark",
+      "visual_metaphor": "35~90字具体描述本幕定制画面与动态演进过程",
+      "spoken_lines": ["第1句口播短句。", "第2句口播短句。", "第3句口播短句。"],
+      "evidence": [{{"source": "{next(iter(sorted(valid_sources)))}", "section": "章节", "excerpt": "简短原文依据"}}]
+    }}
+  ]
+}}
+
+素材摘要：
+{source_text}
+"""
+    raw_reply = _call_llm_text(prompt, config)
+    parsed = _extract_json_object(raw_reply)
+    plan = sanitize_director_plan(
+        parsed,
+        default_title=project_dir.name,
+        aspect_ratio=aspect_ratio,
+        theme=theme,
+        fps=fps,
+        target_duration_sec=target_duration_sec,
+        valid_sources=valid_sources,
+    )
+    _atomic_write_json(plan_path(project_dir), plan)
+    return plan
+
+
+def revise_director_plan(
+    project_dir: Path,
+    *,
+    config: FactoryConfig,
+    feedback: str,
+    current_plan: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Revise an existing DirectorPlan according to user's natural-language feedback."""
+    project_dir = Path(project_dir).resolve()
+    fb = str(feedback or "").strip()
+    if not fb:
+        raise ValueError("请输入你对策划案的修改意见")
+
+    base = current_plan or load_director_plan(project_dir)
+    if not base:
+        raise ValueError("尚未生成导演策划案，请先生成初版策划案")
+
+    docs, _ = _collect_inputs(project_dir)
+    valid_sources = {rel for rel, _ in docs} if docs else None
+
+    prompt = f"""你是制片导演，请严格按照用户的修改意见，调整下面的视频导演策划案 JSON（保留未提及修改的优秀部分，只改用户要求改的地方），仅输出更新后的完整 JSON：
+
+【用户修改意见】
+{fb}
+
+【当前策划案 JSON】
+{json.dumps(base, ensure_ascii=False)}
+"""
+    raw_reply = _call_llm_text(prompt, config)
+    parsed = _extract_json_object(raw_reply)
+    revs = list(base.get("revision_notes") or [])
+    revs.append(fb[:160])
+    updated = sanitize_director_plan(
+        parsed,
+        default_title=base.get("title") or project_dir.name,
+        aspect_ratio=base.get("aspect_ratio") or "3:4",
+        theme=base.get("theme") or "editorial-motion",
+        fps=int(base.get("fps") or 60),
+        target_duration_sec=base.get("target_duration_sec"),
+        valid_sources=valid_sources,
+        existing_revisions=revs,
+    )
+    _atomic_write_json(plan_path(project_dir), updated)
+    return updated
+
+
+def commit_director_plan(
+    project_dir: Path,
+    *,
+    config: FactoryConfig,
+    plan: Optional[Dict[str, Any]] = None,
+    tts_profile: str = "draft",
+    bgm: str = "minimal-doc",
+    bgm_volume: float = 0.12,
+    sfx: bool = True,
+    synthesize_audio: bool = True,
+    generate_code: bool = True,
+    verify_in_browser: bool = True,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Gate 3 entry: Commit approved plan -> script.yaml -> optional TTS timeline -> per-scene 60fps code_motion."""
+    project_dir = Path(project_dir).resolve()
+    raw_plan = plan or load_director_plan(project_dir)
+    if not raw_plan:
+        raise ValueError("未找到可确认的导演策划案")
+
+    clean_plan = save_director_plan(project_dir, {**raw_plan, "status": "approved"})
+    ingest_project_inputs(project_dir)
+
+    script_scenes: List[Dict[str, Any]] = []
+    for sc in clean_plan["scenes"]:
+        beats = [
+            {"id": f"b{bi:02d}", "lines": [{"text": ln}]}
+            for bi, ln in enumerate(sc["spoken_lines"], start=1)
+        ]
+        script_scenes.append(
+            {
+                "id": sc["id"],
+                "template": "motion_metaphor",
+                "title": sc["title"],
+                "motion_tone": sc["motion_tone"],
+                "motion_variant": "bridge_flow",
+                "motion_concept": sc["visual_metaphor"],
+                "evidence": sc.get("evidence") or [],
+                "beats": beats,
+            }
+        )
+
+    eff_theme = clean_plan["theme"]
+    eff_fps = int(clean_plan["fps"] or (60 if eff_theme == "editorial-motion" else 30))
+    script = VideoScript.model_validate(
+        {
+            "meta": {
+                "title": clean_plan["title"],
+                "subtitle": clean_plan.get("subtitle") or clean_plan.get("hook") or "",
+                "aspect_ratio": clean_plan["aspect_ratio"],
+                "fps": eff_fps,
+                "theme": eff_theme,
+                "transition": "fade",
+                "transition_ms": 220,
+                "bgm": bgm,
+                "bgm_volume": max(0.0, min(0.5, float(bgm_volume))),
+                "sfx": bool(sfx),
+                "target_duration_sec": clean_plan.get("target_duration_sec"),
+                "tts": {"profile": tts_profile, "speed": 1.04},
+            },
+            "scenes": script_scenes,
+        }
+    )
+
+    script_path = project_dir / "script.yaml"
+    with script_write_lock(project_dir):
+        if script_path.is_file():
+            try:
+                save_script(load_script(script_path), project_dir / "work" / "script_backup.yaml")
+            except Exception:
+                pass
+        save_script(script, script_path)
+        render_script_preview(script, project_dir / "script_preview.md")
+        clear_narration_lock(project_dir)
+
+    eff_skill_ctx = build_skill_runtime_context(project_dir, root_dir=config.root_dir)
+    if eff_skill_ctx is not None:
+        record_skill_execution(
+            project_dir,
+            action="director_plan_commit",
+            skill_id=eff_skill_ctx["skill_id"],
+            skill_version=eff_skill_ctx["version"],
+            skills_root=config.root_dir,
+            detail={"scene_count": len(script.scenes), "generate_code": bool(generate_code)},
+        )
+    else:
+        refresh_project_manifest(project_dir, skills_root=config.root_dir)
+
+    total_steps = len(script.scenes) + (1 if synthesize_audio else 0)
+    done_steps = 0
+
+    if check_cancelled is not None:
+        check_cancelled()
+
+    timeline_ready = False
+    duration_sec = 0.0
+    if synthesize_audio:
+        if on_progress is not None:
+            on_progress(0, max(1, total_steps), "正在合成配音并计算精确毫秒时间轴...")
+        from factory.timeline import build_timeline_and_srt
+        from factory.tts import create_tts_provider
+
+        tts = create_tts_provider(
+            config,
+            cache_dir=project_dir / "work" / "tts_cache",
+            profile=script.meta.tts.profile,
+            explicit_provider=script.meta.tts.provider,
+            explicit_voice=script.meta.tts.voice,
+            explicit_resource_id=script.meta.tts.resource_id,
+            speed=script.meta.tts.speed,
+        )
+        try:
+            manifest, _ = build_timeline_and_srt(script, project_dir, tts)
+            timeline_ready = True
+            duration_sec = round(manifest.total_duration_ms / 1000.0, 2)
+        finally:
+            tts.close()
+        done_steps += 1
+
+    motion_summary: Dict[str, Any] = {
+        "total_targeted": 0,
+        "upgraded_count": 0,
+        "failed_count": 0,
+        "upgraded": [],
+        "failed": [],
+    }
+    if generate_code:
+        if check_cancelled is not None:
+            check_cancelled()
+        motion_summary = design_episode_code_motion(
+            project_dir,
+            config=config,
+            scene_ids=[sc.id for sc in script.scenes],
+            max_scenes=len(script.scenes),
+            synthesize_timeline_first=False,
+            verify_in_browser=verify_in_browser,
+            on_progress=(
+                (lambda c, t, msg: on_progress(done_steps + c, max(1, total_steps), msg))
+                if on_progress is not None
+                else None
+            ),
+            check_cancelled=check_cancelled,
+        )
+
+    confirm_stage(project_dir, "script")
+    if timeline_ready:
+        confirm_stage(project_dir, "voice")
+
+    return {
+        "ok": True,
+        "scene_count": len(script.scenes),
+        "timeline_ready": timeline_ready,
+        "duration_sec": duration_sec,
+        "upgraded_count": motion_summary["upgraded_count"],
+        "failed_count": motion_summary["failed_count"],
+        "upgraded": motion_summary["upgraded"],
+        "failed": motion_summary["failed"],
+    }
