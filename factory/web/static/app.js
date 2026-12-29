@@ -3000,6 +3000,27 @@ function setLaunchMode(mode) {
   state.newProjectMode = isPpt ? "ppt" : "article";
   state.newProjectType = isPpt ? "ppt" : "markdown";
 
+  // Apply clean mode-specific defaults when the user hasn't manually customized them yet
+  if (!isPpt) {
+    if (!state.launchThemeEdited) state.launchConfig.theme = "editorial-motion";
+    if (!state.launchAspectEdited) state.launchConfig.aspect_ratio = "3:4";
+    if (!state.launchBgmEdited) state.launchConfig.bgm = "minimal-doc";
+    if (!state.launchSfxEdited) state.launchConfig.sfx = true;
+    state.launchConfig.fps = state.launchConfig.theme === "editorial-motion" ? 60 : 30;
+    const skillSel = $("new-project-skill-select");
+    if (skillSel && !state.newProjectSkillEdited && [...skillSel.options].some((o) => o.value === "editorial-motion")) {
+      skillSel.value = "editorial-motion";
+    }
+  } else {
+    if (!state.launchThemeEdited) state.launchConfig.theme = "auto";
+    if (!state.launchAspectEdited) state.launchConfig.aspect_ratio = "16:9";
+    if (!state.launchBgmEdited) state.launchConfig.bgm = "none";
+    if (!state.launchSfxEdited) state.launchConfig.sfx = false;
+    state.launchConfig.fps = 30;
+    const skillSel = $("new-project-skill-select");
+    if (skillSel && !state.newProjectSkillEdited) skillSel.value = "auto";
+  }
+
   document.querySelectorAll("#new-project-type-cards [data-launch-mode]").forEach((btn) => {
     const selected = btn.dataset.launchMode === state.newProjectMode;
     btn.classList.toggle("is-selected", selected);
@@ -3052,10 +3073,11 @@ function updateLaunchModalUI() {
   if ($("launch-sfx-toggle")) $("launch-sfx-toggle").checked = Boolean(lc.sfx);
 
   const durLabel = LAUNCH_DURATION_LABELS[durKey] || `${durKey}s`;
+  const fpsTag = Number(lc.fps || 30) === 60 ? " · 60fps" : "";
   if ($("launch-summary-line")) {
     $("launch-summary-line").textContent = isPpt
       ? `PPT 原画录课 · ${tierMeta.label}`
-      : `${lc.aspect_ratio} · ${durLabel} · ${themeMeta.label} · ${tierMeta.label}`;
+      : `${lc.aspect_ratio} · ${durLabel} · ${themeMeta.label}${fpsTag} · ${tierMeta.label}`;
   }
 }
 
@@ -3071,9 +3093,12 @@ function openNewProjectModal() {
   state.newProjectSkillEdited = false;
   state.launchThemeEdited = false;
   state.launchAspectEdited = false;
+  state.launchBgmEdited = false;
+  state.launchSfxEdited = false;
   state.launchConfig = {
     theme: "auto",
     aspect_ratio: "16:9",
+    fps: 30,
     target_duration_sec: null,
     production_tier: "custom",
     bgm: "none",
@@ -3364,6 +3389,7 @@ function bindEvents() {
     btn.addEventListener("click", () => {
       state.launchThemeEdited = true;
       state.launchConfig.theme = btn.dataset.launchTheme;
+      state.launchConfig.fps = btn.dataset.launchTheme === "editorial-motion" ? 60 : 30;
       updateLaunchModalUI();
     });
   });
@@ -3388,10 +3414,12 @@ function bindEvents() {
     });
   });
   $("launch-bgm-select").addEventListener("change", (e) => {
+    state.launchBgmEdited = true;
     state.launchConfig.bgm = e.target.value;
     updateLaunchModalUI();
   });
   $("launch-sfx-toggle").addEventListener("change", (e) => {
+    state.launchSfxEdited = true;
     state.launchConfig.sfx = Boolean(e.target.checked);
     updateLaunchModalUI();
   });
