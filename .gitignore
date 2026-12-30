@@ -10,7 +10,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 
-# Episode Build Caches & Large Media Outputs
+# Episode Build Caches, Local User Projects & Large Media Outputs
+projects/
 projects/*/work/
 projects/*/output/*.mp4
 projects/*/output/*.wav

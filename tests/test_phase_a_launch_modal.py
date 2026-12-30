@@ -17,9 +17,6 @@ from factory.web.server import create_app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-SCREENSHOT_PATH = Path(
-    "/Users/kunli/.gemini/antigravity-cli/brain/bb8bb117-f391-45c6-9e82-0336c6782f27/launch_modal_sip.png"
-)
 
 
 def _link_stage(root: Path) -> None:
@@ -162,8 +159,13 @@ class TestPhaseALaunchConfigAndModal(unittest.TestCase):
                     self.assertIn("暖米纸纹理", page.locator("#launch-theme-desc").inner_text())
 
                     # Capture crisp full-window PNG screenshot of the open Sip-inspired launchpad modal
-                    SCREENSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(path=str(SCREENSHOT_PATH), full_page=False)
+                    shot_path = (
+                        Path(os.environ["LAUNCH_MODAL_SCREENSHOT"])
+                        if os.environ.get("LAUNCH_MODAL_SCREENSHOT")
+                        else (root / "artifacts" / "launch_modal_sip.png")
+                    )
+                    shot_path.parent.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(shot_path), full_page=False)
 
                     # Verify modal submits and persists launch_config end-to-end
                     page.click("#btn-submit-new-project")

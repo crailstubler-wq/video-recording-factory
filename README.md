@@ -1,89 +1,100 @@
-# 视频录制工厂
+# Video Recording Factory
 
-将讲稿与画面素材编排为配音视频，或导入 PPTX / 幻灯片 PDF 生成初稿。支持**本地 Web 可视化工作台**（`python3 -m factory.cli ui`）与命令行（`python3 -m factory.cli`）双入口，两者共享同一套项目目录与渲染引擎。
+A local deterministic AI video production studio that turns documents, articles, web pages, and `.pptx` / `.pdf` slide decks into broadcast-grade narrated videos (`3:4`, `9:16`, `16:9` @ `30fps` / `60fps`) with **24kHz sample-accurate audio-subtitle synchronization**, **AI Director co-planning**, **60fps spring-physics custom motion graphics (`code_motion`)**, **X-Ray layout self-repair**, and **12-check automated QA**.
 
-## 快速启动本地 Web 工作台
+Ships with both a **local Web Workbench** (`python3 -m factory.cli ui`) and a **headless CLI** (`python3 -m factory.cli`) sharing the exact same rendering, timeline, TTS, BGM ducking, and QA engine.
+
+---
+
+## Core Capabilities
+
+### 1. Document / Article / Web URL → Editorial-Motion Explainer Videos (AI-First)
+- **Interactive AI Director Co-Planning Gate (Gate 1 & 2)**: Ingests Markdown, TXT, HTML, PDF, DOCX (with automatic embedded image extraction), or public web URLs, then drafts an editable **Director Plan** (anti-intuitive hook, scene structure, light/dark mood rhythm, bespoke visual metaphor per scene, and concise spoken lines). Review, edit inline, or revise with natural-language feedback before rendering.
+- **60fps Spring-Physics Sandboxed `code_motion` Engine**: After plan approval, synthesizes speech first to lock exact millisecond beat timings, then runs a **4-way parallel AI motion coder** to write deterministic 60fps Canvas 2D visual metaphors using the built-in `M` spring-physics toolkit (`M.spring`, sub-pixel `M.path`, `M.headline`, `M.boxNode`, `M.pipe`, `M.grid`, `M.docCard`, `M.callout`, 18 vector icons).
+- **X-Ray Overlap & Bounds Self-Repair**: Instruments every rendered text box, pill, and card inside a shared headless browser verifier to catch text collisions, subtitle-zone intrusion, missing headlines, frozen canvases, and runtime exceptions—automatically feeding precise diagnostics back to the LLM for self-repair.
+- **Multi-Aspect & Knowledge Cards**: Native `3:4` (`1080×1440`, ideal for Xiaohongshu / WeChat Channels), `9:16` (`1080×1920`), and `16:9` (`1920×1080`), plus one-click `3:4` cover + carousel card ZIP export and one-source multi-video series derivation.
+
+### 2. Original-PPT Slide-Locked Lecture Recording
+- Preserves original `.pptx` / `.pdf` slide visuals (supporting paired `.pptx` + `.pdf` imports for pixel-faithful layout plus speaker notes).
+- Locks original speaker notes verbatim while optionally generating spoken narration and interactive spotlight highlight boxes for slides without notes.
+- Supports per-slide native animations, smooth transitions, and live WYSIWYG preview.
+
+### 3. Deterministic Audio, Visual Engine & Automated QA
+- **24kHz Sample-Accurate Timeline**: Zero A/V drift across burned-in subtitles, standalone `.srt`, and beat-synced visual triggers.
+- **Multi-Provider TTS & Voice Cloning**: Supports offline macOS `say` (`draft`), Edge TTS (`free`), local Kokoro (`local-hd`), Alibaba Qwen TTS (`qwen`), and Volcengine Doubao (`seed-tts-2.0` / `seed-tts-3.0` + `seed-icl-2.0` personal voice cloning with safety confirmation gates).
+- **Broadcast Audio Mixing**: Procedural BGM presets (`minimal-doc`, `warm-piano`, `tech-pulse`) with sidechain voice ducking, transition micro-SFX, and `-16 LUFS` loudness normalization.
+- **12-Check Automated QA**: Verifies A/V duration sync, SRT monotonicity, non-blank frames, full decode, non-silent audio, layout & caption safe-zone integrity, content coverage, voice consistency, source/lock integrity, fact grounding, visual pacing, and target duration drift.
+- **Reusable Skills & Reference Video Reverse-Engineering**: Includes 8 built-in production Skills (`editorial-motion`, `cutaway-science`, `ppt-lecture`, `knowledge-explainer`, `editorial-science`, `social-short`, `exec-briefing`, `tech-architecture`) plus reference MP4 reverse-probing to extract color palettes, shot cadence, and reusable custom Skills.
+
+---
+
+## Quick Start
+
+### Prerequisites
+- Python 3.10+
+- `ffmpeg` and `ffprobe` in `PATH`
+- Google Chrome / Chromium (Playwright)
+- Node.js (used for JS syntax validation of generated `code_motion` scenes)
+- Optional: LibreOffice (for direct `.pptx` rendering when no paired `.pdf` is provided)
+
+### Installation
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 -m playwright install chromium
+cp .env.example .env
+# Fill in your LLM_API_KEY / LLM_BASE_URL / LLM_MODEL (and optional TTS keys) in .env
+```
+
+### Launch the Local Web Workbench
 
 ```bash
 python3 -m factory.cli ui
 ```
 
-默认仅监听本机 `http://127.0.0.1:8765` 并自动打开浏览器（支持 `--port` 与 `--no-open`），提供：
-- **PPT 原画锁定讲解模式**：拖入 PPTX / 幻灯片 PDF（支持同时拖入同名 `.pptx` + `.pdf`），锁定原版 PPT 画面不动，左侧缩略页码目录 + 右侧真实舞台预览与拖拽聚光框，专注写/润色讲稿与同步字幕；
-- **普通文档双模式编导**：上传 MD / TXT / PDF / DOCX 与配图后，支持**AI 智能编导**（输入录制需求，自动选用 8 类动态图文模板、分离画面卡片与口语讲稿并调度配图）或**免费规则快拆**；
-- **AI 口语润色**：支持「润色本页 / 润色全片 / 一键撤销」，在「声音与设置」页精简为「语音服务配置」与「AI 润色与编导配置」两张清晰卡片（本机已登录百炼 `bl` CLI 时免填 Key 自动可用，也支持自定义 OpenAI 兼容接口或完全关闭）；
-- **录制与成片交付**：单并发防爆内存后台构建 + SSE 实时四阶段日志、在线播放成片（带字幕/纯净版切换）、4 项质检报告、`contact_sheet.jpg` 与 MP4/SRT 下载；
-- **个人声音克隆**：上传 10~20 秒个人录音，后付费/预付费说明清晰展开，支持页面试听样音与确认激活。
+Opens `http://127.0.0.1:8765` locally (bound to `127.0.0.1` only; supports `--port` and `--no-open`).
 
-## 安装与运行环境
+---
 
-使用 Python 3.10+，在项目根目录执行：
+## CLI Workflows
+
+### Document / Explainer Video
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m playwright install chromium
-python -m factory.cli --help
+python3 -m factory.cli init projects/demo
+python3 -m factory.cli preview projects/demo
+python3 -m factory.cli build projects/demo --tts draft --skip-clean
+python3 -m factory.cli qa projects/demo
 ```
 
-还需要 PATH 中有 `ffmpeg` 和 `ffprobe`。渲染方案使用 Chrome/Playwright 和 FFmpeg；当前计划实现面向 macOS，使用系统 `say` 和 VideoToolbox 编码器。`draft` 语音需要 macOS；`free` 使用需要联网的 Edge TTS；`pro` 和个人声音使用火山引擎，需要有效凭据和相应服务权限。网络、云服务可用性、价格及速度均不作保证，请以服务商当前条件和实际运行结果为准。
-
-## 普通文档工作流
-
-把 MD、TXT、PDF、DOCX 和图片放入项目的 `inputs/`，再执行：
+### PPT / PDF Slide-Locked Lecture
 
 ```bash
-python -m factory.cli init projects/demo
+python3 -m factory.cli ingest-ppt /path/to/deck.pptx --project projects/slides --tts draft
+python3 -m factory.cli preview projects/slides
+python3 -m factory.cli build projects/slides --tts draft
 ```
 
-这一步扫描素材并写入 `ingested_context.md`，**不会自动生成讲稿**。需由人工或 Agent 根据摘要编写 `projects/demo/script.yaml`。例如：
-
-```yaml
-meta:
-  title: 示例讲解
-  tts:
-    profile: draft
-scenes:
-  - id: s01
-    template: hero
-    title: 欢迎
-    beats:
-      - id: b01
-        lines:
-          - text: 欢迎观看这段讲解。
-```
+### Voice Cloning (Optional, Volcengine)
 
 ```bash
-python -m factory.cli preview projects/demo
-# 审阅并修改 script.yaml 和 script_preview.md 后：
-python -m factory.cli build projects/demo --tts draft
-python -m factory.cli qa projects/demo
+python3 -m factory.cli clone-voice --audio /path/to/voice.wav --speaker-id S_xxxxxx --alias my-voice
+python3 -m factory.cli confirm-voice --alias my-voice
+python3 -m factory.cli build projects/demo --tts my-voice
 ```
 
-`preview` 校验脚本并生成审阅稿；应编辑 `script.yaml`，再重新生成预览。`build --aspect 9:16` 可覆盖画幅，`--skip-clean` 跳过纯净版视频；覆盖选项会写回脚本。构建预期在 `output/` 产生 MP4、SRT、缩略总览和质检报告，默认还生成含软字幕的纯净版。构建自动执行质检，失败时返回非零状态。
+---
 
-## PPT / PDF 工作流
+## Testing
 
 ```bash
-python -m factory.cli ingest-ppt /path/to/deck.pptx --project projects/slides --tts draft
-python -m factory.cli preview projects/slides
-# 审阅、修改 script.yaml 后：
-python -m factory.cli build projects/slides --tts draft
+python3 -m unittest discover -s tests -v
 ```
 
-PPTX 优先读取演讲者备注，缺少备注时从页面文字生成讲稿初稿；PDF 从页面文字生成初稿。请逐页核对画面与讲稿。同目录同名 PDF 且页数一致时优先作为 PPTX 画面；否则尝试 LibreOffice 转换，最后使用浏览器简化重绘。字体、复杂对象和布局可能不同，PDF 也不保证像素级还原。重新导入会覆盖生成的脚本和页面素材，请先备份需要保留的修改。
+---
 
-## 语音配置
-
-`--tts free` 优先使用联网的 Edge TTS；在 macOS 上如果 Edge 不可用，会提示并切换到系统语音，音色会发生变化。`--tts draft` 使用 macOS 系统语音，`--tts pro` 使用火山语音；也可指定已注册的声音别名。火山配置参考 `.env.example`，复制为项目根目录的 `.env` 后填写凭据，不要提交该文件。个人声音复刻示例：
-
-```bash
-python -m factory.cli clone-voice --audio /path/to/voice.wav --speaker-id S_xxxxxx --alias my-voice
-# 或使用后付费自定义 ID：
-python -m factory.cli clone-voice --audio /path/to/voice.wav --custom-id my_voice_01 --alias my-voice
-python -m factory.cli confirm-voice --alias my-voice
-python -m factory.cli build projects/demo --tts my-voice
-```
-
-复刻和收费语音的真实请求需要可用凭据、服务权限与网络，需另行联调；后付费音色应先试听再确认。生成视频前请审阅讲稿与音色，并根据实际服务条款确认费用。
+## Notes & Security
+- Never commit `.env`, API credentials, or private documents under `projects/` (all ignored via `.gitignore`).
+- Cloud LLM and paid TTS providers require valid credentials and active service quotas; verify script, voice choice, and provider terms before production builds.
