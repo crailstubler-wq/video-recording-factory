@@ -18,6 +18,12 @@ from PIL import Image, ImageDraw, ImageFont
 
 from factory.config import FactoryConfig
 from factory.doc_digest import check_numeric_grounding
+from factory.eval_multimodal import (
+    call_independent_eval_vlm,
+    check_screen_number_sync,
+    compare_asr_with_srt,
+    transcribe_mp4_audio,
+)
 from factory.ingest import DOC_EXTS, extract_text_from_file
 from factory.project_manifest import (
     _atomic_write_json,
@@ -576,6 +582,37 @@ def _analyze_snapshot_telemetry(
     return findings
 
 
+def _render_contact_sheet_chunk(
+    chunk: np.ndarray,
+    *,
+    start_sec: int,
+    dst: Path,
+    timeline_scenes: Sequence[Dict[str, Any]],
+    case_id: str,
+    tile_w: int = 320,
+    tile_h: int = 180,
+    cols: int = 5,
+    label_h: int = 26,
+) -> None:
+    font = _load_font(14)
+    rows = (len(chunk) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * tile_w, rows * (tile_h + label_h)), "#161b22")
+    draw = ImageDraw.Draw(sheet)
+    for j, frame in enumerate(chunk):
+        sec = start_sec + j
+        x = (j % cols) * tile_w
+        y = (j // cols) * (tile_h + label_h)
+        sheet.paste(Image.fromarray(frame), (x, y))
+        sid = _scene_id_for_time(float(sec), timeline_scenes)
+        caption_parts = [_fmt_mmss(float(sec))]
+        if sid:
+            caption_parts.append(sid)
+        elif case_id:
+            caption_parts.append(case_id)
+        draw.text((x + 8, y + tile_h + 5), " · ".join(caption_parts), font=font, fill="#e6edf3")
+    sheet.save(dst, format="JPEG", quality=85)
+
+
 def _generate_contact_sheets(
     mp4_path: Path,
     evidence_dir: Path,
@@ -583,9 +620,78 @@ def _generate_contact_sheets(
     timeline_scenes: Sequence[Dict[str, Any]],
     case_id: str = "",
     base_dir: Optional[Path] = None,
+    duration_s: float = 0.0,
+    changed_time_ranges: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> List[str]:
     evidence_dir.mkdir(parents=True, exist_ok=True)
     tile_w, tile_h = 320, 180
+    per_sheet = 20
+    vf_filter = (
+        f"fps=1,scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
+        f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=#161b22,format=rgb24"
+    )
+    frame_bytes = tile_w * tile_h * 3
+
+    # Incremental path: reuse untouched 20s sheet_XXX.jpg files on disk when changed_time_ranges is provided
+    if changed_time_ranges is not None and duration_s > 0:
+        num_sheets = max(1, int(math.ceil(max(1.0, float(duration_s)) / float(per_sheet))))
+        sheet_paths: List[str] = []
+        norm_ranges: List[Tuple[float, float]] = [
+            (min(float(a), float(b)), max(float(a), float(b))) for a, b in changed_time_ranges
+        ]
+        for sheet_idx in range(num_sheets):
+            win_start = float(sheet_idx * per_sheet)
+            win_end = float((sheet_idx + 1) * per_sheet)
+            dst = evidence_dir / f"sheet_{sheet_idx:03d}.jpg"
+            intersects = any(c_start < win_end and c_end > win_start for c_start, c_end in norm_ranges)
+            if not intersects and dst.is_file() and dst.stat().st_size > 0:
+                sheet_paths.append(_rel_or_str(dst, base_dir))
+                continue
+
+            win_dur = max(1.0, min(float(per_sheet), float(duration_s) - win_start))
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-ss",
+                    f"{win_start:.3f}",
+                    "-t",
+                    f"{win_dur:.3f}",
+                    "-i",
+                    str(mp4_path),
+                    "-vf",
+                    vf_filter,
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+            if res.returncode != 0 or not res.stdout:
+                if dst.is_file() and dst.stat().st_size > 0:
+                    sheet_paths.append(_rel_or_str(dst, base_dir))
+                continue
+            count = min(per_sheet, len(res.stdout) // frame_bytes)
+            if count <= 0:
+                continue
+            chunk = np.frombuffer(res.stdout[: count * frame_bytes], dtype=np.uint8).reshape(
+                count, tile_h, tile_w, 3
+            )
+            _render_contact_sheet_chunk(
+                chunk,
+                start_sec=sheet_idx * per_sheet,
+                dst=dst,
+                timeline_scenes=timeline_scenes,
+                case_id=case_id,
+                tile_w=tile_w,
+                tile_h=tile_h,
+            )
+            sheet_paths.append(_rel_or_str(dst, base_dir))
+        return sheet_paths
+
     res = subprocess.run(
         [
             "ffmpeg",
@@ -594,10 +700,7 @@ def _generate_contact_sheets(
             "-i",
             str(mp4_path),
             "-vf",
-            (
-                f"fps=1,scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
-                f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=#161b22,format=rgb24"
-            ),
+            vf_filter,
             "-f",
             "rawvideo",
             "-",
@@ -608,37 +711,25 @@ def _generate_contact_sheets(
     )
     if res.returncode != 0 or not res.stdout:
         return []
-    frame_bytes = tile_w * tile_h * 3
     count = len(res.stdout) // frame_bytes
     if count <= 0:
         return []
 
     frames = np.frombuffer(res.stdout[: count * frame_bytes], dtype=np.uint8).reshape(count, tile_h, tile_w, 3)
-    font = _load_font(14)
-    cols = 5
-    per_sheet = 20
-    label_h = 26
-    sheet_paths: List[str] = []
+    sheet_paths = []
 
     for sheet_idx, start in enumerate(range(0, count, per_sheet)):
         chunk = frames[start : start + per_sheet]
-        rows = (len(chunk) + cols - 1) // cols
-        sheet = Image.new("RGB", (cols * tile_w, rows * (tile_h + label_h)), "#161b22")
-        draw = ImageDraw.Draw(sheet)
-        for j, frame in enumerate(chunk):
-            sec = start + j
-            x = (j % cols) * tile_w
-            y = (j // cols) * (tile_h + label_h)
-            sheet.paste(Image.fromarray(frame), (x, y))
-            sid = _scene_id_for_time(float(sec), timeline_scenes)
-            caption_parts = [_fmt_mmss(float(sec))]
-            if sid:
-                caption_parts.append(sid)
-            elif case_id:
-                caption_parts.append(case_id)
-            draw.text((x + 8, y + tile_h + 5), " · ".join(caption_parts), font=font, fill="#e6edf3")
         dst = evidence_dir / f"sheet_{sheet_idx:03d}.jpg"
-        sheet.save(dst, format="JPEG", quality=85)
+        _render_contact_sheet_chunk(
+            chunk,
+            start_sec=start,
+            dst=dst,
+            timeline_scenes=timeline_scenes,
+            case_id=case_id,
+            tile_w=tile_w,
+            tile_h=tile_h,
+        )
         sheet_paths.append(_rel_or_str(dst, base_dir))
 
     return sheet_paths
@@ -1092,6 +1183,10 @@ def _evaluate_core(
     project_dir: Optional[Path] = None,
     config: Optional[FactoryConfig] = None,
     use_vlm: bool = False,
+    enable_asr: bool = False,
+    enable_ocr: bool = True,
+    low_motion_issue_min_s: Optional[float] = None,
+    changed_time_ranges: Optional[List[Tuple[float, float]]] = None,
     srt_path: Optional[Path] = None,
     expected_srt_path: Optional[Path] = None,
     reference_audio_path: Optional[Path] = None,
@@ -1782,8 +1877,25 @@ def _evaluate_core(
     low_motion_ranges: List[List[float]] = []
     low_motion_candidates: List[Dict[str, Any]] = []
     low_motion_total_s = 0.0
+    short_dwell_ranges: List[List[float]] = []
+    actionable_low_motion_ranges: List[List[float]] = []
+    actionable_candidates: List[Dict[str, Any]] = []
     blank_frame_times: List[float] = []
     min_frame_stddev: Optional[float] = None
+
+    has_motion_scenes = bool(
+        script_obj is not None
+        and any(
+            str(getattr(sc, "template", "") or "") == "code_motion"
+            or str(getattr(sc, "template", "") or "").startswith("motion_")
+            for sc in script_obj.scenes
+        )
+    )
+    eff_low_motion_issue_min_s = (
+        float(low_motion_issue_min_s)
+        if low_motion_issue_min_s is not None
+        else (4.5 if has_motion_scenes else 3.5)
+    )
 
     if decode_ok:
         try:
@@ -1848,6 +1960,24 @@ def _evaluate_core(
                     )
                 low_motion_total_s = round(low_motion_total_s, 2)
 
+                # Denoise short reading dwells (< eff_low_motion_issue_min_s) while preserving raw >=2s metrics
+                whole_video_frozen = (
+                    low_motion_issue_min_s is None
+                    and duration_s > 0
+                    and (low_motion_total_s / float(duration_s)) >= 0.80
+                    and median_delta < MOTION_LOW_DELTA_THRESH
+                )
+                for seg in low_motion_candidates:
+                    seg_dur = float(seg["duration_s"])
+                    is_actionable = seg_dur >= eff_low_motion_issue_min_s or (
+                        whole_video_frozen and seg_dur >= 3.5
+                    )
+                    if is_actionable:
+                        actionable_low_motion_ranges.append([seg["start_s"], seg["end_s"]])
+                        actionable_candidates.append(seg)
+                    else:
+                        short_dwell_ranges.append([seg["start_s"], seg["end_s"]])
+
                 if blank_frame_times:
                     motion_status = "FAIL"
                     motion_blocking = True
@@ -1871,14 +2001,15 @@ def _evaluate_core(
                         repairable=bool(_scene_id_for_time(t_blank, tl_scenes)),
                         repair_strategy="rerender_blank_scene",
                     )
-                elif low_motion_candidates:
+                elif actionable_candidates:
                     motion_status = "REVIEW"
                     motion_blocking = False
                     motion_evidence = (
-                        f"4fps 采样发现 {len(low_motion_candidates)} 段低动效候选区间（累计 {low_motion_total_s:.2f}s，"
-                        f"中位帧差 {median_delta:.3f}）；仅作节奏复查提示，不自动判失败"
+                        f"4fps 采样发现 {len(actionable_candidates)} 段需关注的长低动效区间"
+                        f"（阈值 >= {eff_low_motion_issue_min_s:.1f}s，已忽略 {len(short_dwell_ranges)} 段短阅读停留，"
+                        f"原始低动效累计 {low_motion_total_s:.2f}s，中位帧差 {median_delta:.3f}）；仅作节奏复查提示，不自动判失败"
                     )
-                    for seg in low_motion_candidates[:8]:
+                    for seg in actionable_candidates[:8]:
                         _add_issue(
                             scene_id=seg["scene_id"],
                             time_start_s=seg["start_s"],
@@ -1898,9 +2029,15 @@ def _evaluate_core(
                         )
                 else:
                     motion_status = "PASS"
-                    motion_evidence = (
-                        f"4fps 采样正常（共 {motion_samples} 帧，中位像素差 {median_delta:.3f}，无空白帧及长低动效段）"
-                    )
+                    if short_dwell_ranges:
+                        motion_evidence = (
+                            f"4fps 采样正常（共 {motion_samples} 帧，中位像素差 {median_delta:.3f}；"
+                            f"检测到 {len(short_dwell_ranges)} 段 < {eff_low_motion_issue_min_s:.1f}s 正常阅读停留已降噪忽略）"
+                        )
+                    else:
+                        motion_evidence = (
+                            f"4fps 采样正常（共 {motion_samples} 帧，中位像素差 {median_delta:.3f}，无空白帧及长低动效段）"
+                        )
             else:
                 motion_status = "UNVERIFIED"
                 motion_evidence = "4fps 采样未能获取足够帧数"
@@ -1927,6 +2064,9 @@ def _evaluate_core(
                 "low_motion_total_s": low_motion_total_s,
                 "low_motion_ranges_s": low_motion_ranges,
                 "low_motion_candidates_s": low_motion_candidates,
+                "low_motion_issue_min_s": eff_low_motion_issue_min_s,
+                "short_dwell_ranges_s": short_dwell_ranges,
+                "actionable_low_motion_ranges_s": actionable_low_motion_ranges,
                 "min_frame_stddev": min_frame_stddev,
                 "blank_frame_times_s": blank_frame_times,
             },
@@ -2519,6 +2659,10 @@ def _evaluate_core(
     # ------------------------------------------------------------------
     asr_verified = False
     asr_evidence = ""
+    asr_backend = "none"
+    asr_cer: Optional[float] = None
+    asr_missing_numbers: List[str] = []
+    asr_error = ""
     if pdir is not None:
         asr_doc = _read_json_dict(pdir / "work" / "asr_semantic_verify.json")
         if (
@@ -2528,6 +2672,7 @@ def _evaluate_core(
             and asr_doc.get("artifact_sha256") == artifact_sha256
         ):
             asr_verified = True
+            asr_backend = str(asr_doc.get("backend") or "cached")
             asr_evidence = str(asr_doc.get("summary") or "独立 ASR 语义核验已通过")
 
     human_listen_verified = bool(
@@ -2536,6 +2681,20 @@ def _evaluate_core(
         and existing_human_review.get("artifact_sha256") == artifact_sha256
         and existing_human_review.get("decision") == "ACCEPTED"
     )
+
+    cue_dicts: List[Dict[str, Any]] = [
+        {"start_s": round(s / 1000.0, 3), "end_s": round(e / 1000.0, 3), "text": txt}
+        for s, e, txt in parsed_cues
+    ]
+
+    explicit_asr_mode = (
+        config.get("EVAL_ASR_MODE", "").strip().lower() if config is not None else ""
+    )
+    should_run_asr = bool(enable_asr) or explicit_asr_mode in ("openai_compat", "bl_cli", "local_whisper")
+
+    sem_status = "UNVERIFIED"
+    sem_cov = "UNVERIFIED"
+    sem_evidence = ""
 
     if not expect_audio:
         sem_status = "PASS"
@@ -2549,6 +2708,53 @@ def _evaluate_core(
         sem_status = "PASS"
         sem_cov = "HUMAN_REVIEWED"
         sem_evidence = f"已由人工复核确认（reviewer={existing_human_review.get('reviewer')}）"
+    elif should_run_asr and decode_ok and has_audio and cue_dicts:
+        asr_res = transcribe_mp4_audio(
+            mp4,
+            config=config,
+            work_dir=(pdir / "work" if pdir is not None else None),
+        )
+        asr_backend = str(asr_res.get("backend") or "none")
+        asr_error = str(asr_res.get("error") or "")
+        if asr_res.get("available"):
+            cmp = compare_asr_with_srt(asr_res, cue_dicts)
+            asr_cer = cmp.get("cer")
+            asr_missing_numbers = list(cmp.get("missing_numbers") or [])
+            cmp_status = str(cmp.get("status") or "UNVERIFIED")
+            sem_evidence = str(cmp.get("evidence") or "")
+            if cmp_status == "PASS":
+                asr_verified = True
+                sem_status = "PASS"
+                sem_cov = "ASR_VERIFIED"
+            elif cmp_status in ("REVIEW", "FAIL"):
+                sem_status = cmp_status
+                sem_cov = "REVIEW"
+                for a_iss in cmp.get("issues") or []:
+                    t0 = a_iss.get("time_start_s")
+                    t1 = a_iss.get("time_end_s")
+                    _add_issue(
+                        scene_id=_scene_id_for_time(t0, tl_scenes),
+                        time_start_s=t0,
+                        time_end_s=t1,
+                        bbox_xywh=None,
+                        severity=str(a_iss.get("severity") or "review"),
+                        dimension=str(a_iss.get("dimension") or "audio_av_sync"),
+                        check_id="speech_semantics_review",
+                        evidence=str(a_iss.get("evidence") or ""),
+                        action=str(a_iss.get("action") or "人工听审该时段旁白与字幕一致性"),
+                        verification=str(a_iss.get("verification") or "人工听审确认无错读或漏读"),
+                        repairable=False,
+                    )
+            else:
+                sem_status = "UNVERIFIED"
+                sem_cov = "UNVERIFIED"
+        else:
+            sem_status = "UNVERIFIED"
+            sem_cov = "UNVERIFIED"
+            sem_evidence = (
+                f"独立 ASR 未就绪或转写失败（{asr_error or '未配置 ASR 后端'}）；"
+                "程序化音量与参考波形相关度不证明旁白发音自然度与语义准确"
+            )
     else:
         sem_status = "UNVERIFIED"
         sem_cov = "UNVERIFIED"
@@ -2568,7 +2774,75 @@ def _evaluate_core(
             "metrics": {
                 "expect_audio": expect_audio,
                 "asr_verified": asr_verified,
+                "asr_backend": asr_backend,
+                "asr_cer": asr_cer,
+                "asr_missing_numbers": asr_missing_numbers,
+                "asr_error": asr_error,
                 "human_listen_verified": human_listen_verified,
+            },
+        }
+    )
+
+    # ------------------------------------------------------------------
+    # Check 12: screen_number_ocr_sync (local offline Apple Vision OCR)
+    # ------------------------------------------------------------------
+    ocr_status = "UNVERIFIED"
+    ocr_evidence = ""
+    ocr_cues_checked = 0
+    ocr_mismatches: List[Dict[str, Any]] = []
+
+    if not enable_ocr:
+        ocr_status = "UNVERIFIED"
+        ocr_evidence = "已显式禁用本地画数时序 OCR 核查（enable_ocr=False）"
+    elif not decode_ok or not cue_dicts:
+        ocr_status = "UNVERIFIED"
+        ocr_evidence = "缺少有效视频或字幕时间轴，跳过画数时序 OCR 核查"
+    else:
+        try:
+            ocr_res = check_screen_number_sync(
+                mp4,
+                cue_dicts,
+                timeline_scenes=tl_scenes,
+            )
+            ocr_status = str(ocr_res.get("status") or "UNVERIFIED")
+            ocr_cues_checked = int(ocr_res.get("cues_checked") or 0)
+            ocr_mismatches = list(ocr_res.get("mismatches") or [])
+            ocr_evidence = str(ocr_res.get("evidence") or "")
+            for mm in ocr_mismatches[:8]:
+                t0 = mm.get("time_start_s", mm.get("timestamp_s"))
+                t1 = mm.get("time_end_s", t0)
+                sid = str(mm.get("scene_id") or "") or _scene_id_for_time(t0, tl_scenes)
+                _add_issue(
+                    scene_id=sid,
+                    time_start_s=t0,
+                    time_end_s=t1,
+                    bbox_xywh=mm.get("bbox_xywh"),
+                    severity="review",
+                    dimension="factual_accuracy",
+                    check_id="screen_number_ocr_sync",
+                    evidence=str(mm.get("evidence") or "口播数字与画面主数字不一致"),
+                    action="核对动效节拍切换时机，确保口播报出目标数字时画面主数字同步更新",
+                    verification=f"密集抽帧复查 {max(0.0, float(t0 or 0.0) - 0.5):.1f}s–{float(t1 or t0 or 0.0) + 0.5:.1f}s 画面主数字",
+                    repairable=bool(sid),
+                    repair_strategy="sync_screen_number_timing",
+                )
+        except Exception as exc:
+            ocr_status = "UNVERIFIED"
+            ocr_evidence = f"本地画数时序 OCR 核查异常: {exc}"
+
+    checks.append(
+        {
+            "id": "screen_number_ocr_sync",
+            "category": "ocr",
+            "dimension": "factual_accuracy",
+            "status": ocr_status,
+            "blocking": False,
+            "evidence": ocr_evidence,
+            "metrics": {
+                "enabled": bool(enable_ocr),
+                "cues_checked": ocr_cues_checked,
+                "mismatch_count": len(ocr_mismatches),
+                "mismatches": ocr_mismatches,
             },
         }
     )
@@ -2589,51 +2863,68 @@ def _evaluate_core(
             timeline_scenes=tl_scenes,
             case_id=slug,
             base_dir=base_dir,
+            duration_s=duration_s,
+            changed_time_ranges=changed_time_ranges,
         )
         for rel_or_abs in contact_sheets:
             p = (base_dir / rel_or_abs) if (base_dir is not None and not Path(rel_or_abs).is_absolute()) else Path(rel_or_abs)
             contact_sheet_abs.append(p)
 
-    # Optional independent VLM reviewer
+    # Optional independent VLM reviewer (strictly isolated EVAL_VLM_* / bl_cli)
     vlm_result: Optional[Dict[str, Any]] = None
     vlm_cov = "UNVERIFIED"
+    vlm_isolated = False
+    vlm_backend = "none"
     if use_vlm and config is not None and decode_ok and contact_sheet_abs:
         try:
-            brief_parts: List[str] = []
+            user_goal = ""
+            script_lines: List[str] = []
             if script_obj is not None:
-                brief_parts.append(f"标题: {script_obj.meta.title} / {script_obj.meta.subtitle}")
+                user_goal = f"标题: {script_obj.meta.title} / {script_obj.meta.subtitle}"
                 for sc in script_obj.scenes[:20]:
-                    brief_parts.append(f"- {sc.id} ({sc.template}): {sc.title}")
+                    script_lines.append(f"- {sc.id} ({sc.template}): {sc.title}")
             else:
-                brief_parts.append(f"交付物: {mp4.name}")
+                user_goal = f"交付物: {mp4.name}"
             srt_excerpt = "\n".join(f"[{s/1000:.1f}s-{e/1000:.1f}s] {txt}" for s, e, txt in parsed_cues[:40])
-            vlm_result = _run_independent_vlm_review(
-                config=config,
-                contact_sheet_paths=contact_sheet_abs,
-                brief_text="\n".join(brief_parts),
-                srt_excerpt=srt_excerpt,
-                timeline_scenes=tl_scenes,
+            vlm_raw = call_independent_eval_vlm(
+                config,
+                contact_sheets=contact_sheet_abs,
+                srt_text=srt_excerpt,
+                user_goal=user_goal,
+                script_summary="\n".join(script_lines),
+                coverage_note="仅提供 1Hz 带时间戳联系表截图与字幕文本，未连续播放视频也未听审真实音频。",
             )
-            if vlm_result is not None:
-                vlm_cov = "REVIEW" if vlm_result.get("issues") else "PASS"
-                for v_iss in vlm_result.get("issues") or []:
+            vlm_backend = str(vlm_raw.get("backend") or "none")
+            if vlm_raw.get("available"):
+                vlm_isolated = bool(vlm_raw.get("isolated_from_generator", True))
+                vlm_cov = str(vlm_raw.get("status") or "REVIEW")
+                vlm_result = vlm_raw
+                for v_iss in vlm_raw.get("issues") or []:
+                    t0 = v_iss.get("time_start_s")
+                    t1 = v_iss.get("time_end_s")
+                    sid = str(v_iss.get("scene_id") or "").strip() or _scene_id_for_time(t0, tl_scenes)
                     _add_issue(
-                        scene_id=v_iss["scene_id"],
-                        time_start_s=v_iss["time_start_s"],
-                        time_end_s=v_iss["time_end_s"],
-                        bbox_xywh=v_iss["bbox_xywh"],
-                        severity=v_iss["severity"],
-                        dimension=v_iss["dimension"],
+                        scene_id=sid,
+                        time_start_s=t0,
+                        time_end_s=t1,
+                        bbox_xywh=v_iss.get("bbox_xywh"),
+                        severity=str(v_iss.get("severity") or "review"),
+                        dimension=str(v_iss.get("dimension") or "visual_motion"),
                         check_id="independent_vlm_review",
-                        evidence=v_iss["evidence"],
-                        action=v_iss["action"],
-                        verification=v_iss["verification"],
-                        repairable=bool(v_iss["scene_id"]),
+                        evidence=str(v_iss.get("evidence") or ""),
+                        action=str(v_iss.get("action") or "核查该片段画面与语义一致性"),
+                        verification=str(v_iss.get("verification") or "对该时间窗进行密集抽帧复查"),
+                        repairable=bool(sid),
                         repair_strategy="vlm_localized_fix",
                     )
+            else:
+                vlm_result = None
+                vlm_cov = "UNVERIFIED"
+                vlm_isolated = False
         except Exception:
             vlm_result = None
             vlm_cov = "UNVERIFIED"
+            vlm_isolated = False
 
     # Extract high-res PNG frames for timestamped issues (draw red bbox if provided)
     issue_frames: Dict[str, str] = {}
@@ -2737,8 +3028,11 @@ def _evaluate_core(
         "xray_layout": xray_status,
         "asset_manifest": asset_status,
         "factual_grounding": fg_status,
+        "screen_number_ocr": ocr_status,
         "speech_semantics": sem_cov,
         "vlm_review": vlm_cov,
+        "vlm_isolated": vlm_isolated,
+        "vlm_backend": vlm_backend,
         "human_review": active_human_review["decision"] if active_human_review else "UNVERIFIED",
         "unverified_limits": unverified_limits,
     }
@@ -2797,6 +3091,11 @@ def _evaluate_core(
 def evaluate_mp4_standalone(
     mp4_path: Path,
     *,
+    config: Optional[FactoryConfig] = None,
+    use_vlm: bool = False,
+    enable_asr: bool = False,
+    enable_ocr: bool = True,
+    low_motion_issue_min_s: Optional[float] = None,
     srt_path: Optional[Path] = None,
     expected_srt_path: Optional[Path] = None,
     reference_audio_path: Optional[Path] = None,
@@ -2812,8 +3111,11 @@ def evaluate_mp4_standalone(
     return _evaluate_core(
         Path(mp4_path),
         project_dir=None,
-        config=None,
-        use_vlm=False,
+        config=config,
+        use_vlm=use_vlm,
+        enable_asr=enable_asr,
+        enable_ocr=enable_ocr,
+        low_motion_issue_min_s=low_motion_issue_min_s,
         srt_path=Path(srt_path) if srt_path is not None else None,
         expected_srt_path=Path(expected_srt_path) if expected_srt_path is not None else None,
         reference_audio_path=Path(reference_audio_path) if reference_audio_path is not None else None,
@@ -2837,6 +3139,10 @@ def evaluate_project(
     *,
     config: Optional[FactoryConfig] = None,
     use_vlm: bool = False,
+    enable_asr: bool = False,
+    enable_ocr: bool = True,
+    low_motion_issue_min_s: Optional[float] = None,
+    changed_time_ranges: Optional[List[Tuple[float, float]]] = None,
     reference_audio_path: Optional[Path] = None,
     expect_audio: bool = True,
     write_report: bool = True,
@@ -2896,6 +3202,10 @@ def evaluate_project(
         project_dir=pdir,
         config=config,
         use_vlm=use_vlm,
+        enable_asr=enable_asr,
+        enable_ocr=enable_ocr,
+        low_motion_issue_min_s=low_motion_issue_min_s,
+        changed_time_ranges=changed_time_ranges,
         srt_path=srt_path if srt_path.is_file() else None,
         expected_srt_path=None,
         reference_audio_path=eff_ref_audio,

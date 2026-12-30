@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -171,30 +172,52 @@ def _fmt_sec_span(start_s: object, end_s: object) -> str:
     return f"{_mmss(s)}–{_mmss(e)}" if abs(e - s) >= 0.5 else _mmss(s)
 
 
+def _filter_supported_kwargs(fn, kwargs: dict) -> dict:
+    try:
+        params = inspect.signature(fn).parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return kwargs
+        return {k: v for k, v in kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        return kwargs
+
+
 def cmd_eval(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     from factory.video_eval import evaluate_mp4_standalone, evaluate_project
 
     target = Path(args.project).resolve()
     ref_audio = Path(args.reference_audio).resolve() if args.reference_audio else None
     expect_audio = not bool(args.no_audio_expected)
+    enable_asr = bool(args.enable_asr)
+    enable_ocr = not bool(args.no_ocr)
 
     if target.is_file() and target.suffix.lower() == ".mp4":
         sibling_srt = target.with_suffix(".srt")
-        report = evaluate_mp4_standalone(
-            target,
-            srt_path=sibling_srt if sibling_srt.is_file() else None,
-            reference_audio_path=ref_audio,
-            expect_audio=expect_audio,
+        standalone_kwargs = _filter_supported_kwargs(
+            evaluate_mp4_standalone,
+            {
+                "srt_path": sibling_srt if sibling_srt.is_file() else None,
+                "reference_audio_path": ref_audio,
+                "expect_audio": expect_audio,
+                "enable_asr": enable_asr,
+                "enable_ocr": enable_ocr,
+            },
         )
+        report = evaluate_mp4_standalone(target, **standalone_kwargs)
     else:
-        report = evaluate_project(
-            target,
-            config=cfg,
-            use_vlm=bool(args.use_vlm),
-            reference_audio_path=ref_audio,
-            expect_audio=expect_audio,
-            write_report=True,
+        proj_kwargs = _filter_supported_kwargs(
+            evaluate_project,
+            {
+                "config": cfg,
+                "use_vlm": bool(args.use_vlm),
+                "enable_asr": enable_asr,
+                "enable_ocr": enable_ocr,
+                "reference_audio_path": ref_audio,
+                "expect_audio": expect_audio,
+                "write_report": True,
+            },
         )
+        report = evaluate_project(target, **proj_kwargs)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -410,6 +433,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval = sub.add_parser("eval", help="运行独立交付评审 (Video Eval V1)，支持项目目录或单个 MP4")
     p_eval.add_argument("project", help="项目目录或独立 .mp4 成片路径")
     p_eval.add_argument("--use-vlm", action="store_true", help="启用独立多模态评审模型复核（仅项目模式）")
+    p_eval.add_argument("--enable-asr", action="store_true", default=False, help="启用独立 ASR 语音听审转写核查")
+    p_eval.add_argument("--no-ocr", action="store_true", default=False, help="关闭本地画数时序 OCR 核查")
     p_eval.add_argument("--reference-audio", default="", help="可选同源参考旁白 WAV 路径")
     p_eval.add_argument("--no-audio-expected", action="store_true", help="声明该视频为无声视频（关闭缺音轨阻断）")
     p_eval.add_argument("--json", action="store_true", help="输出完整 eval_report JSON")

@@ -2403,12 +2403,16 @@ function renderVideoEvalSection(project) {
   const decodeSt = humanizeCheckStatus(cov.decode || "UNVERIFIED");
   const speechSt = humanizeCheckStatus(cov.speech_semantics || "UNVERIFIED");
   const fpsVal = cov.frames_fps ? `${cov.frames_fps}fps 采样` : "帧采样未记录";
+  const ocrSt = cov.screen_number_ocr ? humanizeCheckStatus(cov.screen_number_ocr) : null;
   const vlmSt = cov.vlm_review ? humanizeCheckStatus(cov.vlm_review) : null;
+  const vlmIsoTip = cov.vlm_backend ? `独立评审后端: ${cov.vlm_backend}` : "独立评审模型与生成模型隔离";
   covStrip.innerHTML = `
     <span class="eval-cov-item">解码 <span class="badge ${decodeSt.cls}">${esc(decodeSt.label)}</span></span>
     <span class="eval-cov-item">画面覆盖 <span class="badge">${esc(fpsVal)}</span></span>
+    ${ocrSt ? `<span class="eval-cov-item">画数 OCR <span class="badge ${ocrSt.cls}">${esc(ocrSt.label)}</span></span>` : ""}
     <span class="eval-cov-item">旁白语义/听审 <span class="badge ${speechSt.cls}">${esc(speechSt.label)}</span></span>
     ${vlmSt ? `<span class="eval-cov-item">独立模型复核 <span class="badge ${vlmSt.cls}">${esc(vlmSt.label)}</span></span>` : ""}
+    ${cov.vlm_isolated ? `<span class="eval-cov-item"><span class="badge badge-ok" title="${esc(vlmIsoTip)}">模型隔离 ✓</span></span>` : ""}
   `;
   covStrip.hidden = false;
 
@@ -3312,6 +3316,8 @@ async function loadVoicesAndSettings() {
   state.status = statusData;
   state.voices = voicesData;
   state.settings = settingsData.settings || {};
+  state.evalVlm = settingsData.eval_vlm || null;
+  state.evalAsr = settingsData.eval_asr || null;
   state.qwenPresets = settingsData.qwen_presets || [];
   state.qwenKeyDetected = Boolean(settingsData.qwen_key_detected);
   state.qwenKeySource = settingsData.qwen_key_source || "";
@@ -3341,20 +3347,45 @@ function renderModelsView() {
   const llmReady = state.status?.polish?.backend !== "none";
   const volcReady = Boolean(s.VOLC_API_KEY?.configured);
   const qwenReady = Boolean(state.qwenKeyDetected);
+  const vlmReady = Boolean(state.evalVlm && state.evalVlm.backend && state.evalVlm.backend !== "none");
+  const asrReady = Boolean(state.evalAsr && state.evalAsr.backend && state.evalAsr.backend !== "none");
+  const evalReady = vlmReady || asrReady;
+  const evalLabel = evalReady
+    ? vlmReady && asrReady
+      ? "VLM + ASR 就绪"
+      : vlmReady
+      ? "VLM 已就绪"
+      : "ASR 已就绪"
+    : "未配置";
   setProviderStatusPill("provider-status-llm", llmReady, llmReady ? "已就绪" : "未启用");
   setProviderStatusPill("provider-status-volc", volcReady, volcReady ? "已配置" : "未配置");
   setProviderStatusPill("provider-status-qwen", qwenReady, qwenReady ? "已检测到凭据" : "未配置");
+  setProviderStatusPill("provider-status-eval", evalReady, evalLabel);
 
   if ($("badge-llm-key")) $("badge-llm-key").hidden = !s.LLM_API_KEY?.configured;
   if ($("badge-volc-key")) $("badge-volc-key").hidden = !volcReady;
   if ($("badge-volc-access")) $("badge-volc-access").hidden = !s.VOLC_ACCESS_KEY?.configured;
   if ($("badge-dashscope-key")) $("badge-dashscope-key").hidden = !s.DASHSCOPE_API_KEY?.configured;
+  if ($("badge-eval-vlm-key")) $("badge-eval-vlm-key").hidden = !s.EVAL_VLM_API_KEY?.configured;
+  if ($("badge-eval-asr-key")) $("badge-eval-asr-key").hidden = !s.EVAL_ASR_API_KEY?.configured;
 
   state.llmMode = s.LLM_MODE?.value || "auto";
   ctrls.llmMode?.setValue(state.llmMode);
   if ($("llm-custom-fields")) $("llm-custom-fields").hidden = state.llmMode !== "openai_compat";
   if ($("set-llm-base-url")) $("set-llm-base-url").value = s.LLM_BASE_URL?.value || "";
   if ($("set-llm-model")) $("set-llm-model").value = s.LLM_MODEL?.value || "";
+
+  state.evalVlmMode = s.EVAL_VLM_MODE?.value || "auto";
+  ctrls.evalVlmMode?.setValue(state.evalVlmMode);
+  if ($("eval-vlm-custom-fields")) $("eval-vlm-custom-fields").hidden = state.evalVlmMode !== "openai_compat";
+  if ($("set-eval-vlm-base-url")) $("set-eval-vlm-base-url").value = s.EVAL_VLM_BASE_URL?.value || "";
+  if ($("set-eval-vlm-model")) $("set-eval-vlm-model").value = s.EVAL_VLM_MODEL?.value || "";
+
+  state.evalAsrMode = s.EVAL_ASR_MODE?.value || "auto";
+  ctrls.evalAsrMode?.setValue(state.evalAsrMode);
+  if ($("eval-asr-custom-fields")) $("eval-asr-custom-fields").hidden = state.evalAsrMode !== "openai_compat";
+  if ($("set-eval-asr-base-url")) $("set-eval-asr-base-url").value = s.EVAL_ASR_BASE_URL?.value || "";
+  if ($("set-eval-asr-model")) $("set-eval-asr-model").value = s.EVAL_ASR_MODEL?.value || "";
 
   state.volcResourceId = s.VOLC_RESOURCE_ID?.value || "seed-tts-3.0";
   ctrls.volcResource?.setValue(state.volcResourceId);
@@ -3707,6 +3738,41 @@ function initStaticControls() {
       $("llm-custom-fields").hidden = val !== "openai_compat";
     },
   });
+
+  if ($("ctrl-eval-vlm-mode")) {
+    ctrls.evalVlmMode = createSegmentedControl($("ctrl-eval-vlm-mode"), {
+      label: "独立视觉评审模型（VLM）来源",
+      value: "auto",
+      options: [
+        { value: "auto", label: "自动检测" },
+        { value: "bl_cli", label: "本机百炼 bl" },
+        { value: "openai_compat", label: "自定义 API" },
+        { value: "off", label: "关闭" },
+      ],
+      onChange(val) {
+        state.evalVlmMode = val;
+        if ($("eval-vlm-custom-fields")) $("eval-vlm-custom-fields").hidden = val !== "openai_compat";
+      },
+    });
+  }
+
+  if ($("ctrl-eval-asr-mode")) {
+    ctrls.evalAsrMode = createSegmentedControl($("ctrl-eval-asr-mode"), {
+      label: "独立语音听审模型（ASR）来源",
+      value: "auto",
+      options: [
+        { value: "auto", label: "自动检测" },
+        { value: "bl_cli", label: "本机百炼 bl" },
+        { value: "openai_compat", label: "自定义 API" },
+        { value: "local_whisper", label: "本地 Whisper" },
+        { value: "off", label: "关闭" },
+      ],
+      onChange(val) {
+        state.evalAsrMode = val;
+        if ($("eval-asr-custom-fields")) $("eval-asr-custom-fields").hidden = val !== "openai_compat";
+      },
+    });
+  }
 
   ctrls.volcResource = createSegmentedControl($("ctrl-volc-resource"), {
     label: "豆包语音版本",
@@ -4543,18 +4609,22 @@ function bindEvents() {
   $("btn-run-visual-critic")?.addEventListener("click", () => runVisualCritic(false));
   $("btn-run-cloud-critic")?.addEventListener("click", () => runVisualCritic(true));
 
-  async function runVideoEval(useVlm = false) {
+  async function runVideoEval(useVlm = false, enableAsr = false) {
     if (!state.activeSlug) return;
     const workspace = workspaceVersion;
-    const btn = $("btn-run-video-eval");
-    const origLabel = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "评审中...";
+    const btnMain = $("btn-run-video-eval");
+    const btnDeep = $("btn-run-video-eval-deep");
+    const activeBtn = useVlm || enableAsr ? (btnDeep || btnMain) : btnMain;
+    const origMain = btnMain?.textContent || "运行独立评审";
+    const origDeep = btnDeep?.textContent || "含 VLM/ASR 深度评审";
+    if (btnMain) btnMain.disabled = true;
+    if (btnDeep) btnDeep.disabled = true;
+    if (activeBtn) activeBtn.textContent = useVlm || enableAsr ? "深度评审中..." : "评审中...";
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/eval`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ use_vlm: useVlm }),
+        body: JSON.stringify({ use_vlm: useVlm, enable_asr: enableAsr }),
       });
       if (workspace !== workspaceVersion) return;
       if (res.project) {
@@ -4569,8 +4639,14 @@ function bindEvents() {
     } catch (err) {
       showToast(`独立评审失败：${err.message}`, "err");
     } finally {
-      btn.disabled = false;
-      btn.textContent = origLabel;
+      if (btnMain) {
+        btnMain.disabled = false;
+        btnMain.textContent = origMain;
+      }
+      if (btnDeep) {
+        btnDeep.disabled = false;
+        btnDeep.textContent = origDeep;
+      }
     }
   }
 
@@ -4580,8 +4656,10 @@ function bindEvents() {
     const workspace = workspaceVersion;
     const btnAll = $("btn-repair-all-eval");
     const btnEval = $("btn-run-video-eval");
+    const btnEvalDeep = $("btn-run-video-eval-deep");
     if (btnAll) btnAll.disabled = true;
     if (btnEval) btnEval.disabled = true;
+    if (btnEvalDeep) btnEvalDeep.disabled = true;
     try {
       const payload = { max_rounds: 2, allow_llm: true };
       if (Array.isArray(issueIds) && issueIds.length) payload.issue_ids = issueIds;
@@ -4609,11 +4687,13 @@ function bindEvents() {
         onFinished() {
           if (btnAll) btnAll.disabled = false;
           if (btnEval) btnEval.disabled = false;
+          if (btnEvalDeep) btnEvalDeep.disabled = false;
         },
       });
     } catch (err) {
       if (btnAll) btnAll.disabled = false;
       if (btnEval) btnEval.disabled = false;
+      if (btnEvalDeep) btnEvalDeep.disabled = false;
       showToast(`局部修复启动失败：${err.message}`, "err");
     }
   }
@@ -4653,7 +4733,8 @@ function bindEvents() {
     }
   }
 
-  $("btn-run-video-eval")?.addEventListener("click", () => runVideoEval(false));
+  $("btn-run-video-eval")?.addEventListener("click", () => runVideoEval(false, false));
+  $("btn-run-video-eval-deep")?.addEventListener("click", () => runVideoEval(true, true));
   $("btn-repair-all-eval")?.addEventListener("click", () => triggerEvalRepair());
   $("btn-eval-accept")?.addEventListener("click", () => submitHumanEvalReview("ACCEPTED"));
   $("btn-eval-reject")?.addEventListener("click", () => submitHumanEvalReview("REJECTED"));
@@ -4872,6 +4953,14 @@ function bindEvents() {
       LLM_API_KEY: $("set-llm-api-key").value,
       LLM_BASE_URL: $("set-llm-base-url").value,
       LLM_MODEL: $("set-llm-model").value,
+      EVAL_VLM_MODE: state.evalVlmMode || "auto",
+      EVAL_VLM_API_KEY: $("set-eval-vlm-api-key")?.value || "",
+      EVAL_VLM_BASE_URL: $("set-eval-vlm-base-url")?.value || "",
+      EVAL_VLM_MODEL: $("set-eval-vlm-model")?.value || "",
+      EVAL_ASR_MODE: state.evalAsrMode || "auto",
+      EVAL_ASR_API_KEY: $("set-eval-asr-api-key")?.value || "",
+      EVAL_ASR_BASE_URL: $("set-eval-asr-base-url")?.value || "",
+      EVAL_ASR_MODEL: $("set-eval-asr-model")?.value || "",
     };
     try {
       await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }) });
@@ -4913,6 +5002,8 @@ async function loadBootstrap() {
   state.projects = projData.projects || [];
   state.voices = voicesData;
   state.settings = settingsData.settings || {};
+  state.evalVlm = settingsData.eval_vlm || null;
+  state.evalAsr = settingsData.eval_asr || null;
   state.qwenPresets = settingsData.qwen_presets || [];
   state.qwenKeyDetected = Boolean(settingsData.qwen_key_detected);
   state.qwenKeySource = settingsData.qwen_key_source || "";

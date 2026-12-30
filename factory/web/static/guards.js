@@ -50,6 +50,7 @@ export const EVAL_CHECK_STATUSES = {
   REVIEW: { label: "需复核", cls: "badge-warn" },
   UNVERIFIED: { label: "未验证", cls: "badge" },
   HUMAN_REVIEWED: { label: "人工已听审", cls: "badge-ok" },
+  ASR_VERIFIED: { label: "ASR 已核验", cls: "badge-ok" },
 };
 
 export const EVAL_SEVERITIES = {
@@ -81,6 +82,7 @@ export const EVAL_CHECK_TITLES = {
   factual_grounding_and_citations: "引用证据与数值核对",
   instruction_adherence: "画幅帧率与目标时长",
   speech_semantics_review: "旁白语义与自然度听审",
+  screen_number_ocr_sync: "画数时序核查",
 };
 
 export function humanizeDeliverableStatus(status) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -111,7 +112,14 @@ ALLOWED_FILE_PREFIXES = (
     "output/",
 )
 
-ENV_SECRET_KEYS = {"VOLC_API_KEY", "VOLC_ACCESS_KEY", "LLM_API_KEY", "DASHSCOPE_API_KEY"}
+ENV_SECRET_KEYS = {
+    "VOLC_API_KEY",
+    "VOLC_ACCESS_KEY",
+    "LLM_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "EVAL_VLM_API_KEY",
+    "EVAL_ASR_API_KEY",
+}
 ENV_MANAGED_KEYS = [
     "EDGE_DEFAULT_VOICE",
     "VOLC_API_KEY",
@@ -129,6 +137,14 @@ ENV_MANAGED_KEYS = [
     "LLM_API_KEY",
     "LLM_BASE_URL",
     "LLM_MODEL",
+    "EVAL_VLM_MODE",
+    "EVAL_VLM_API_KEY",
+    "EVAL_VLM_BASE_URL",
+    "EVAL_VLM_MODEL",
+    "EVAL_ASR_MODE",
+    "EVAL_ASR_API_KEY",
+    "EVAL_ASR_BASE_URL",
+    "EVAL_ASR_MODEL",
 ]
 
 
@@ -2085,6 +2101,8 @@ def create_app(
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
         use_vlm = _is_truthy(body.get("use_vlm", False))
+        enable_asr = _is_truthy(body.get("enable_asr", False))
+        enable_ocr = True if "enable_ocr" not in body else _is_truthy(body.get("enable_ocr"))
         expect_audio = True if "expect_audio" not in body else _is_truthy(body.get("expect_audio"))
         ref_audio: Optional[Path] = None
         raw_ref = str(body.get("reference_audio_path") or "").strip()
@@ -2098,17 +2116,31 @@ def create_app(
         from factory.video_eval import evaluate_project
 
         cfg = _cfg()
+        eval_kwargs: Dict[str, Any] = {
+            "config": cfg,
+            "use_vlm": use_vlm,
+            "reference_audio_path": ref_audio,
+            "expect_audio": expect_audio,
+            "write_report": True,
+        }
+        try:
+            sig_params = inspect.signature(evaluate_project).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+            if has_var_kw or "enable_asr" in sig_params:
+                eval_kwargs["enable_asr"] = enable_asr
+            if has_var_kw or "enable_ocr" in sig_params:
+                eval_kwargs["enable_ocr"] = enable_ocr
+        except (TypeError, ValueError):
+            eval_kwargs["enable_asr"] = enable_asr
+            eval_kwargs["enable_ocr"] = enable_ocr
+
         if _wants_async(body):
             def _worker(emit_progress, check_cancel):
                 check_cancel()
                 emit_progress(15, "程序化检查", "正在解码成片并执行音轨、字幕、动态与 X-Ray 独立校验...", step=1)
                 report = evaluate_project(
                     pdir,
-                    config=cfg,
-                    use_vlm=use_vlm,
-                    reference_audio_path=ref_audio,
-                    expect_audio=expect_audio,
-                    write_report=True,
+                    **eval_kwargs,
                 )
                 check_cancel()
                 emit_progress(
@@ -2135,7 +2167,7 @@ def create_app(
             _log_api(
                 "INFO",
                 "qa",
-                f"已启动独立交付评审后台任务（use_vlm={use_vlm}）",
+                f"已启动独立交付评审后台任务（use_vlm={use_vlm}, enable_asr={enable_asr}, enable_ocr={enable_ocr}）",
                 project=slug,
                 job_id=task.get("id", ""),
                 t0=t0,
@@ -2144,11 +2176,7 @@ def create_app(
 
         report = evaluate_project(
             pdir,
-            config=cfg,
-            use_vlm=use_vlm,
-            reference_audio_path=ref_audio,
-            expect_audio=expect_audio,
-            write_report=True,
+            **eval_kwargs,
         )
         _log_api(
             "INFO",
@@ -2161,6 +2189,8 @@ def create_app(
                 "has_blocking_failure": bool(report.get("has_blocking_failure")),
                 "issue_count": len(report.get("issues") or []),
                 "use_vlm": use_vlm,
+                "enable_asr": enable_asr,
+                "enable_ocr": enable_ocr,
             },
         )
         return jsonify(
@@ -4404,10 +4434,35 @@ def create_app(
                     "value": val,
                 }
         qwen_key, qwen_key_source = resolve_dashscope_api_key(cfg)
+        try:
+            from factory.eval_multimodal import detect_eval_asr_backend, detect_eval_vlm_backend
+
+            eval_vlm = detect_eval_vlm_backend(cfg)
+            eval_asr = detect_eval_asr_backend(cfg)
+        except Exception as exc:
+            eval_vlm = {
+                "mode": (cfg.get("EVAL_VLM_MODE", "auto") or "auto").strip().lower(),
+                "backend": "none",
+                "model": cfg.get("EVAL_VLM_MODEL", ""),
+                "base_url": cfg.get("EVAL_VLM_BASE_URL", ""),
+                "isolated": True,
+                "configured": False,
+                "reason": str(exc),
+            }
+            eval_asr = {
+                "mode": (cfg.get("EVAL_ASR_MODE", "auto") or "auto").strip().lower(),
+                "backend": "none",
+                "model": cfg.get("EVAL_ASR_MODEL", ""),
+                "base_url": cfg.get("EVAL_ASR_BASE_URL", ""),
+                "configured": False,
+                "reason": str(exc),
+            }
         return jsonify(
             {
                 "settings": fields,
                 "polish": detect_polish_backend(cfg),
+                "eval_vlm": eval_vlm,
+                "eval_asr": eval_asr,
                 "qwen_presets": QWEN_TTS_PRESET_VOICES,
                 "qwen_key_detected": bool(qwen_key),
                 "qwen_key_source": qwen_key_source,

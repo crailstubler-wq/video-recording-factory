@@ -152,7 +152,7 @@ class FactoryConfig:
         root = (Path(root_dir) if root_dir is not None else Path(__file__).resolve().parent.parent).resolve()
         merged = dict(parse_dotenv(root / ".env"))
         for k, v in os.environ.items():
-            if k.startswith(("VOLC_", "EDGE_", "VIDEO_FACTORY_", "LLM_", "DASHSCOPE_", "QWEN_")) and v.strip():
+            if k.startswith(("VOLC_", "EDGE_", "VIDEO_FACTORY_", "LLM_", "DASHSCOPE_", "QWEN_", "EVAL_")) and v.strip():
                 merged[k] = v
         return cls(
             root_dir=root,

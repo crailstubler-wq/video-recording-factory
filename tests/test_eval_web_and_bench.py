@@ -347,6 +347,7 @@ class TestEvalWebApiAndUi(unittest.TestCase):
             'id="eval-section-block"',
             'id="eval-deliverable-badge"',
             'id="btn-run-video-eval"',
+            'id="btn-run-video-eval-deep"',
             'id="btn-repair-all-eval"',
             'id="eval-blocker-banner"',
             'id="eval-dimensions-grid"',
@@ -356,8 +357,100 @@ class TestEvalWebApiAndUi(unittest.TestCase):
             'id="eval-rework-minutes"',
             'id="btn-eval-accept"',
             'id="btn-eval-reject"',
+            'id="provider-status-eval"',
+            'id="model-pane-eval"',
+            'id="ctrl-eval-vlm-mode"',
+            'id="ctrl-eval-asr-mode"',
+            'id="set-eval-vlm-api-key"',
+            'id="set-eval-asr-api-key"',
         ):
             self.assertIn(anchor, html)
+
+        guards_js = (ROOT_DIR / "factory/web/static/guards.js").read_text(encoding="utf-8")
+        self.assertIn("screen_number_ocr_sync", guards_js)
+        self.assertIn("ASR_VERIFIED", guards_js)
+
+    def test_settings_persists_eval_vlm_and_asr_with_secret_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            r_put = client.put(
+                "/api/settings",
+                json={
+                    "values": {
+                        "EVAL_VLM_MODE": "openai_compat",
+                        "EVAL_VLM_API_KEY": "sk-eval-vlm-secret-123456",
+                        "EVAL_VLM_BASE_URL": "https://api.example.com/v1",
+                        "EVAL_VLM_MODEL": "qwen3-vl-plus",
+                        "EVAL_ASR_MODE": "openai_compat",
+                        "EVAL_ASR_API_KEY": "sk-eval-asr-secret-987654",
+                        "EVAL_ASR_BASE_URL": "https://asr.example.com/v1",
+                        "EVAL_ASR_MODEL": "fun-asr",
+                    }
+                },
+            )
+            self.assertEqual(r_put.status_code, 200)
+            data = r_put.get_json()
+            self.assertIn("eval_vlm", data)
+            self.assertIn("eval_asr", data)
+            settings = data["settings"]
+            self.assertEqual(settings["EVAL_VLM_MODE"]["value"], "openai_compat")
+            self.assertEqual(settings["EVAL_VLM_BASE_URL"]["value"], "https://api.example.com/v1")
+            self.assertEqual(settings["EVAL_VLM_MODEL"]["value"], "qwen3-vl-plus")
+            self.assertTrue(settings["EVAL_VLM_API_KEY"]["is_secret"])
+            self.assertTrue(settings["EVAL_VLM_API_KEY"]["configured"])
+            self.assertNotIn("sk-eval-vlm-secret-123456", settings["EVAL_VLM_API_KEY"]["masked"])
+            self.assertTrue(settings["EVAL_VLM_API_KEY"]["masked"].startswith("sk-e"))
+            self.assertTrue(settings["EVAL_VLM_API_KEY"]["masked"].endswith("3456"))
+
+            self.assertEqual(settings["EVAL_ASR_MODE"]["value"], "openai_compat")
+            self.assertEqual(settings["EVAL_ASR_BASE_URL"]["value"], "https://asr.example.com/v1")
+            self.assertEqual(settings["EVAL_ASR_MODEL"]["value"], "fun-asr")
+            self.assertTrue(settings["EVAL_ASR_API_KEY"]["is_secret"])
+            self.assertTrue(settings["EVAL_ASR_API_KEY"]["configured"])
+            self.assertNotIn("sk-eval-asr-secret-987654", settings["EVAL_ASR_API_KEY"]["masked"])
+
+            # Verify persisted in .env across GET /api/settings
+            r_get = client.get("/api/settings")
+            self.assertEqual(r_get.status_code, 200)
+            g = r_get.get_json()
+            self.assertEqual(g["settings"]["EVAL_VLM_MODEL"]["value"], "qwen3-vl-plus")
+            self.assertEqual(g["settings"]["EVAL_ASR_MODEL"]["value"], "fun-asr")
+            self.assertTrue(g["settings"]["EVAL_VLM_API_KEY"]["configured"])
+            self.assertTrue(g["settings"]["EVAL_ASR_API_KEY"]["configured"])
+
+    def test_post_eval_forwards_vlm_asr_ocr_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_sample_project(root, "flags-proj")
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            fake_report = {
+                "deliverable_status": "REVIEW_REQUIRED",
+                "technical_gate": "PASS",
+                "has_blocking_failure": False,
+                "issues": [],
+            }
+            with mock.patch("factory.video_eval.evaluate_project", return_value=fake_report) as m_eval:
+                r1 = client.post("/api/projects/flags-proj/eval", json={})
+                self.assertEqual(r1.status_code, 200)
+                _, kw1 = m_eval.call_args
+                self.assertFalse(kw1["use_vlm"])
+                self.assertFalse(kw1["enable_asr"])
+                self.assertTrue(kw1["enable_ocr"])
+
+                r2 = client.post(
+                    "/api/projects/flags-proj/eval",
+                    json={"use_vlm": True, "enable_asr": True, "enable_ocr": False},
+                )
+                self.assertEqual(r2.status_code, 200)
+                _, kw2 = m_eval.call_args
+                self.assertTrue(kw2["use_vlm"])
+                self.assertTrue(kw2["enable_asr"])
+                self.assertFalse(kw2["enable_ocr"])
 
 
 class TestEvalCli(unittest.TestCase):
@@ -434,6 +527,38 @@ class TestEvalCli(unittest.TestCase):
             self.assertIn("s01, s02", out)
             self.assertIn("s03", out)
             self.assertIn("ISS-03", out)
+
+    def test_cli_eval_forwards_asr_and_no_ocr_flags(self) -> None:
+        fake_report = {
+            "deliverable_status": "REVIEW_REQUIRED",
+            "technical_gate": "PASS",
+            "has_blocking_failure": False,
+            "checks": [],
+            "dimensions": {},
+            "issues": [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            pdir = _make_sample_project(Path(td), "cli-flags")
+            mp4 = pdir / "output" / "cli-flags.mp4"
+            mp4.write_bytes(b"fake")
+
+            with mock.patch("factory.video_eval.evaluate_project", return_value=fake_report) as m_proj:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["eval", str(pdir), "--enable-asr", "--no-ocr", "--json"])
+                self.assertEqual(rc, 0)
+                _, kw = m_proj.call_args
+                self.assertTrue(kw["enable_asr"])
+                self.assertFalse(kw["enable_ocr"])
+
+            with mock.patch("factory.video_eval.evaluate_mp4_standalone", return_value=fake_report) as m_mp4:
+                buf2 = io.StringIO()
+                with redirect_stdout(buf2):
+                    rc2 = cli.main(["eval", str(mp4), "--enable-asr", "--no-ocr", "--json"])
+                self.assertEqual(rc2, 0)
+                _, kw2 = m_mp4.call_args
+                self.assertTrue(kw2["enable_asr"])
+                self.assertFalse(kw2["enable_ocr"])
 
 
 if __name__ == "__main__":

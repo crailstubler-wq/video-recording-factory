@@ -580,9 +580,23 @@ def repair_eval_issues(
         assemble_final_videos(synced_manifest, pdir, rendered_slices, srt_path)
         run_qa_checks(pdir, synced_manifest, srt_path, build_script=script)
 
+        # Compute changed scene time ranges for incremental contact sheet reuse
+        changed_set = set(changed_in_round)
+        changed_time_ranges: List[Tuple[float, float]] = [
+            (round(sc_tl.start_ms / 1000.0, 3), round(sc_tl.end_ms / 1000.0, 3))
+            for sc_tl in synced_manifest.scenes
+            if sc_tl.scene_id in changed_set
+        ]
+
         # Independent post-repair re-evaluation
         _check_cancel()
-        after_report = ve.evaluate_project(pdir, config=config, use_vlm=False, write_report=True)
+        after_report = ve.evaluate_project(
+            pdir,
+            config=config,
+            use_vlm=False,
+            write_report=True,
+            changed_time_ranges=changed_time_ranges or None,
+        )
 
         # Dense verification frames around every repaired timestamped issue
         mp4_path = pdir / "output" / f"{pdir.name}.mp4"
