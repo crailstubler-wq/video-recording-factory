@@ -777,6 +777,8 @@ def _project_fingerprint(pdir: Path) -> str:
             _stat_sig(pdir / "script.yaml"),
             *(_stat_sig(path) for path in video_artifact_paths(pdir).values()),
             _stat_sig(pdir / "output" / "qa_report.json"),
+            _stat_sig(pdir / "output" / "eval_report.json"),
+            _stat_sig(pdir / "work" / "eval_repair_history.json"),
             _stat_sig(pdir / "output" / "cards_pack.zip"),
             _stat_sig(pdir / "work" / "cards_delivery.json"),
             _stat_sig(pdir / "work" / "stage_state.json"),
@@ -1307,6 +1309,21 @@ def create_app(
             "warnings": pf_warnings,
         }
 
+        eval_report_data = None
+        eval_repair_history_data: List[Dict[str, Any]] = []
+        try:
+            from factory.video_eval import load_eval_report
+
+            eval_report_data = load_eval_report(pdir)
+        except Exception:
+            eval_report_data = None
+        try:
+            from factory.eval_repair import load_repair_history
+
+            eval_repair_history_data = list(load_repair_history(pdir))[-5:]
+        except Exception:
+            eval_repair_history_data = []
+
         return {
             "slug": slug,
             "project_type": proj_meta["project_type"],
@@ -1330,6 +1347,8 @@ def create_app(
             **delivery,
             "cards_pack": cards_pack,
             "qa_report": qa_report,
+            "eval_report": eval_report_data,
+            "eval_repair_history": eval_repair_history_data,
             "visual_critic": visual_critic_data,
             "series": series_data,
             "preflight": preflight,
@@ -2041,6 +2060,276 @@ def create_app(
             detail={"score": report.get("score"), "mode": report.get("mode"), "suggestions": len(report.get("suggestions") or [])},
         )
         return jsonify(report)
+
+    @app.get("/api/projects/<slug>/eval")
+    def api_get_video_eval(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        from factory.eval_repair import load_repair_history
+        from factory.video_eval import load_eval_report
+
+        report = load_eval_report(pdir)
+        history = list(load_repair_history(pdir))
+        return jsonify(
+            {
+                "exists": report is not None,
+                "report": report,
+                "repair_history": history,
+            }
+        )
+
+    @app.post("/api/projects/<slug>/eval")
+    def api_run_video_eval(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        use_vlm = _is_truthy(body.get("use_vlm", False))
+        expect_audio = True if "expect_audio" not in body else _is_truthy(body.get("expect_audio"))
+        ref_audio: Optional[Path] = None
+        raw_ref = str(body.get("reference_audio_path") or "").strip()
+        if raw_ref:
+            cand = (pdir / raw_ref).resolve() if not Path(raw_ref).is_absolute() else Path(raw_ref).resolve()
+            if not cand.is_relative_to(pdir.resolve()):
+                raise ValueError("参考音频路径必须位于当前项目目录内")
+            ref_audio = cand
+
+        from factory.eval_repair import load_repair_history
+        from factory.video_eval import evaluate_project
+
+        cfg = _cfg()
+        if _wants_async(body):
+            def _worker(emit_progress, check_cancel):
+                check_cancel()
+                emit_progress(15, "程序化检查", "正在解码成片并执行音轨、字幕、动态与 X-Ray 独立校验...", step=1)
+                report = evaluate_project(
+                    pdir,
+                    config=cfg,
+                    use_vlm=use_vlm,
+                    reference_audio_path=ref_audio,
+                    expect_audio=expect_audio,
+                    write_report=True,
+                )
+                check_cancel()
+                emit_progress(
+                    100,
+                    "评审完成",
+                    f"独立交付评审完成：{report.get('deliverable_status')}（问题 {len(report.get('issues') or [])} 项）",
+                    step=3,
+                )
+                return {
+                    "deliverable_status": report.get("deliverable_status"),
+                    "technical_gate": report.get("technical_gate"),
+                    "has_blocking_failure": bool(report.get("has_blocking_failure")),
+                    "issue_count": len(report.get("issues") or []),
+                }
+
+            task = jobs.submit_task(
+                "video_eval",
+                slug,
+                f"独立交付评审 · {slug}",
+                _worker,
+                project_dir=pdir,
+                total_steps=3,
+            )
+            _log_api(
+                "INFO",
+                "qa",
+                f"已启动独立交付评审后台任务（use_vlm={use_vlm}）",
+                project=slug,
+                job_id=task.get("id", ""),
+                t0=t0,
+            )
+            return jsonify(task), 202
+
+        report = evaluate_project(
+            pdir,
+            config=cfg,
+            use_vlm=use_vlm,
+            reference_audio_path=ref_audio,
+            expect_audio=expect_audio,
+            write_report=True,
+        )
+        _log_api(
+            "INFO",
+            "qa",
+            f"独立交付评审完成：{report.get('deliverable_status')}（问题 {len(report.get('issues') or [])} 项）",
+            project=slug,
+            t0=t0,
+            detail={
+                "deliverable_status": report.get("deliverable_status"),
+                "has_blocking_failure": bool(report.get("has_blocking_failure")),
+                "issue_count": len(report.get("issues") or []),
+                "use_vlm": use_vlm,
+            },
+        )
+        return jsonify(
+            {
+                "exists": True,
+                "report": report,
+                "repair_history": list(load_repair_history(pdir)),
+                "project": _project_detail(pdir),
+            }
+        )
+
+    @app.post("/api/projects/<slug>/eval/repair")
+    def api_repair_video_eval(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+
+        raw_issue_ids = body.get("issue_ids")
+        issue_ids = [str(x).strip() for x in raw_issue_ids if str(x).strip()] if isinstance(raw_issue_ids, list) else None
+        raw_scene_ids = body.get("scene_ids")
+        scene_ids = [str(x).strip() for x in raw_scene_ids if str(x).strip()] if isinstance(raw_scene_ids, list) else None
+        try:
+            max_rounds = max(1, min(2, int(body.get("max_rounds") or 2)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_rounds 必须为整数（1 或 2）") from exc
+        allow_llm = True if "allow_llm" not in body else _is_truthy(body.get("allow_llm"))
+        skip_clean = None if "skip_clean" not in body or body.get("skip_clean") is None else _is_truthy(body.get("skip_clean"))
+        sync_mode = _is_truthy(body.get("sync")) or _is_truthy(request.args.get("sync"))
+
+        from factory.eval_repair import repair_eval_issues
+
+        cfg = _cfg()
+        if sync_mode:
+            result = repair_eval_issues(
+                pdir,
+                config=cfg,
+                issue_ids=issue_ids,
+                scene_ids=scene_ids,
+                max_rounds=max_rounds,
+                skip_clean=skip_clean,
+                allow_llm=allow_llm,
+            )
+            _log_api(
+                "INFO",
+                "qa",
+                f"局部精准修复完成：{result.get('before_status')} -> {result.get('after_status')}（重渲 {len(result.get('rerendered_scenes') or [])} 幕）",
+                project=slug,
+                t0=t0,
+                detail={
+                    "repaired_scenes": result.get("repaired_scenes"),
+                    "preserved_scenes": result.get("preserved_scenes"),
+                    "rerendered_scenes": result.get("rerendered_scenes"),
+                    "resolved_issue_ids": result.get("resolved_issue_ids"),
+                    "remaining_issue_ids": result.get("remaining_issue_ids"),
+                },
+            )
+            return jsonify(result), 200
+
+        def _worker(emit_progress, check_cancel):
+            def _on_prog(cur: int, tot: int, msg: str) -> None:
+                pct = int(round((cur / max(1, tot)) * 95))
+                emit_progress(max(5, pct), "局部精准修复", msg, step=cur)
+
+            res = repair_eval_issues(
+                pdir,
+                config=cfg,
+                issue_ids=issue_ids,
+                scene_ids=scene_ids,
+                max_rounds=max_rounds,
+                skip_clean=skip_clean,
+                allow_llm=allow_llm,
+                on_progress=_on_prog,
+                check_cancelled=check_cancel,
+            )
+            emit_progress(
+                100,
+                "修复完成",
+                f"局部修复完成：{res.get('before_status')} -> {res.get('after_status')}（保留 {len(res.get('preserved_scenes') or [])} 幕 · 重渲 {len(res.get('rerendered_scenes') or [])} 幕）",
+                step=max_rounds * 2,
+            )
+            return res
+
+        task = jobs.submit_task(
+            "eval_repair",
+            slug,
+            f"局部精准修复 · {slug}",
+            _worker,
+            project_dir=pdir,
+            total_steps=max_rounds * 2,
+        )
+        _log_api(
+            "INFO",
+            "qa",
+            f"已提交局部精准修复任务（issues={issue_ids or 'auto'}, scenes={scene_ids or 'auto'}）",
+            project=slug,
+            job_id=task.get("id", ""),
+            t0=t0,
+        )
+        return jsonify(task), 202
+
+    @app.post("/api/projects/<slug>/eval/review")
+    def api_review_video_eval(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+        decision = str(body.get("decision") or "").strip().upper()
+        if decision not in ("ACCEPTED", "REJECTED", "REVIEW_REQUIRED"):
+            raise ValueError("decision 仅支持 ACCEPTED、REJECTED 或 REVIEW_REQUIRED")
+        reviewer = str(body.get("reviewer") or "human").strip()[:80] or "human"
+        notes = str(body.get("notes") or "").strip()[:1000]
+        raw_rework = body.get("rework_minutes")
+        rework_minutes: Optional[float] = None
+        if raw_rework is not None and str(raw_rework).strip() != "":
+            try:
+                rework_minutes = float(raw_rework)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("rework_minutes 必须为非负数字") from exc
+            if rework_minutes < 0:
+                raise ValueError("rework_minutes 不能为负数")
+        force_override = _is_truthy(body.get("force_override_blocker", False))
+
+        from factory.video_eval import load_eval_report, record_human_review
+
+        existing = load_eval_report(pdir)
+        if existing is None:
+            raise FileNotFoundError("尚未生成独立评审报告，请先运行独立交付评审")
+        if decision == "ACCEPTED" and bool(existing.get("has_blocking_failure")) and not force_override:
+            return (
+                jsonify(
+                    {
+                        "error": "存在 P0 阻断缺陷，不能通过人工验收（请先修复阻断问题，或显式确认覆盖）",
+                        "blocking_issue_ids": existing.get("blocking_issue_ids") or [],
+                        "report": existing,
+                    }
+                ),
+                409,
+            )
+        try:
+            updated = record_human_review(
+                pdir,
+                decision=decision,
+                reviewer=reviewer,
+                notes=notes,
+                rework_minutes=rework_minutes,
+                force_override_blocker=force_override,
+            )
+        except Exception as exc:
+            if exc.__class__.__name__ == "EvalBlockerError" or (
+                isinstance(exc, ValueError)
+                and decision == "ACCEPTED"
+                and not force_override
+                and ("阻断" in str(exc) or "block" in str(exc).lower())
+            ):
+                return jsonify({"error": str(exc), "report": existing}), 409
+            raise
+
+        _log_api(
+            "INFO",
+            "qa",
+            f"已记录人工验收结论：{decision}",
+            project=slug,
+            t0=t0,
+            detail={"decision": decision, "reviewer": reviewer, "rework_minutes": rework_minutes},
+        )
+        return jsonify({"ok": True, "report": updated, "project": _project_detail(pdir)})
 
     @app.post("/api/projects/<slug>/upload-slide-video")
     def api_upload_slide_video(slug: str):

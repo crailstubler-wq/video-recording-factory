@@ -1,0 +1,324 @@
+{
+  "schema_version": "1.0",
+  "suite_name": "video-eval-v1-min10",
+  "description": "Video Eval V1 10-task minimum benchmark suite covering 5 production categories x 2 tasks for unbiased AB/BA blind evaluation and regression tracking.",
+  "categories": [
+    {
+      "id": "ppt_course",
+      "label": "原PPT课程",
+      "focus": "原图保真、逐页讲解、重点指示、字幕"
+    },
+    {
+      "id": "science_explainer",
+      "label": "科普原理",
+      "focus": "数字单位、因果、动态演示"
+    },
+    {
+      "id": "tech_architecture",
+      "label": "技术架构",
+      "focus": "组件与连线语义、信任边界"
+    },
+    {
+      "id": "hot_news",
+      "label": "热点解读",
+      "focus": "来源证据、事实推测区分"
+    },
+    {
+      "id": "long_doc_to_video",
+      "label": "长文转视频",
+      "focus": "核心论点、论据、信息保持"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "ppt_01",
+      "category": "ppt_course",
+      "title": "原PPT课程 · 销售A课7页",
+      "skill_id": "ppt-lecture",
+      "mode": "ppt",
+      "target_duration_sec": 240,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "原PPT每页版式与像素100%保真，禁止擅自改页或重排原图",
+        "逐页按原始顺序讲解，不得跳页或错页",
+        "多节拍页面提供清晰重点聚光指示且不遮挡核心文字",
+        "烧录字幕与演讲者备注/口播逐句一致"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.15,
+        "asset_fidelity": 0.25,
+        "narrative_value": 0.15,
+        "visual_motion": 0.10,
+        "audio_av_sync": 0.20
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定本地 7 页销售A课 PPTX/PDF 与演讲者备注并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "ppt_02",
+      "category": "ppt_course",
+      "title": "原PPT课程 · 售前B课23页",
+      "skill_id": "ppt-lecture",
+      "mode": "ppt",
+      "target_duration_sec": 720,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "23页长课程全流程原画锁定与顺序零漂移",
+        "无备注页自动补全讲稿与页内数据事实一致",
+        "长时长下全片音色统一且音画时长漂移 <= 80ms",
+        "重点聚光与翻页节奏匹配，无字幕截断或越界"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.15,
+        "asset_fidelity": 0.25,
+        "narrative_value": 0.15,
+        "visual_motion": 0.10,
+        "audio_av_sync": 0.20
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定本地 23 页售前B课 PPTX/PDF 并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "sci_01",
+      "category": "science_explainer",
+      "title": "科普原理 · 利特尔定律 Little's Law",
+      "skill_id": "editorial-motion",
+      "mode": "article",
+      "target_duration_sec": 75,
+      "aspect_ratio": "3:4",
+      "special_rubric": [
+        "公式 L = λ × W 及具体算例（如 12 ÷ 4 = 3）数字与单位严格自洽",
+        "动态演示区分稳定排队流程与失稳积压，不可靠静态文字堆砌",
+        "过渡动画期间数字结果与当前口播字幕同步，无误导中间态",
+        "动态元素不越入文字或字幕安全区"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.14,
+        "factual_accuracy": 0.18,
+        "asset_fidelity": 0.08,
+        "narrative_value": 0.22,
+        "visual_motion": 0.22,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "可绑定历史 Little's Law 科普源稿与参考音频基线"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "sci_02",
+      "category": "science_explainer",
+      "title": "科普原理 · 阿姆达尔定律 Amdahl's Law",
+      "skill_id": "editorial-motion",
+      "mode": "article",
+      "target_duration_sec": 45,
+      "aspect_ratio": "3:4",
+      "special_rubric": [
+        "60÷2+40=70分钟、60÷4+40=55分钟等算例在画面、过渡态与旁白中完全一致",
+        "审批门/串行瓶颈等隐喻动效不得遮挡数字与“分钟”单位（防 A2-03 回归）",
+        "清晰传达“串行部分决定加速上限”的因果链条",
+        "结尾总结节奏自然，音画同步且全片有声"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.14,
+        "factual_accuracy": 0.18,
+        "asset_fidelity": 0.08,
+        "narrative_value": 0.22,
+        "visual_motion": 0.22,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "可绑定历史 Amdahl's Law 科普源稿与 A2 回归问题案例"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "arch_01",
+      "category": "tech_architecture",
+      "title": "技术架构 · 企业 AI 网关架构示意",
+      "skill_id": "tech-architecture",
+      "mode": "article",
+      "target_duration_sec": 90,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "入口鉴权、策略路由、模型代理、审计日志等组件层级与连线方向语义准确",
+        "明确标识内网/外网与数据出境信任边界",
+        "连线、标签与组件卡片之间无动态重叠遮挡",
+        "关键技术术语拼写与口播读音说明一致"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.16,
+        "factual_accuracy": 0.20,
+        "asset_fidelity": 0.12,
+        "narrative_value": 0.18,
+        "visual_motion": 0.18,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定企业 AI 网关架构说明文档并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "arch_02",
+      "category": "tech_architecture",
+      "title": "技术架构 · Agent 工具授权与审批链路",
+      "skill_id": "tech-architecture",
+      "mode": "article",
+      "target_duration_sec": 90,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "清晰呈现 Agent、Policy Engine、人工审批门与外部工具的调用/拦截路径",
+        "区分低风险自动放行与高危操作二次确认的信任边界",
+        "状态流转动画与口播步骤逐一对应，不跳步",
+        "所有安全约束条件与原稿一致，无虚构能力"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.16,
+        "factual_accuracy": 0.20,
+        "asset_fidelity": 0.12,
+        "narrative_value": 0.18,
+        "visual_motion": 0.18,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定 Agent 工具授权与审批链路设计文档并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "news_01",
+      "category": "hot_news",
+      "title": "热点解读 · 已核实公开技术发布解读",
+      "skill_id": "editorial-science",
+      "mode": "article",
+      "target_duration_sec": 60,
+      "aspect_ratio": "3:4",
+      "special_rubric": [
+        "所有性能数据、发布日期、版本号均有 inputs/ 已核实来源引用支撑",
+        "明确区分官方已公布事实与解读性推测，禁止夸大宣称",
+        "信息节奏紧凑，开头 5 秒给出核心变化点",
+        "画面标题、引文卡片与字幕无遮挡溢出"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.24,
+        "asset_fidelity": 0.10,
+        "narrative_value": 0.20,
+        "visual_motion": 0.15,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定已核实的公开技术发布原文快照并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "news_02",
+      "category": "hot_news",
+      "title": "热点解读 · 已核实公开安全事件复盘",
+      "skill_id": "editorial-science",
+      "mode": "article",
+      "target_duration_sec": 75,
+      "aspect_ratio": "3:4",
+      "special_rubric": [
+        "攻击链时间线、受影响范围与官方通报来源严格对齐，禁止编造细节",
+        "已证实原因与待调查假设在文案与画面中清晰标注",
+        "给出可执行的防护启示而不引发无依据恐慌",
+        "引证文件完整存在于项目 inputs/ 且数值核对通过"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.24,
+        "asset_fidelity": 0.10,
+        "narrative_value": 0.20,
+        "visual_motion": 0.15,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定已核实的公开安全事件公告/复盘原文并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "doc_01",
+      "category": "long_doc_to_video",
+      "title": "长文转视频 · 技术研究长文拆解",
+      "skill_id": "knowledge-explainer",
+      "mode": "document",
+      "target_duration_sec": 120,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "完整保留原文核心论点、实验前提与边界限制，不曲解结论",
+        "关键实验对比数据与原文一致并通过数值核对",
+        "章节结构清晰，将长文压缩为可听懂的视听叙事而非照念摘要",
+        "所有分镜要点完整呈现无隐藏项"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.20,
+        "asset_fidelity": 0.10,
+        "narrative_value": 0.22,
+        "visual_motion": 0.17,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定本地技术研究长文 Markdown/PDF 并锁定 SHA256"
+      },
+      "status": "defined"
+    },
+    {
+      "id": "doc_02",
+      "category": "long_doc_to_video",
+      "title": "长文转视频 · 商业方法论长文拆解",
+      "skill_id": "knowledge-explainer",
+      "mode": "document",
+      "target_duration_sec": 120,
+      "aspect_ratio": "16:9",
+      "special_rubric": [
+        "准确提炼方法论框架、适用条件与反例边界",
+        "案例数据与原文论据对应，无凭空杜撰的商业收益数字",
+        "对比、流程、总结等版式与内容结构高度匹配",
+        "成片时长控制在目标时长 ±15% 以内且音画同步"
+      ],
+      "dimension_weights": {
+        "instruction_following": 0.15,
+        "factual_accuracy": 0.20,
+        "asset_fidelity": 0.10,
+        "narrative_value": 0.22,
+        "visual_motion": 0.17,
+        "audio_av_sync": 0.16
+      },
+      "source_manifest": {
+        "source_sha256": null,
+        "local_path": "",
+        "notes": "待绑定本地商业方法论长文 Markdown/PDF 并锁定 SHA256"
+      },
+      "status": "defined"
+    }
+  ]
+}

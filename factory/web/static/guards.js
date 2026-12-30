@@ -36,6 +36,76 @@ export function humanizeQaTitle(key) {
   return QA_CHECK_TITLES[key] || key;
 }
 
+export const EVAL_DELIVERABLE_STATUSES = {
+  RENDERED: { label: "已渲染", cls: "badge" },
+  TECH_VERIFIED: { label: "技术通过", cls: "badge-info" },
+  REVIEW_REQUIRED: { label: "待人工复核", cls: "badge-warn" },
+  ACCEPTED: { label: "已验收", cls: "badge-ok" },
+  REJECTED: { label: "已驳回", cls: "badge-err" },
+};
+
+export const EVAL_CHECK_STATUSES = {
+  PASS: { label: "通过", cls: "badge-ok" },
+  FAIL: { label: "失败", cls: "badge-err" },
+  REVIEW: { label: "需复核", cls: "badge-warn" },
+  UNVERIFIED: { label: "未验证", cls: "badge" },
+  HUMAN_REVIEWED: { label: "人工已听审", cls: "badge-ok" },
+};
+
+export const EVAL_SEVERITIES = {
+  blocker: { label: "阻断", cls: "badge-err" },
+  major: { label: "严重", cls: "badge-err" },
+  review: { label: "复核", cls: "badge-warn" },
+  info: { label: "提示", cls: "badge-info" },
+};
+
+export const EVAL_DIMENSION_TITLES = {
+  instruction_following: "指令遵循",
+  factual_accuracy: "事实与表达准确",
+  asset_fidelity: "素材保真",
+  narrative_value: "叙事与教学价值",
+  visual_motion: "画面与动效表达",
+  audio_av_sync: "旁白与音画同步",
+  semantic_accuracy: "语义与数值准确",
+};
+
+export const EVAL_CHECK_TITLES = {
+  full_decode: "成片全量解码",
+  audio_stream_energy: "音轨与响度能量",
+  audio_reference_alignment: "旁白参考波形对齐",
+  av_duration_sync: "音画时长同步",
+  subtitles_integrity: "字幕文本与时间轴",
+  visual_motion_4fps: "4fps 视觉动态与非黑屏",
+  xray_dynamic_collision: "多时刻 X-Ray 动态防遮挡",
+  asset_and_lock_fidelity: "素材指纹与原PPT锁稿",
+  factual_grounding_and_citations: "引用证据与数值核对",
+  instruction_adherence: "画幅帧率与目标时长",
+  speech_semantics_review: "旁白语义与自然度听审",
+};
+
+export function humanizeDeliverableStatus(status) {
+  const key = String(status || "").trim().toUpperCase();
+  return EVAL_DELIVERABLE_STATUSES[key] || { label: key || "未评审", cls: "badge" };
+}
+
+export function humanizeCheckStatus(status) {
+  const key = String(status || "").trim().toUpperCase();
+  return EVAL_CHECK_STATUSES[key] || { label: key || "未知", cls: "badge" };
+}
+
+export function humanizeEvalSeverity(severity) {
+  const key = String(severity || "").trim().toLowerCase();
+  return EVAL_SEVERITIES[key] || { label: key || "提示", cls: "badge" };
+}
+
+export function humanizeEvalDimension(dimId) {
+  return EVAL_DIMENSION_TITLES[dimId] || dimId;
+}
+
+export function humanizeEvalCheck(checkId) {
+  return EVAL_CHECK_TITLES[checkId] || QA_CHECK_TITLES[checkId] || checkId;
+}
+
 export function registerDirtyGuard(isDirtyFn) {
   const handler = (event) => {
     if (isDirtyFn()) {

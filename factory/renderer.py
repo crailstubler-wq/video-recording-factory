@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import subprocess
@@ -416,8 +417,23 @@ def _render_single_scene_slice(
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errors)
     assert proc.stdin is not None
     last_jpeg: bytes = b""
-    mid_frame = max(0, min(scene_tl.frame_count - 1, int(scene_tl.frame_count * 0.55)))
+    max_frame_idx = max(0, scene_tl.frame_count - 1)
+    mid_frame = max(0, min(max_frame_idx, int(scene_tl.frame_count * 0.55)))
+    raw_audit_frames = [
+        int(scene_tl.frame_count * 0.18),
+        mid_frame,
+        int(scene_tl.frame_count * 0.88),
+    ]
+    for b_tl in scene_tl.beats:
+        beat_mid_ms = (float(b_tl.local_start_ms) + float(b_tl.local_end_ms)) / 2.0
+        raw_audit_frames.append(int(round((beat_mid_ms * fps) / 1000.0)))
+    sampled_audit_frames = sorted({max(0, min(max_frame_idx, idx)) for idx in raw_audit_frames})
+    audit_frame_set = set(sampled_audit_frames)
     layout_audit: Optional[dict] = None
+    extra_audit_issues: List[str] = []
+    extra_overflow_px = 0
+    extra_subtitle_overlap = False
+    motion_xray_snapshots: List[dict] = []
     tr_ms = (
         int(scene_dict.get("_transition_ms") or 0)
         if scene_dict.get("_prev_slide_image") and scene_dict.get("_use_css_transition", True)
@@ -487,10 +503,36 @@ def _render_single_scene_slice(
                     page.evaluate("src => window.__setVideoFrame(src)", vframes[vf_idx].as_uri())
                 page.evaluate("ms => window.__seek(ms)", t_ms)
                 last_jpeg = page.screenshot(type="jpeg", quality=94)
-            if f_idx == mid_frame:
-                layout_audit = page.evaluate(
+            if f_idx in audit_frame_set:
+                frame_audit = page.evaluate(
                     "() => typeof window.__auditLayout === 'function' ? window.__auditLayout() : null"
                 )
+                if isinstance(frame_audit, dict):
+                    if f_idx == mid_frame or layout_audit is None:
+                        layout_audit = dict(frame_audit)
+                    if not frame_audit.get("ok", True):
+                        for msg in frame_audit.get("issues") or []:
+                            if msg and msg not in extra_audit_issues:
+                                extra_audit_issues.append(msg)
+                    extra_overflow_px = max(extra_overflow_px, int(frame_audit.get("overflow_px") or 0))
+                    if frame_audit.get("subtitle_overlap"):
+                        extra_subtitle_overlap = True
+                snap = page.evaluate(
+                    "() => ({telemetry: window.__motionTelemetry || null, motion_error: window.__lastMotionError || null})"
+                )
+                if isinstance(snap, dict) and (
+                    scene_dict.get("template") == "code_motion"
+                    or snap.get("telemetry") is not None
+                    or snap.get("motion_error") is not None
+                ):
+                    motion_xray_snapshots.append(
+                        {
+                            "frame_idx": f_idx,
+                            "t_ms": round(t_ms, 2),
+                            "telemetry": snap.get("telemetry"),
+                            "motion_error": snap.get("motion_error"),
+                        }
+                    )
             proc.stdin.write(last_jpeg)
         proc.stdin.close()
         ret = proc.wait()
@@ -512,6 +554,19 @@ def _render_single_scene_slice(
         errors.close()
         if not committed:
             tmp_mp4.unlink(missing_ok=True)
+
+    if isinstance(layout_audit, dict):
+        merged_issues = list(layout_audit.get("issues") or [])
+        for msg in extra_audit_issues:
+            if msg not in merged_issues:
+                merged_issues.append(msg)
+        layout_audit["issues"] = merged_issues
+        if extra_audit_issues:
+            layout_audit["ok"] = False
+        layout_audit["overflow_px"] = max(int(layout_audit.get("overflow_px") or 0), extra_overflow_px)
+        layout_audit["subtitle_overlap"] = bool(layout_audit.get("subtitle_overlap")) or extra_subtitle_overlap
+        layout_audit["sampled_audit_frames"] = sampled_audit_frames
+        layout_audit["motion_xray_snapshots"] = motion_xray_snapshots
 
     return layout_audit
 
@@ -772,11 +827,37 @@ def render_all_scenes(
 
     total_slices = sum(len(items) for _, _, _, items in planned_variants)
     done_slices = 0
-    has_cache_miss = any(
-        not item["cache_hit"]
+    cache_hits = sum(
+        1
         for _, _, _, items in planned_variants
         for item in items
+        if item["cache_hit"]
     )
+    cache_misses = total_slices - cache_hits
+    scene_had_miss = {
+        item["scene"].id
+        for _, _, _, items in planned_variants
+        for item in items
+        if not item["cache_hit"]
+    }
+    preserved_scenes = [sc.id for sc in script.scenes if sc.id not in scene_had_miss]
+    rerendered_scenes = [sc.id for sc in script.scenes if sc.id in scene_had_miss]
+    render_stats_path = project_dir / "work" / "last_render_stats.json"
+
+    def _write_render_stats() -> None:
+        _write_json_atomic(
+            render_stats_path,
+            {
+                "preserved_scenes": preserved_scenes,
+                "rerendered_scenes": rerendered_scenes,
+                "total_scenes": total_scenes,
+                "cache_hits": cache_hits,
+                "cache_misses": cache_misses,
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            },
+        )
+
+    has_cache_miss = cache_misses > 0
 
     if not has_cache_miss:
         # 100% cache hit: skip Chromium launch entirely while preserving progress, cancellation, and layout audit output.
@@ -801,6 +882,7 @@ def render_all_scenes(
                 target_list.append(item["slice_mp4"])
         if layout_audits:
             _write_json_atomic(audit_path, layout_audits)
+        _write_render_stats()
         return {"burned": burned_paths, "clean": clean_paths}
 
     launch_kwargs: dict = {
@@ -938,5 +1020,6 @@ def render_all_scenes(
 
     if layout_audits:
         _write_json_atomic(audit_path, layout_audits)
+    _write_render_stats()
 
     return {"burned": burned_paths, "clean": clean_paths}
