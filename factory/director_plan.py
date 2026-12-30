@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -330,6 +331,57 @@ def _parse_tts_spec(raw_profile: str, speed: float = 1.04) -> Dict[str, Any]:
     return {"profile": val, "speed": speed}
 
 
+def _build_skeleton_items(sc: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Derive 2-4 real structured items from spoken_lines/visual_metaphor so skeleton previews never show placeholders."""
+    metaphor = str(sc.get("visual_metaphor") or sc.get("motion_concept") or "").strip()
+    metaphor_short = metaphor[:24].strip()
+    raw_lines = [str(ln or "").strip() for ln in (sc.get("spoken_lines") or []) if str(ln or "").strip()]
+    strip_punct = " \t\r\n。！？，、；：.,!?;:—-–·"
+    clause_re = re.compile(r"[，,：:；;。！？!?—–]+")
+
+    items: List[Dict[str, str]] = []
+    for ln in raw_lines[:4]:
+        cleaned = ln.strip(strip_punct)
+        if not cleaned:
+            continue
+        clauses = [c.strip(strip_punct) for c in clause_re.split(cleaned) if c.strip(strip_punct)]
+        if len(clauses) >= 2 and 2 <= len(clauses[0]) <= 14:
+            title = clauses[0]
+            detail = "，".join(clauses[1:]).strip(strip_punct)[:24]
+        elif len(cleaned) <= 14:
+            title = cleaned
+            detail = metaphor_short
+        else:
+            title = cleaned[:14].rstrip(strip_punct) or cleaned[:14]
+            detail = cleaned[len(title):].lstrip(strip_punct)[:24]
+        if len(detail) < 2 and metaphor_short:
+            detail = metaphor_short
+        items.append({"title": title[:14], "detail": detail[:24].strip()})
+
+    if len(items) < 2:
+        if len(raw_lines) == 1:
+            cleaned = raw_lines[0].strip(strip_punct)
+            clauses = [c.strip(strip_punct) for c in clause_re.split(cleaned) if c.strip(strip_punct)]
+            if len(clauses) >= 2:
+                second_title = clauses[1][:14].rstrip(strip_punct) or clauses[1][:14]
+                second_detail = "，".join(clauses[2:]).strip(strip_punct)[:24] or metaphor_short
+                items.append({"title": second_title, "detail": second_detail[:24].strip()})
+        if len(items) < 2:
+            fallback_src = metaphor or str(sc.get("title") or "核心机制").strip(strip_punct)
+            m_clauses = [c.strip(strip_punct) for c in clause_re.split(fallback_src) if c.strip(strip_punct)]
+            fb_title = (m_clauses[0] if m_clauses else fallback_src)[:14].rstrip(strip_punct) or "核心要点"
+            fb_detail = (
+                "，".join(m_clauses[1:]).strip(strip_punct)[:24]
+                if len(m_clauses) >= 2
+                else fallback_src[len(fb_title):].lstrip(strip_punct)[:24]
+            )
+            if not fb_detail:
+                fb_detail = str(sc.get("title") or "")[:24]
+            items.append({"title": fb_title[:14], "detail": fb_detail[:24].strip()})
+
+    return items[:4]
+
+
 def commit_director_plan(
     project_dir: Path,
     *,
@@ -368,6 +420,7 @@ def commit_director_plan(
                 "motion_tone": sc["motion_tone"],
                 "motion_variant": "bridge_flow",
                 "motion_concept": sc["visual_metaphor"],
+                "items": _build_skeleton_items(sc),
                 "evidence": sc.get("evidence") or [],
                 "beats": beats,
             }

@@ -1113,6 +1113,32 @@ def create_app(
         }
         return result
 
+    def _active_director_task(slug: str) -> Optional[dict]:
+        if not jobs.is_slug_active(slug):
+            return None
+        active_kinds = ("ai_director", "eval_repair")
+        candidates: List[dict] = []
+        cond = getattr(jobs, "_cond", None)
+        live_jobs = getattr(jobs, "_jobs", None)
+        if cond is not None and isinstance(live_jobs, dict):
+            with cond:
+                for job in live_jobs.values():
+                    if (
+                        job.slug == slug
+                        and job.kind in active_kinds
+                        and job.status in ("running", "queued")
+                    ):
+                        candidates.append(job.to_dict(include_logs=True))
+        if not candidates:
+            for st in ("running", "queued"):
+                for t in jobs.list_tasks(slug=slug, status=st, limit=20, include_logs=True):
+                    if t.get("kind") in active_kinds and t.get("status") in ("running", "queued"):
+                        candidates.append(t)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda t: float(t.get("created_at") or 0.0), reverse=True)
+        return candidates[0]
+
     def _project_detail(pdir: Path) -> dict:
         slug = pdir.name
         inputs_dir = pdir / "inputs"
@@ -1372,6 +1398,7 @@ def create_app(
             "needs_attention_count": needs_attention_count,
             "needs_attention_scene_ids": needs_attention_scene_ids,
             "latest_job": jobs.latest_for_slug(slug, pdir),
+            "active_director_task": _active_director_task(slug),
             "stage_state": stage_state,
         }
 
@@ -2566,6 +2593,8 @@ def create_app(
     def api_generate_director_plan(slug: str):
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
+        if jobs.is_slug_active(slug):
+            return jsonify({"error": f"项目 '{slug}' 正在生成专属动效或执行任务，请等待当前任务完成（可在制片队列查看进度）"}), 409
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
@@ -2634,6 +2663,8 @@ def create_app(
     def api_revise_director_plan(slug: str):
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
+        if jobs.is_slug_active(slug):
+            return jsonify({"error": f"项目 '{slug}' 正在生成专属动效或执行任务，请等待当前任务完成（可在制片队列查看进度）"}), 409
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")
@@ -2669,6 +2700,8 @@ def create_app(
     def api_commit_director_plan(slug: str):
         t0 = time.monotonic()
         pdir = _project_dir(slug, must_exist=True)
+        if jobs.is_slug_active(slug):
+            return jsonify({"error": f"项目 '{slug}' 正在生成专属动效或执行任务，请等待当前任务完成（可在制片队列查看进度）"}), 409
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             raise ValueError("请求体必须为 JSON 对象")

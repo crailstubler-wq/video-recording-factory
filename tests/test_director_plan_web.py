@@ -1,10 +1,14 @@
 import json
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from factory.config import FactoryConfig
+from factory.director_plan import commit_director_plan
 from factory.web.server import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -167,7 +171,6 @@ class TestDirectorPlanWebWorkflow(unittest.TestCase):
             self.assertIn("M.headline", sc0["motion_code"])
 
             # 6. Verify async=True paths return 202 with top-level task id/status and succeed
-            import time
             with patch("factory.director_plan._call_llm_text", return_value=SAMPLE_PLAN_JSON):
                 r_async = client.post("/api/projects/plan-demo/director-plan", json={"brief": "异步策划", "async": True})
                 self.assertEqual(r_async.status_code, 202, r_async.get_data(as_text=True))
@@ -180,6 +183,133 @@ class TestDirectorPlanWebWorkflow(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(st["status"], "succeeded", st)
+
+    def test_commit_skeleton_populates_real_items_without_code_gen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdir = root / "projects" / "skeleton-demo"
+            (pdir / "inputs").mkdir(parents=True, exist_ok=True)
+            (pdir / "inputs" / "report.md").write_text(
+                "# 网闸 HA\n六大厂商均采用单心跳直连，心跳流量小于0.02Mbps。\n",
+                encoding="utf-8",
+            )
+            plan = json.loads(SAMPLE_PLAN_JSON)
+            plan["scenes"].append(
+                {
+                    "id": "s03",
+                    "title": "单句场景也不空",
+                    "motion_tone": "light",
+                    "visual_metaphor": "单一节点展开双分支并高亮校验标签。",
+                    "spoken_lines": ["物理隔离网闸通过专用总线切换，保障业务零中断。"],
+                    "evidence": [{"source": "inputs/report.md", "section": "概述", "excerpt": "物理隔离"}],
+                }
+            )
+            cfg = FactoryConfig.from_root(root)
+            res = commit_director_plan(
+                pdir,
+                config=cfg,
+                plan=plan,
+                synthesize_audio=False,
+                generate_code=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["scene_count"], 3)
+
+            from factory.schema import load_script
+
+            script = load_script(pdir / "script.yaml")
+            for sc in script.scenes:
+                self.assertEqual(sc.template, "motion_metaphor")
+                self.assertGreaterEqual(len(sc.items), 2, f"scene {sc.id} should have >=2 real items")
+                self.assertLessEqual(len(sc.items), 4, f"scene {sc.id} should have <=4 real items")
+                for it in sc.items:
+                    self.assertTrue(it.title.strip(), f"scene {sc.id} item title empty")
+                    self.assertLessEqual(len(it.title), 14, f"scene {sc.id} item title too long: {it.title}")
+                    self.assertNotIn(it.title, ("输入源", "核心处理", "输出结果"))
+
+    def test_director_plan_conflict_guard_and_active_director_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "stage", root / "stage")
+            app = create_app(root_dir=root)
+            client = app.test_client()
+
+            cr = client.post(
+                "/api/projects",
+                json={
+                    "slug": "guard-demo",
+                    "project_type": "markdown",
+                    "theme": "editorial-motion",
+                    "aspect_ratio": "3:4",
+                    "fps": 60,
+                },
+            )
+            self.assertEqual(cr.status_code, 201)
+            client.post(
+                "/api/projects/guard-demo/save-markdown",
+                json={"filename": "report.md", "content": "# 网闸\n单心跳线是行业标准。"},
+            )
+
+            # Idle project should expose active_director_task as None
+            idle_detail = client.get("/api/projects/guard-demo").get_json()
+            self.assertIsNone(idle_detail.get("active_director_task"))
+
+            started = threading.Event()
+            release = threading.Event()
+
+            def _slow_llm(prompt, cfg):
+                started.set()
+                release.wait(timeout=5.0)
+                return SAMPLE_PLAN_JSON
+
+            with patch("factory.director_plan._call_llm_text", side_effect=_slow_llm):
+                r_start = client.post(
+                    "/api/projects/guard-demo/director-plan",
+                    json={"brief": "并发保护测试", "async": True},
+                )
+                self.assertEqual(r_start.status_code, 202, r_start.get_data(as_text=True))
+                task_id = r_start.get_json()["id"]
+                self.assertTrue(started.wait(timeout=3.0), "background director-plan task did not start")
+
+                # Active project detail must expose active_director_task
+                active_detail = client.get("/api/projects/guard-demo").get_json()
+                adt = active_detail.get("active_director_task")
+                self.assertIsNotNone(adt)
+                self.assertEqual(adt["id"], task_id)
+                self.assertEqual(adt["kind"], "ai_director")
+                self.assertIn(adt["status"], ("running", "queued"))
+
+                # Concurrent POST /director-plan, /revise, and /commit must all be blocked with 409
+                r_dup_plan = client.post(
+                    "/api/projects/guard-demo/director-plan",
+                    json={"brief": "误触重复点击", "async": True},
+                )
+                self.assertEqual(r_dup_plan.status_code, 409, r_dup_plan.get_data(as_text=True))
+                self.assertIn("正在生成专属动效或执行任务", r_dup_plan.get_json()["error"])
+
+                r_dup_revise = client.post(
+                    "/api/projects/guard-demo/director-plan/revise",
+                    json={"feedback": "并发修改", "async": True},
+                )
+                self.assertEqual(r_dup_revise.status_code, 409, r_dup_revise.get_data(as_text=True))
+
+                r_dup_commit = client.post(
+                    "/api/projects/guard-demo/director-plan/commit",
+                    json={"async": True},
+                )
+                self.assertEqual(r_dup_commit.status_code, 409, r_dup_commit.get_data(as_text=True))
+
+                # Release the worker and verify task finishes and active_director_task returns to None
+                release.set()
+                for _ in range(60):
+                    st = client.get(f"/api/tasks/{task_id}").get_json()
+                    if st["status"] in ("succeeded", "failed", "cancelled"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["status"], "succeeded", st)
+
+            done_detail = client.get("/api/projects/guard-demo").get_json()
+            self.assertIsNone(done_detail.get("active_director_task"))
 
 
 if __name__ == "__main__":

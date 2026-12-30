@@ -50,6 +50,17 @@ const scriptSaves = new Map();
 let taskListRequest = 0;
 const queueStreams = new Map();
 const DEFAULT_SERIES_SELECTION = new Set(["short_9x16", "exec_16x9"]);
+const MOTION_GEN_BANNER = "正在后台生成 60fps 专属动效（已完成部分会陆续刷新，请勿将临时草图误认为最终画面）";
+let inlineTaskId = "";
+let inlineTaskWorkspace = -1;
+let inlineTaskScopes = new Set();
+let inlineTaskBanner = "";
+let inlineTaskData = null;
+let inlineTaskAutoRefresh = false;
+let inlineTaskOnSucceededList = [];
+let inlineTaskOnFinishedList = [];
+let inlineRefreshInFlight = false;
+let inlineLastRefreshAt = 0;
 
 function formatDuration(startSec, endSec) {
   if (!startSec) return "-";
@@ -372,6 +383,7 @@ function switchView(viewName, { skipFetch = false, syncHash = true, clearProject
 
   if (viewName === "works" && clearProject) {
     workspaceVersion += 1;
+    clearInlineTaskStream();
     state.activeSlug = null;
     state.project = null;
     state.script = null;
@@ -435,9 +447,11 @@ function switchStep(stepId, { syncHash = true } = {}) {
     });
   }
 
-  if (safe === "edit" && state.script) {
+  if (safe === "edit") {
     renderEditorPanels();
-    requestAnimationFrame(() => refreshPreview());
+    if (state.script) requestAnimationFrame(() => refreshPreview());
+  } else if (safe === "ingest") {
+    syncActiveDirectorTaskProgress();
   } else if (safe === "export") {
     renderExportPanel();
   }
@@ -459,6 +473,7 @@ async function applyRoute(route) {
       }
     } else {
       workspaceVersion += 1;
+      clearInlineTaskStream();
       state.activeSlug = null;
       state.project = null;
       state.script = null;
@@ -644,11 +659,7 @@ function initProjectMoreMenu() {
 async function openProjectWorkspace(slug, targetStep = "", { syncHash = true, sceneId = "" } = {}) {
   const opening = ++workspaceVersion;
   stopAllAudioPreviews();
-  if (state.inlineTaskES) {
-    state.inlineTaskES.close();
-    state.inlineTaskES = null;
-  }
-  state.inlineTaskScope = "";
+  clearInlineTaskStream();
   state.buildES?.close();
   state.buildES = null;
   state.currentBuildJobId = null;
@@ -728,6 +739,7 @@ async function openProjectWorkspace(slug, targetStep = "", { syncHash = true, sc
 
   const desiredStep = targetStep || (state.script ? "edit" : "ingest");
   switchStep(desiredStep, { syncHash });
+  syncActiveDirectorTaskProgress();
 }
 
 function renderProjectHeader() {
@@ -939,6 +951,7 @@ function populateInlineVoiceSelect() {
 }
 
 function renderEditorPanels() {
+  syncActiveDirectorTaskProgress();
   const hasScript = Boolean(state.script && Array.isArray(state.script.scenes) && state.script.scenes.length);
   $("edit-empty-state").hidden = hasScript;
   $("editor-content").hidden = !hasScript;
@@ -997,6 +1010,12 @@ function renderSceneOutline() {
       const thumbHtml = isSlide ? `<img class="outline-thumb" src="${thumbUrl}" alt="第 ${idx + 1} 页缩略图" loading="lazy" />` : "";
       const scDiags = diagMap[sc.id] || [];
       const hasErr = scDiags.some((d) => d.level === "error");
+      const activeDirector = isActiveTask(state.project?.active_director_task);
+      const motionBadge = sc.template === "code_motion" && sc.motion_code
+        ? `<span class="badge badge-ok" title="已生成 60fps 专属动效代码" style="margin-left:4px;font-size:10px;padding:1px 5px;">60fps</span>`
+        : activeDirector && sc.template === "motion_metaphor"
+        ? `<span class="badge badge-accent" title="正在后台生成 60fps 专属动效" style="margin-left:4px;font-size:10px;padding:1px 5px;">生成中</span>`
+        : "";
       const diagBadge = scDiags.length
         ? `<span class="badge ${hasErr ? "badge-err" : "badge-warn"}" title="${esc(scDiags.map((d) => d.message).join("；"))}" style="margin-left:4px;font-size:10px;padding:1px 5px;">${scDiags.length}</span>`
         : "";
@@ -1010,7 +1029,7 @@ function renderSceneOutline() {
         >
           ${thumbHtml}
           <div class="outline-item-head">
-            <span>第 ${idx + 1} 页${diagBadge}</span>
+            <span>第 ${idx + 1} 页${motionBadge}${diagBadge}</span>
             <span>${lineCount} 句</span>
           </div>
           <div class="outline-item-title">${esc(sc.title || `第 ${idx + 1} 页`)}</div>
@@ -1844,7 +1863,42 @@ async function saveCurrentScript(silent = false) {
 /* ============================================================
    Inline Async Task Streams (Incremental SSE)
    ============================================================ */
-function showInlineTaskProgress(scope, task) {
+function isActiveTask(task) {
+  return Boolean(task && (task.status === "running" || task.status === "queued"));
+}
+
+function directorTaskBannerText(task, scope = "") {
+  if (!task) return "";
+  const title = String(task.title || "");
+  const label = String(task.step_label || "");
+  if (
+    scope === "script" ||
+    task.kind === "eval_repair" ||
+    /60fps|专属动效|动效|编导|修复/.test(title) ||
+    /60fps|动效/.test(label)
+  ) {
+    return MOTION_GEN_BANNER;
+  }
+  return label || title || MOTION_GEN_BANNER;
+}
+
+function clearInlineTaskStream() {
+  if (state.inlineTaskES) {
+    state.inlineTaskES.close();
+    state.inlineTaskES = null;
+  }
+  state.inlineTaskScope = "";
+  inlineTaskId = "";
+  inlineTaskWorkspace = -1;
+  inlineTaskScopes = new Set();
+  inlineTaskBanner = "";
+  inlineTaskData = null;
+  inlineTaskAutoRefresh = false;
+  inlineTaskOnSucceededList = [];
+  inlineTaskOnFinishedList = [];
+}
+
+function showInlineTaskProgress(scope, task, { bannerText = "" } = {}) {
   if (scope === "cards") {
     const message = {
       queued: "图文卡已加入队列",
@@ -1865,29 +1919,127 @@ function showInlineTaskProgress(scope, task) {
   const sm = TASK_STATUS_META[task.status] || { label: task.status, cls: "badge-accent" };
   $(`${prefix}-badge`).textContent = sm.label;
   $(`${prefix}-badge`).className = `badge ${sm.cls}`;
-  $(`${prefix}-label`).textContent = task.step_label || task.title || "后台处理中...";
+  const isActive = isActiveTask(task);
+  const resolvedBanner = isActive ? (bannerText || "") : "";
+  $(`${prefix}-label`).textContent = resolvedBanner || task.step_label || task.title || "后台处理中...";
   $(`${prefix}-pct`).textContent = `${pct}%`;
   const bar = $(`${prefix}-bar`);
   bar.style.width = `${pct}%`;
   bar.className = `progress-fill ${task.status === "succeeded" ? "is-done" : task.status === "failed" ? "is-fail" : ""}`;
   const logs = task.logs || [];
-  $(`${prefix}-log`).textContent = logs.length ? logs[logs.length - 1] : task.error || "";
+  const latestLog = logs.length ? logs[logs.length - 1] : task.error || "";
+  const stepHint = resolvedBanner && task.step_label ? `[${task.step_label}] ` : "";
+  $(`${prefix}-log`).textContent = latestLog ? `${stepHint}${latestLog}` : (stepHint.trim() || "");
 }
 
-function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, initialLogs = null) {
-  if (!state.activeSlug || (task.slug && state.activeSlug !== task.slug)) return;
-  if (state.inlineTaskES) {
-    state.inlineTaskES.close();
-    state.inlineTaskES = null;
+function renderInlineTaskToActiveScopes(taskPayload) {
+  const scopes = inlineTaskScopes.size ? [...inlineTaskScopes] : [state.inlineTaskScope || "script"];
+  for (const sc of scopes) {
+    const banner = inlineTaskBanner || (sc === "script" && isActiveTask(taskPayload) && (taskPayload.kind === "ai_director" || taskPayload.kind === "eval_repair") ? MOTION_GEN_BANNER : "");
+    showInlineTaskProgress(sc, taskPayload, { bannerText: banner });
   }
+}
+
+async function syncWorkspaceSnapshotFromServer({ preserveSelection = true } = {}) {
+  if (state.dirty || !state.activeSlug) return null;
+  const workspace = workspaceVersion;
+  const slug = state.activeSlug;
+  const detail = await readCurrentWorkspace();
+  if (!detail || workspace !== workspaceVersion || state.activeSlug !== slug || state.dirty) return null;
+  const prevSceneId = preserveSelection ? state.script?.scenes?.[state.activeSceneIdx]?.id : "";
+  state.project = detail;
+  if (detail.script) {
+    state.script = structuredClone(detail.script);
+    if (prevSceneId && Array.isArray(state.script.scenes)) {
+      const foundIdx = state.script.scenes.findIndex((s) => s.id === prevSceneId);
+      state.activeSceneIdx = foundIdx >= 0 ? foundIdx : Math.min(state.activeSceneIdx, Math.max(0, state.script.scenes.length - 1));
+    } else if (state.activeSceneIdx >= (state.script.scenes?.length || 0)) {
+      state.activeSceneIdx = 0;
+    }
+  }
+  renderProjectHeader();
+  renderFocusedIngestCard();
+  if (state.activeStep === "edit" && state.script) {
+    renderEditorPanels();
+    requestAnimationFrame(() => refreshPreview());
+  } else if (state.activeStep === "export") {
+    renderExportPanel();
+  }
+  return detail;
+}
+
+function syncActiveDirectorTaskProgress() {
+  const task = state.project?.active_director_task;
+  if (!isActiveTask(task) || !state.activeSlug) return;
+  if (task.slug && task.slug !== state.activeSlug) return;
+  const targetScopes = ["script", "ingest"];
+  const primaryScope = state.activeStep === "ingest" ? "ingest" : "script";
+  const banner = directorTaskBannerText(task, "script");
+  attachInlineTaskStream(task, primaryScope, {
+    scopes: targetScopes,
+    bannerText: banner,
+    autoRefreshProject: true,
+    async onSucceeded() {
+      const detail = await syncWorkspaceSnapshotFromServer({ preserveSelection: true });
+      if (detail) {
+        showToast("60fps 专属动效已生成完成，分镜与预览已自动刷新！", "ok");
+      }
+    },
+    onFinished() {
+      if (state.project?.active_director_task?.id === task.id) {
+        state.project.active_director_task = null;
+        if (state.activeStep === "edit" && state.script) renderSceneOutline();
+      }
+    },
+  });
+}
+
+function attachInlineTaskStream(
+  task,
+  scope,
+  { onSucceeded, onFinished, scopes = null, bannerText = "", autoRefreshProject = false } = {},
+  initialLogs = null
+) {
+  if (!task || !task.id || !state.activeSlug || (task.slug && state.activeSlug !== task.slug)) return;
+  const requestedScopes = Array.isArray(scopes) && scopes.length ? scopes : [scope];
+  const sameLiveStream =
+    state.inlineTaskES &&
+    state.inlineTaskES.readyState !== EventSource.CLOSED &&
+    inlineTaskId === task.id &&
+    inlineTaskWorkspace === workspaceVersion;
+
+  if (sameLiveStream) {
+    state.inlineTaskScope = scope;
+    for (const sc of requestedScopes) inlineTaskScopes.add(sc);
+    if (bannerText) inlineTaskBanner = bannerText;
+    if (autoRefreshProject) inlineTaskAutoRefresh = true;
+    if (onSucceeded && !inlineTaskOnSucceededList.length) inlineTaskOnSucceededList.push(onSucceeded);
+    if (onFinished && !inlineTaskOnFinishedList.length) inlineTaskOnFinishedList.push(onFinished);
+    const snapshot = inlineTaskData || task;
+    renderInlineTaskToActiveScopes(snapshot);
+    return;
+  }
+
+  clearInlineTaskStream();
   state.inlineTaskScope = scope;
+  inlineTaskId = task.id;
+  inlineTaskWorkspace = workspaceVersion;
+  inlineTaskScopes = new Set(requestedScopes);
+  inlineTaskBanner = bannerText || "";
+  inlineTaskAutoRefresh = Boolean(autoRefreshProject);
+  if (onSucceeded) inlineTaskOnSucceededList.push(onSucceeded);
+  if (onFinished) inlineTaskOnFinishedList.push(onFinished);
+
   let accLogs = Array.isArray(initialLogs)
     ? initialLogs.slice()
     : Array.isArray(task.logs)
     ? task.logs.slice()
     : [];
   let logCursor = accLogs.length;
-  showInlineTaskProgress(scope, { ...task, logs: accLogs });
+  let lastProgressStep = Number(task.step ?? 0);
+  let lastProgressPct = Number(task.progress_pct ?? 0);
+  inlineTaskData = { ...task, logs: accLogs };
+  renderInlineTaskToActiveScopes(inlineTaskData);
 
   const qs = logCursor > 0 ? `?since_log=${logCursor}` : "";
   const es = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events${qs}`);
@@ -1899,21 +2051,59 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, i
     accLogs = mergeIncrementalLogs(accLogs, cur);
     logCursor = Number(cur.log_cursor ?? accLogs.length);
     const merged = { ...cur, logs: accLogs };
-    if (!task.slug || state.activeSlug === task.slug) {
-      showInlineTaskProgress(scope, merged);
+    inlineTaskData = merged;
+    if (state.project?.active_director_task?.id === task.id) {
+      state.project.active_director_task = isActiveTask(cur) ? merged : null;
     }
+    if (!task.slug || state.activeSlug === task.slug) {
+      renderInlineTaskToActiveScopes(merged);
+    }
+
+    const nextStep = Number(cur.step ?? 0);
+    const nextPct = Number(cur.progress_pct ?? 0);
+    const progressAdvanced = nextStep !== lastProgressStep || nextPct !== lastProgressPct;
+    if (progressAdvanced) {
+      lastProgressStep = nextStep;
+      lastProgressPct = nextPct;
+    }
+    const waveLogHit =
+      Array.isArray(cur.new_logs) &&
+      cur.new_logs.some((ln) => /完成|升级|Wave|幕|code_motion|专属动效/i.test(String(ln)));
+    if (
+      inlineTaskAutoRefresh &&
+      isActiveTask(cur) &&
+      (progressAdvanced || waveLogHit) &&
+      !state.dirty &&
+      !inlineRefreshInFlight &&
+      Date.now() - inlineLastRefreshAt >= 1200
+    ) {
+      inlineRefreshInFlight = true;
+      inlineLastRefreshAt = Date.now();
+      syncWorkspaceSnapshotFromServer({ preserveSelection: true })
+        .catch(() => {})
+        .finally(() => {
+          inlineRefreshInFlight = false;
+        });
+    }
+
     if (cur.status === "succeeded" || cur.status === "failed" || cur.status === "cancelled") {
       es.close();
+      const succeededCbs = inlineTaskOnSucceededList.slice();
+      const finishedCbs = inlineTaskOnFinishedList.slice();
       try {
-        if (cur.status === "succeeded") await onSucceeded?.(merged);
-        else if (cur.status === "cancelled") showToast("任务已取消。", "warn");
-        else showToast(`执行失败：${cur.error || "未知错误"}`, "err");
+        if (cur.status === "succeeded") {
+          for (const cb of succeededCbs) await cb(merged);
+        } else if (cur.status === "cancelled") {
+          showToast("任务已取消。", "warn");
+        } else {
+          showToast(`执行失败：${cur.error || "未知错误"}`, "err");
+        }
       } catch (err) {
         if (current()) showToast(err.message, "err");
       } finally {
         if (current()) {
-          state.inlineTaskES = null;
-          onFinished?.(merged);
+          clearInlineTaskStream();
+          for (const cb of finishedCbs) cb(merged);
         }
       }
       loadDashboard().catch(() => {});
@@ -1928,16 +2118,40 @@ function attachInlineTaskStream(task, scope, { onSucceeded, onFinished } = {}, i
       if (!current()) return;
       const nextLogs = Array.isArray(latest.logs) ? latest.logs : accLogs;
       if (latest.status === "running" || latest.status === "queued") {
+        const savedScopes = [...inlineTaskScopes];
+        const savedBanner = inlineTaskBanner;
+        const savedAutoRefresh = inlineTaskAutoRefresh;
+        const savedSucceeded = inlineTaskOnSucceededList.slice();
+        const savedFinished = inlineTaskOnFinishedList.slice();
         setTimeout(() => {
-          if (current()) attachInlineTaskStream(latest, scope, { onSucceeded, onFinished }, nextLogs);
+          if (current()) {
+            inlineTaskId = "";
+            attachInlineTaskStream(
+              latest,
+              state.inlineTaskScope || scope,
+              {
+                scopes: savedScopes,
+                bannerText: savedBanner,
+                autoRefreshProject: savedAutoRefresh,
+                onSucceeded: savedSucceeded.length
+                  ? async (m) => { for (const cb of savedSucceeded) await cb(m); }
+                  : undefined,
+                onFinished: savedFinished.length
+                  ? (m) => { for (const cb of savedFinished) cb(m); }
+                  : undefined,
+              },
+              nextLogs
+            );
+          }
         }, 1200);
       } else {
         await consume({ ...latest, logs: nextLogs });
       }
     } catch {
       if (current()) {
-        state.inlineTaskES = null;
-        onFinished?.();
+        const finishedCbs = inlineTaskOnFinishedList.slice();
+        clearInlineTaskStream();
+        for (const cb of finishedCbs) cb();
         showToast("进度连接已断开，可在制片队列查看任务。", "warn");
       }
     }
@@ -4218,6 +4432,7 @@ function bindEvents() {
           body: JSON.stringify({ brief, async: true }),
         });
         if (workspaceVersion !== workspace) return;
+        if (state.project) state.project.active_director_task = res;
         attachInlineTaskStream(res, "ingest", {
           async onSucceeded() {
             const detail = await readCurrentWorkspace();
@@ -4227,7 +4442,13 @@ function bindEvents() {
             $("director-plan-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
             showToast("导演策划案已生成！请审阅剧本与每幕视觉隐喻后再确认生成。", "ok");
           },
-          onFinished() { btn.disabled = false; syncIngestGenUI(); },
+          onFinished() {
+            if (state.project?.active_director_task?.id === res.id) {
+              state.project.active_director_task = null;
+            }
+            btn.disabled = false;
+            syncIngestGenUI();
+          },
         });
         return;
       }
@@ -4326,6 +4547,7 @@ function bindEvents() {
         body: JSON.stringify({ feedback, plan, async: true }),
       });
       if (workspaceVersion !== workspace) return;
+      if (state.project) state.project.active_director_task = res;
       attachInlineTaskStream(res, "ingest", {
         async onSucceeded() {
           const detail = await readCurrentWorkspace();
@@ -4335,7 +4557,12 @@ function bindEvents() {
           renderFocusedIngestCard();
           showToast("策划案已按你的意见调整完成！", "ok");
         },
-        onFinished() { btn.disabled = false; },
+        onFinished() {
+          if (state.project?.active_director_task?.id === res.id) {
+            state.project.active_director_task = null;
+          }
+          btn.disabled = false;
+        },
       });
     } catch (err) {
       btn.disabled = false;
@@ -4371,20 +4598,32 @@ function bindEvents() {
         }),
       });
       if (workspaceVersion !== workspace) return;
+      if (state.project) state.project.active_director_task = res;
       attachInlineTaskStream(res, "ingest", {
+        scopes: ["ingest", "script"],
+        bannerText: MOTION_GEN_BANNER,
+        autoRefreshProject: true,
         async onSucceeded() {
           const detail = await readCurrentWorkspace();
           if (!detail) return;
           state.project = detail;
-          state.script = structuredClone(detail.script);
-          state.activeSceneIdx = 0;
+          if (!state.dirty && detail.script) {
+            state.script = structuredClone(detail.script);
+            if (state.activeSceneIdx >= state.script.scenes.length) state.activeSceneIdx = 0;
+          }
           renderProjectHeader();
           renderFocusedIngestCard();
           renderEditorPanels();
-          switchStep("edit");
-          showToast(`策划案已落地为 ${state.script.scenes.length} 幕分镜与 60fps 专属动效！`, "ok");
+          if (state.activeStep === "ingest") switchStep("edit");
+          else if (state.activeStep === "edit" && state.script) requestAnimationFrame(() => refreshPreview());
+          showToast(`策划案已落地为 ${state.script?.scenes?.length || 0} 幕分镜与 60fps 专属动效！`, "ok");
         },
-        onFinished() { btn.disabled = false; },
+        onFinished() {
+          if (state.project?.active_director_task?.id === res.id) {
+            state.project.active_director_task = null;
+          }
+          btn.disabled = false;
+        },
       });
     } catch (err) {
       btn.disabled = false;

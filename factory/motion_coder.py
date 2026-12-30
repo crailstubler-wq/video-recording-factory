@@ -27,35 +27,41 @@ FORBIDDEN_MOTION_CODE_RE = re.compile(
 )
 MAX_MOTION_CODE_CHARS = 14000
 
-TOOLKIT_API_SPEC = """仅写 `function render(ctx, M)` 函数体纯 JS（禁 window/document/fetch/eval/setTimeout），画布已自动填底色，60fps 确定性运行。
+TOOLKIT_API_SPEC = """仅写 `function render(ctx, M)` 函数体纯 JS（禁 window/document/fetch/eval/setTimeout），画布已自动填底色与细腻纸纹/暗影，60fps 确定性运行。
 工具箱 M：
-- 安全区：M.W, M.H, M.cx, M.cy, M.isWide；主视觉必须完全在 y∈[M.safeTop+16, M.safeBottom-16], x∈[M.safeLeft, M.safeRight]（严禁越过 M.safeBottom 撞字幕！）。
+- 安全区：M.W, M.H, M.cx, M.cy, M.isWide；主视觉必须完全在 y∈[M.safeTop+12, M.safeBottom-12], x∈[M.safeLeft, M.safeRight]（严禁越过 M.safeBottom 撞字幕！），且必须**撑满安全区 65%–85% 面积**，拒绝把内容挤成细横条或零散小框留大片空白！
+- 字号红线（杂志级清晰可读）：卡片标题 >= 28px，正文/副标 >= 22px，核心超大数字 96–136px，严禁出现 < 20px 的蚂蚁字！
 - 时间：M.t(ms), M.dur, M.p(0..1), M.beat(i)={start,end,dur}, M.activeBeat。
 - 物理：M.spring(ms,"snappy"|"liquid"|"bouncy"|"gentle"), M.norm(t,t0,t1), M.clamp, M.lerp, M.ease, M.expo, M.shake(hitMs), M.wave(periodMs), M.counter(a,b,p,dec)。
 - 4色 M.C：bg, surface, ink, muted, accent(陶土红), accentTint, slate(石板蓝), green(绿), white, dark。
-- 防翻车高阶原语（优先用这些，自带阴影/防压字/自适应）：
-  - M.headline(p1, p2?) -> **每幕必须调用一次**画顶部两段式大标题（不要再自己手写主标题或紧贴标题写副标题！）
-  - M.boxNode(cx, cy, w, h, {icon, title, sub, accent, active, alpha}) -> 带图标+标题+副字的精致设备/节点卡片
+- 顶级防翻车高阶原语（优先用这些，100% 零重叠、自带阴影与 16:9 / 3:4 自适应）：
+  - M.headline(p1, p2?) -> **每幕必须调用一次**画顶部两段式大标题；传干净简短两段即可（引擎自动处理间距/分隔点，无需手动拼 `/`；不要再手写主标题或紧贴标题写副标题！）
+  - M.heroStat(cx, cy, valueStr, unitStr, captionStr, {badge, sub, accent, w, h, size, alpha}) -> 杂志级超大核心数字视觉焦点卡（108~118px 粗体数字 + 单位胶囊 + 居中结论与副注）
+  - M.flowBand(steps, {y, h, startMs, staggerMs, activeIdx, returnLabel, returnStartMs, alpha}) -> 全宽横向(16:9)/双排(3:4)流程卡片链（steps=[{icon, title, sub, badge, accent, active}]），自动占满 ~55% 安全区高度、自带编号胶囊与脉冲箭头及可选底部回流弧！
+  - M.splitStage(leftCfg, rightCfg, {y, h, centerLabel, centerIcon, leftStartMs, rightStartMs, centerStartMs, alpha}) -> 双栏并排(16:9)/上下分屏(3:4)大对比面板（cfg={title, badge, icon, accent, metric, metricSub, items:[{title, sub, metric}], footer}），自动占满 ~75% 安全区！
+  - M.boxNode(cx, cy, w, h, {icon, title, sub, accent, active, alpha}) -> 带图标+大标题+副字的精致设备/节点卡片
   - M.pipe(x, y, w, h, {label, pulseCount, pulseSpeedMs, pulseColor, capTicks, alpha}) -> 物理带宽/数据流管道
   - M.grid(items, {x, y, w, h, cols, startMs, staggerMs, checkStartMs}) -> 自动零重叠网格（items=[{title,sub,badge}]）
   - M.docCard(x, y, w, h, {header, meta, quote, stampWord, stampMs, summary, summaryMs, alpha}) -> 浮空白卡+红底盖章
   - M.callout(y, label, {color, bg, stroke, alpha}) -> 底部居中全宽结论/警示条（推荐放 y = M.safeBottom - 48）
 - 基础原语：M.card(x,y,w,h,{fill,stroke,radius,alpha}), M.roundRect(x,y,w,h,r,fill,stroke,lw), M.pill(cx,cy,txt,{bg,color,stroke,size,alpha}), M.text(s,x,y,{size,weight,color,align,maxWidth,alpha,num}), M.strikethrough(x,y,w,p), M.path(ptsOrFn,p,{color,width,halo,dashed,dot,alpha}), M.wall(x,y,w,h,lbl,a), M.cursor(x,y,sc), M.arrow(x,y,ang,sc,col), M.icon(name,cx,cy,sz,col)[bank/server/shield/lock/book/coin/chip/globe/user/bolt/code/warning/check/gear/flame/lens/chart/rocket], M.ring(cx,cy,r,{fill,stroke,width})，也可调 ctx 2D 原语画专属图形。
 
+构图规范（16:9 vs 3:4）：
+- 16:9 横屏（M.isWide=true）：充分利用全宽！优先用 M.flowBand（3~5 步横排大卡片链）、M.splitStage（左右双大面板对比）、或左 M.heroStat + 右 M.docCard/M.grid 的黄金双区构图，达到 Vox / stormzhang 级别饱满质感！
+- 3:4 竖屏（M.isWide=false）：纵向节奏分明，M.flowBand 自动双排、M.splitStage 自动上下对比、或上 M.heroStat/M.pipe + 下 M.grid/M.callout。
+
 满分示范（结构干净、饱满、零压字、自适应 3:4 与 16:9）：
 ```js
 const b0 = M.beat(0).start, b1 = M.beat(1).start, b2 = M.beat(2).start;
-M.headline("一根千兆线，", "只用了 0.002%");
+M.headline("签名有效", "授权未必真实");
 const p0 = M.clamp(M.spring(M.t - b0, "liquid"), 0, 1);
-const p1 = M.clamp(M.spring(M.t - b1, "bouncy"), 0, 1);
 const p2 = M.clamp(M.spring(M.t - b2, "snappy"), 0, 1);
-const bw = M.safeRight - M.safeLeft;
-M.pipe(M.safeLeft, M.safeTop + 70, bw, 130, { label: "1000 Mbps 千兆专用管道", pulseCount: 1, pulseColor: M.C.slate, capTicks: true, alpha: p0 });
-if (p1 > 0.02) {
-  M.text("< 0.002%", M.cx, M.cy + 40, { size: M.isWide ? 96 : 112, weight: 900, color: M.C.accent, align: "center", num: true, alpha: p1 });
-  M.text("日常心跳流量 < 0.02 Mbps · 零拥塞可能", M.cx, M.cy + 120, { size: 24, weight: 600, color: M.C.ink, align: "center", alpha: p1 });
-}
-if (p2 > 0.02) M.callout(M.safeBottom - 54, "同机柜 1~2m 无源直连 · 零交换机 · 零光模块", { alpha: p2 });
+M.flowBand([
+  { icon: "user", title: "发起审批", sub: "原始收款指令", badge: "01" },
+  { icon: "warning", title: "前置篡改", sub: "签名前替换账户", badge: "02", accent: M.C.accent },
+  { icon: "lock", title: "合法签名", sub: "加密校验通过", badge: "03", accent: M.C.green }
+], { startMs: b0, staggerMs: Math.max(260, (b1 - b0) / 2), returnLabel: "绕过外围防线 · 资金直出", returnStartMs: b1, alpha: p0 });
+if (p2 > 0.02) M.callout(M.safeBottom - 48, "核心风险不在传输层，而在签名发生前的业务边界", { alpha: p2 });
 ```"""
 
 
@@ -418,7 +424,7 @@ def analyze_xray_telemetry_detailed(
                 )
                 minor_decor_count += 1
 
-    # 5. Non-critical richness hints
+    # 5. Non-critical richness & aesthetic legibility hints
     if not tel.get("usedHeadline"):
         minor_findings.append(
             {
@@ -442,6 +448,53 @@ def analyze_xray_telemetry_detailed(
             }
         )
         score -= 15
+
+    # 6. Minimum legible font size check
+    min_font = tel.get("minFontSize")
+    if isinstance(min_font, (int, float)) and 0 < float(min_font) < 20:
+        minor_findings.append(
+            {
+                "kind": "tiny_font",
+                "severity": "minor",
+                "t_ms": t_val,
+                "bbox_xywh": None,
+                "min_font_size": round(float(min_font), 1),
+                "message": f"存在过小字号 (< 20px，实测 {float(min_font):.0f}px)，移动端/预览难以辨认，请放大字号至 >= 22px",
+            }
+        )
+        score -= 12
+
+    # 7. Safe-zone bounding-box coverage check (catches cramped thin strips / empty canvases)
+    bounds = tel.get("contentBounds")
+    if strict_richness and isinstance(bounds, dict):
+        try:
+            bx1 = float(bounds.get("minX", 0))
+            by1 = float(bounds.get("minY", 0))
+            bx2 = float(bounds.get("maxX", 0))
+            by2 = float(bounds.get("maxY", 0))
+            if bx2 > bx1 and by2 > by1:
+                safe_w = max(1.0, eff_w * 0.84)
+                safe_h = max(1.0, eff_h * 0.65)
+                span_w_ratio = (bx2 - bx1) / safe_w
+                span_h_ratio = (by2 - by1) / safe_h
+                if span_w_ratio < 0.48 or span_h_ratio < 0.34:
+                    minor_findings.append(
+                        {
+                            "kind": "sparse_layout",
+                            "severity": "minor",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(bx1, by1, bx2, by2, eff_w, eff_h),
+                            "span_w_ratio": round(span_w_ratio, 4),
+                            "span_h_ratio": round(span_h_ratio, 4),
+                            "message": (
+                                f"主体画面占比过小、留白过多（宽占比 {span_w_ratio * 100:.0f}%，高占比 {span_h_ratio * 100:.0f}%），"
+                                f"请使用 M.flowBand / M.splitStage / M.heroStat 或放大组件撑满安全区"
+                            ),
+                        }
+                    )
+                    score -= 18
+        except (TypeError, ValueError):
+            pass
 
     critical_issues = [f["message"] for f in critical_findings]
     minor_issues = [f["message"] for f in minor_findings]
@@ -514,6 +567,7 @@ def _verify_one_scene_on_page(
     seen_minor_keys: set[Tuple[Any, ...]] = set()
     any_headline = False
     max_draw_count = 0
+    min_font_seen: float = 0.0
     min_score = 100
 
     for label, ts in samples:
@@ -532,6 +586,9 @@ def _verify_one_scene_on_page(
             if tel.get("usedHeadline"):
                 any_headline = True
             max_draw_count = max(max_draw_count, int(tel.get("drawCount") or 0))
+            mf_sz = tel.get("minFontSize")
+            if isinstance(mf_sz, (int, float)) and float(mf_sz) > 0:
+                min_font_seen = float(mf_sz) if min_font_seen == 0.0 else min(min_font_seen, float(mf_sz))
 
         detail = analyze_xray_telemetry_detailed(
             tel,
@@ -541,14 +598,14 @@ def _verify_one_scene_on_page(
             strict_richness=False,
             motion_error=m_err,
         )
-        # Re-evaluate headline/drawCount across the full scene rather than penalizing early frames
+        # Re-evaluate headline/drawCount/tiny_font across the full scene rather than duplicating per timestamp
         for cf in detail["critical_findings"]:
             key = (cf.get("kind"), cf.get("bbox_xywh") and tuple(cf["bbox_xywh"]), cf.get("message"))
             if key not in seen_crit_keys:
                 seen_crit_keys.add(key)
                 critical_findings.append(cf)
         for mf in detail["minor_findings"]:
-            if mf.get("kind") in ("missing_headline", "low_draw_count"):
+            if mf.get("kind") in ("missing_headline", "low_draw_count", "tiny_font"):
                 continue
             key = (mf.get("kind"), mf.get("bbox_xywh") and tuple(mf["bbox_xywh"]), mf.get("message"))
             if key not in seen_minor_keys:
@@ -572,14 +629,15 @@ def _verify_one_scene_on_page(
         if label == "late":
             late_telemetry = tel
 
-    # Scene-wide non-critical richness checks
+    # Scene-wide non-critical richness & aesthetic checks
+    late_ts = samples[-1][1] if samples else 0
     if any(snap.get("telemetry") is not None for snap in xray_snapshots):
         if not any_headline:
             minor_findings.append(
                 {
                     "kind": "missing_headline",
                     "severity": "minor",
-                    "t_ms": samples[-1][1] if samples else 0,
+                    "t_ms": late_ts,
                     "bbox_xywh": None,
                     "message": "未调用 M.headline(...) 绘制标准顶部两段式主标题，请务必用 M.headline() 画主标题",
                 }
@@ -590,12 +648,36 @@ def _verify_one_scene_on_page(
                 {
                     "kind": "low_draw_count",
                     "severity": "minor",
-                    "t_ms": samples[-1][1] if samples else 0,
+                    "t_ms": late_ts,
                     "bbox_xywh": None,
                     "message": "画面元素过少，请补充核心图形节点、动态连线或数据标注以增强视觉表现力",
                 }
             )
             min_score = max(0, min_score - 15)
+        if 0 < min_font_seen < 20:
+            minor_findings.append(
+                {
+                    "kind": "tiny_font",
+                    "severity": "minor",
+                    "t_ms": late_ts,
+                    "bbox_xywh": None,
+                    "min_font_size": round(min_font_seen, 1),
+                    "message": f"存在过小字号 (< 20px，实测 {min_font_seen:.0f}px)，移动端/预览难以辨认，请放大字号至 >= 22px",
+                }
+            )
+            min_score = max(0, min_score - 12)
+        if isinstance(late_telemetry, dict):
+            late_detail = analyze_xray_telemetry_detailed(
+                late_telemetry,
+                width=width,
+                height=height,
+                t_ms=late_ts,
+                strict_richness=True,
+            )
+            for mf in late_detail["minor_findings"]:
+                if mf.get("kind") == "sparse_layout":
+                    minor_findings.append(mf)
+                    min_score = max(0, min_score - 18)
 
     audit = page.evaluate("() => window.__auditLayout()")
     if isinstance(audit, dict) and not audit.get("ok"):
@@ -605,6 +687,20 @@ def _verify_one_scene_on_page(
     if stats:
         if stats["non_bg_late"] < 0.012:
             errors.append(f"画面几乎空白（有效图形像素仅 {stats['non_bg_late'] * 100:.2f}%）")
+        elif stats["non_bg_late"] < 0.035:
+            minor_findings.append(
+                {
+                    "kind": "sparse_pixels",
+                    "severity": "minor",
+                    "t_ms": late_ts,
+                    "bbox_xywh": None,
+                    "message": (
+                        f"画面有效视觉像素占比偏低（仅 {stats['non_bg_late'] * 100:.2f}% < 3.5%），"
+                        f"请使用 M.flowBand / M.splitStage / M.heroStat 或实心卡片增强主体视觉分量"
+                    ),
+                }
+            )
+            min_score = max(0, min_score - 15)
         if stats["mean_diff"] < 0.25:
             errors.append(f"画面缺少随时间演进的动态变化（早/晚帧像素差异 {stats['mean_diff']:.2f} < 0.25）")
 
@@ -614,10 +710,12 @@ def _verify_one_scene_on_page(
         if msg not in errors:
             errors.append(msg)
 
-    # Minor findings: enforce headline/richness only when strict_xray=True; decorative overlaps stay warnings
+    # Minor findings: enforce aesthetic & richness gates in Wave 0 / Wave 1 (strict_xray=True);
+    # decorative overlaps stay warnings, and final wave relaxes non-critical aesthetics while keeping critical blockers hard.
+    strict_enforced_kinds = ("missing_headline", "low_draw_count", "tiny_font", "sparse_layout", "sparse_pixels")
     for mf in minor_findings:
         msg = mf["message"]
-        if strict_xray and mf.get("kind") in ("missing_headline", "low_draw_count"):
+        if strict_xray and mf.get("kind") in strict_enforced_kinds:
             if msg not in errors:
                 errors.append(msg)
         else:
@@ -625,8 +723,6 @@ def _verify_one_scene_on_page(
                 warnings.append(msg)
 
     quality_score = min_score
-    if stats and stats.get("non_bg_late", 0) < 0.028 and strict_xray:
-        quality_score = max(0, quality_score - 15)
 
     ok = len(errors) == 0
     return {
@@ -643,6 +739,8 @@ def _verify_one_scene_on_page(
         "telemetry": {
             "used_headline": any_headline,
             "draw_count": max_draw_count,
+            "min_font_size": round(min_font_seen, 1) if min_font_seen > 0 else 0,
+            "content_bounds": (late_telemetry or {}).get("contentBounds"),
             "text_boxes": len((late_telemetry or {}).get("textBoxes") or []),
             "shape_boxes": len((late_telemetry or {}).get("shapeBoxes") or []),
             "oob_count": len((late_telemetry or {}).get("outOfBounds") or []),
@@ -850,17 +948,24 @@ def _build_motion_designer_prompt(
 ```
 """
 
+    layout_hint = (
+        "当前为 16:9 横屏（1920x1080）：请充分利用横向大画幅！优先用 M.flowBand（3~5 步横排大卡片链）、M.splitStage（左右双大面板对比）、或左 M.heroStat + 右 M.docCard/M.grid，绝不要把内容缩成中间一条细长窄条！"
+        if aspect_ratio == "16:9"
+        else f"当前为 {aspect_ratio} 竖屏：请做好纵向层次与饱满占比，优先用 M.flowBand / M.splitStage / M.heroStat + M.grid / M.callout 撑满 65%~85% 安全区。"
+    )
     hint_line = f"本幕专属视觉隐喻构思（务必忠实画出来！）：{concept_hint.strip()}\n" if concept_hint.strip() else ""
-    return f"""你是顶级 stormzhang/Vox 风格信息动效导演兼 Canvas 2D 程序员。请为下面一幕写出 40~75 行干净、饱满、零压字的 60fps 动效代码，直接快速输出 JSON，不要多余解释。
+    return f"""你是顶级 stormzhang/Vox 风格信息动效导演兼 Canvas 2D 程序员。请为下面一幕写出 40~80 行杂志级质感、饱满、零压字的 60fps 动效代码，直接快速输出 JSON，不要多余解释。
 
 画幅：{aspect_ratio} | 标题：{scene.title} | 明暗偏好：{scene.motion_tone} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
+{layout_hint}
 {hint_line}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
 {chr(10).join(beat_lines)}
 
 硬约束：
-1. **必须调用 M.headline(...)** 绘制顶部两段式主标题，绝不再在标题下方手写重影副标题；
-2. **构图饱满有质感**：优先组合使用 M.boxNode / M.pipe / M.grid / M.docCard / M.callout / M.wall / M.path / M.icon，拒绝只画几根细线；
-3. **绝对零重叠、零越界**：所有元素严格位于 y∈[M.safeTop+16, M.safeBottom-16] 与 x∈[M.safeLeft, M.safeRight]，先画连线、再画卡片、最后画胶囊，同类标签留足间距！
+1. **必须调用 M.headline(p1, p2)** 绘制顶部两段式大标题（传干净简短两段，无需手写 `/` 分隔符，绝不再在标题下方手写重影副标题）；
+2. **构图饱满占满安全区 65%–85%**：优先使用高冲击力杂志原语 M.flowBand / M.splitStage / M.heroStat / M.boxNode / M.pipe / M.grid / M.docCard / M.callout，严禁画散碎小方块或细线留下大片空白；
+3. **字号大气易读**：标题 >= 28px、正文 >= 22px、核心数字 96–136px，严禁出现 < 20px 小字；
+4. **绝对零重叠、零越界**：所有元素严格位于 y∈[M.safeTop+12, M.safeBottom-12] 与 x∈[M.safeLeft, M.safeRight]，先画连线、再画卡片、最后画胶囊，同类标签留足间距！
 {TOOLKIT_API_SPEC}
 {repair_issues_block}{repair_block}
 仅输出严格 JSON：{{"motion_concept":"20~50字构思","motion_tone":"light|dark","motion_code":"JS函数体"}}"""
@@ -990,7 +1095,7 @@ def design_episode_code_motion(
     max_scenes: int = 8,
     synthesize_timeline_first: bool = False,
     verify_in_browser: bool = True,
-    max_workers: int = 4,
+    max_workers: int = 7,
     max_repairs: int = 2,
     on_progress: Optional[Callable[[int, int, str], None]] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
@@ -1055,6 +1160,33 @@ def design_episode_code_motion(
     }
 
     workers = max(1, min(int(max_workers), total))
+    backup_taken = False
+    persisted_ids: set[str] = set()
+
+    def _persist_newly_passed_scenes() -> int:
+        nonlocal backup_taken
+        newly_passed = [sc for sc in targets if states[sc.id]["ok"] and sc.id not in persisted_ids]
+        if not newly_passed:
+            return 0
+        if not backup_taken:
+            try:
+                old_sc = load_script(script_path)
+                save_script(old_sc, project_dir / "work" / "script_backup.yaml")
+            except Exception:
+                pass
+            backup_taken = True
+        for sc in newly_passed:
+            st = states[sc.id]
+            sc.template = "code_motion"
+            sc.motion_code = st["code"]
+            sc.motion_concept = st["concept"]
+            if st["tone"] in ("auto", "light", "dark"):
+                sc.motion_tone = st["tone"]
+            persisted_ids.add(sc.id)
+        save_script(script, script_path)
+        render_script_preview(script, project_dir / "script_preview.md")
+        return len(newly_passed)
+
     for wave_idx in range(max_repairs + 1):
         if check_cancelled is not None:
             check_cancelled()
@@ -1158,16 +1290,17 @@ def design_episode_code_motion(
                 states[sid]["errors"] = []
                 states[sid]["quality_score"] = 90
 
+        # 3) Incremental persistence right after every wave so finished scenes appear immediately!
+        newly_saved = _persist_newly_passed_scenes()
+        if newly_saved and on_progress is not None:
+            passed_now = len(persisted_ids)
+            on_progress(passed_now, total, f"第 {wave_idx + 1} 波完成并实时写入：已通过 {passed_now}/{total} 幕")
+
     upgraded: List[Dict[str, Any]] = []
     failed: List[Dict[str, Any]] = []
     for sc in targets:
         st = states[sc.id]
         if st["ok"]:
-            sc.template = "code_motion"
-            sc.motion_code = st["code"]
-            sc.motion_concept = st["concept"]
-            if st["tone"] in ("auto", "light", "dark"):
-                sc.motion_tone = st["tone"]
             upgraded.append(
                 {
                     "scene_id": sc.id,
@@ -1186,15 +1319,6 @@ def design_episode_code_motion(
                     "errors": st["errors"],
                 }
             )
-
-    if upgraded:
-        try:
-            old_sc = load_script(script_path)
-            save_script(old_sc, project_dir / "work" / "script_backup.yaml")
-        except Exception:
-            pass
-        save_script(script, script_path)
-        render_script_preview(script, project_dir / "script_preview.md")
 
     if on_progress is not None:
         on_progress(total, total, f"AI 专属动效完成：通过 {len(upgraded)}/{total} 幕，保留兜底 {len(failed)} 幕")
