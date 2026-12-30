@@ -9,6 +9,11 @@ import {
 import {
   COPY,
   clearAutoDraft,
+  humanizeCheckStatus,
+  humanizeDeliverableStatus,
+  humanizeEvalCheck,
+  humanizeEvalDimension,
+  humanizeEvalSeverity,
   humanizeQaTitle,
   loadAutoDraft,
   registerDirtyGuard,
@@ -1852,7 +1857,7 @@ function showInlineTaskProgress(scope, task) {
     $("cards-task-progress").hidden = false;
     return;
   }
-  const prefix = scope === "ingest" ? "ingest-task" : "script-task";
+  const prefix = scope === "ingest" ? "ingest-task" : scope === "eval" ? "eval-task" : "script-task";
   const card = $(`${prefix}-progress`);
   if (!card) return;
   card.hidden = false;
@@ -2240,7 +2245,7 @@ function renderExportPanel() {
   const outputs = p.outputs || {};
   const delivery = p.stage_state?.delivery || {};
   const hasVideo = Boolean(outputs.burned_mp4);
-  $("delivery-section").hidden = !hasVideo && !p.qa_report;
+  $("delivery-section").hidden = !hasVideo && !p.qa_report && !p.eval_report;
   if (hasVideo || p.qa_report) {
     const hasClean = Boolean(outputs.clean_mp4);
     ctrls.playbackVariant?.setOptionDisabled("clean", !hasClean, "已跳过纯净版导出");
@@ -2298,7 +2303,238 @@ function renderExportPanel() {
 
   renderCardsPackPreview(p.slug, p.cards_pack, state.dirty ? "stale" : delivery.cards_status);
   renderVisualCriticBox(p);
+  renderVideoEvalSection(p);
   renderSeriesDeriveCard(p);
+}
+
+function formatEvalTime(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return "";
+  const total = Math.max(0, Math.floor(Number(sec)));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function formatEvalTimeSpan(startS, endS) {
+  const sStr = formatEvalTime(startS);
+  if (!sStr) return "";
+  const eStr = formatEvalTime(endS);
+  if (!eStr || Math.abs(Number(endS) - Number(startS)) < 0.5) return sStr;
+  return `${sStr} – ${eStr}`;
+}
+
+function seekDeliveryPlayer(seconds) {
+  const player = $("output-video-player");
+  if (!player) return;
+  const target = Math.max(0, Number(seconds) || 0);
+  player.scrollIntoView({ behavior: "smooth", block: "center" });
+  const applySeek = () => {
+    try {
+      player.currentTime = target;
+      player.play?.().catch(() => {});
+    } catch {
+      // Ignore seek errors before metadata loads
+    }
+  };
+  if (player.readyState >= 1) {
+    applySeek();
+  } else {
+    player.addEventListener("loadedmetadata", applySeek, { once: true });
+    player.load?.();
+  }
+}
+
+function renderVideoEvalSection(project) {
+  const block = $("eval-section-block");
+  if (!block) return;
+  const rep = project?.eval_report || null;
+  const history = Array.isArray(project?.eval_repair_history) ? project.eval_repair_history : [];
+  const hasVideo = Boolean(project?.outputs?.burned_mp4);
+
+  const statusMeta = rep
+    ? humanizeDeliverableStatus(rep.deliverable_status)
+    : hasVideo
+    ? humanizeDeliverableStatus("RENDERED")
+    : { label: "待评审", cls: "badge" };
+  const badge = $("eval-deliverable-badge");
+  badge.textContent = statusMeta.label;
+  badge.className = `badge ${statusMeta.cls}`;
+
+  const freshBadge = $("eval-freshness-badge");
+  if (freshBadge) {
+    freshBadge.hidden = !(rep && rep.report_freshness === "stale");
+  }
+
+  const blockerBanner = $("eval-blocker-banner");
+  const covStrip = $("eval-coverage-strip");
+  const dimGrid = $("eval-dimensions-grid");
+  const issuesList = $("eval-issues-list");
+  const reviewBar = $("eval-human-review-bar");
+  const repairAllBtn = $("btn-repair-all-eval");
+
+  if (!rep) {
+    blockerBanner.hidden = true;
+    covStrip.hidden = true;
+    repairAllBtn.hidden = true;
+    reviewBar.hidden = true;
+    dimGrid.innerHTML = "";
+    issuesList.innerHTML = `<div class="eval-empty-hint muted">尚未运行独立交付评审。点击右上角「运行独立评审」对已导出的 MP4 执行全量解码、音轨波形对齐、4fps 动态采样与多时刻 X-Ray 独立校验。</div>`;
+    return;
+  }
+
+  const issues = Array.isArray(rep.issues) ? rep.issues : [];
+  const repairableIssues = issues.filter((iss) => iss && iss.repairable && iss.status !== "resolved");
+  if (repairAllBtn) {
+    repairAllBtn.hidden = repairableIssues.length === 0;
+    repairAllBtn.textContent = `修复可修问题 (${repairableIssues.length})`;
+  }
+
+  const hasBlocker = Boolean(rep.has_blocking_failure);
+  if (hasBlocker) {
+    const ids = (rep.blocking_issue_ids || []).join("、");
+    blockerBanner.innerHTML = `<strong>P0 阻断缺陷未通过</strong>：存在严重硬门槛问题${ids ? `（${esc(ids)}）` : ""}，<strong>其他维度高分不能抵消阻断项</strong>，请先局部精准修复后再验收。`;
+    blockerBanner.hidden = false;
+  } else {
+    blockerBanner.hidden = true;
+  }
+
+  // Coverage transparency strip (never claim unverified speech semantics are verified)
+  const cov = rep.coverage || {};
+  const decodeSt = humanizeCheckStatus(cov.decode || "UNVERIFIED");
+  const speechSt = humanizeCheckStatus(cov.speech_semantics || "UNVERIFIED");
+  const fpsVal = cov.frames_fps ? `${cov.frames_fps}fps 采样` : "帧采样未记录";
+  const ocrSt = cov.screen_number_ocr ? humanizeCheckStatus(cov.screen_number_ocr) : null;
+  const vlmSt = cov.vlm_review ? humanizeCheckStatus(cov.vlm_review) : null;
+  const vlmIsoTip = cov.vlm_backend ? `独立评审后端: ${cov.vlm_backend}` : "独立评审模型与生成模型隔离";
+  covStrip.innerHTML = `
+    <span class="eval-cov-item">解码 <span class="badge ${decodeSt.cls}">${esc(decodeSt.label)}</span></span>
+    <span class="eval-cov-item">画面覆盖 <span class="badge">${esc(fpsVal)}</span></span>
+    ${ocrSt ? `<span class="eval-cov-item">画数 OCR <span class="badge ${ocrSt.cls}">${esc(ocrSt.label)}</span></span>` : ""}
+    <span class="eval-cov-item">旁白语义/听审 <span class="badge ${speechSt.cls}">${esc(speechSt.label)}</span></span>
+    ${vlmSt ? `<span class="eval-cov-item">独立模型复核 <span class="badge ${vlmSt.cls}">${esc(vlmSt.label)}</span></span>` : ""}
+    ${cov.vlm_isolated ? `<span class="eval-cov-item"><span class="badge badge-ok" title="${esc(vlmIsoTip)}">模型隔离 ✓</span></span>` : ""}
+  `;
+  covStrip.hidden = false;
+
+  // 6-Dimension independent grid
+  const dims = rep.dimensions && typeof rep.dimensions === "object" ? Object.entries(rep.dimensions) : [];
+  dimGrid.innerHTML = dims
+    .map(([dimKey, d]) => {
+      const st = humanizeCheckStatus(d.status);
+      const label = d.label || humanizeEvalDimension(dimKey);
+      const score = d.score_1_to_5 ?? "-";
+      const weightPct = typeof d.weight === "number" ? `${Math.round(d.weight * 100)}%` : "";
+      const unverified = Array.isArray(d.unverified_items) && d.unverified_items.length
+        ? `<div class="eval-dim-unverified">未验证：${esc(d.unverified_items.map(humanizeEvalCheck).join("、"))}</div>`
+        : "";
+      const cardTone = d.blocking_failed || d.status === "FAIL" ? "is-fail" : d.status === "PASS" ? "is-pass" : d.status === "REVIEW" ? "is-review" : "is-unverified";
+      return `
+        <div class="eval-dim-card ${cardTone}">
+          <div class="eval-dim-head">
+            <span class="eval-dim-title">${esc(label)}</span>
+            <span class="badge ${st.cls}">${esc(st.label)}</span>
+          </div>
+          <div class="eval-dim-meta">
+            <strong class="eval-dim-score mono">${esc(String(score))} / 5</strong>
+            ${weightPct ? `<span class="eval-dim-weight mono">权重 ${esc(weightPct)}</span>` : ""}
+          </div>
+          ${d.evidence ? `<div class="eval-dim-evidence">${esc(d.evidence)}</div>` : ""}
+          ${unverified}
+        </div>`;
+    })
+    .join("");
+
+  // Timestamped Issue List
+  if (!issues.length) {
+    issuesList.innerHTML = `<div class="eval-empty-hint muted">程序化检查未发现定位问题。请完成人工听审/画面抽查后在下方记录验收结论。</div>`;
+  } else {
+    const validScenes = new Set((state.script?.scenes || []).map((sc) => sc.id));
+    issuesList.innerHTML = issues
+      .map((iss) => {
+        const sev = humanizeEvalSeverity(iss.severity);
+        const sid = String(iss.scene_id || "").trim();
+        const span = formatEvalTimeSpan(iss.time_start_s, iss.time_end_s);
+        const hasTime = iss.time_start_s !== null && iss.time_start_s !== undefined;
+        const bbox = Array.isArray(iss.bbox_xywh) && iss.bbox_xywh.length === 4
+          ? `<span class="eval-bbox-badge mono" title="归一化区域 [x, y, w, h]">区域 ${iss.bbox_xywh.map((n) => Number(n).toFixed(2)).join(",")}</span>`
+          : "";
+        const thumbHtml = iss.evidence_frame
+          ? `<a class="eval-issue-thumb-link" href="${projectFileUrl(project.slug, iss.evidence_frame)}" target="_blank" rel="noopener" title="点击查看大图证据"><img class="eval-issue-thumb" src="${projectFileUrl(project.slug, iss.evidence_frame)}?v=${Date.now()}" alt="问题证据帧" loading="lazy" /></a>`
+          : "";
+        const canEditScene = sid && validScenes.has(sid);
+        const dimName = humanizeEvalDimension(iss.dimension || "");
+        return `
+          <div class="eval-issue-row is-sev-${esc(String(iss.severity || "info").toLowerCase())}">
+            <div class="eval-issue-main">
+              <div class="eval-issue-badges">
+                <span class="badge ${sev.cls}">${esc(sev.label)}</span>
+                <span class="mono eval-issue-id">${esc(iss.id || "")}</span>
+                ${sid ? `<span class="badge">${esc(sid)}</span>` : ""}
+                ${hasTime ? `<button type="button" class="eval-ts-chip mono" data-eval-seek="${esc(String(iss.time_start_s))}" title="点击跳转至成片对应时间点">▶ ${esc(span)}</button>` : ""}
+                ${bbox}
+                ${dimName ? `<span class="muted" style="font-size:11.5px;">${esc(dimName)}</span>` : ""}
+              </div>
+              <div class="eval-issue-evidence">${esc(iss.evidence || "")}</div>
+              ${iss.action ? `<div class="eval-issue-action">建议：${esc(iss.action)}${iss.verification ? ` · 复验：${esc(iss.verification)}` : ""}</div>` : ""}
+              <div class="eval-issue-actions">
+                ${canEditScene ? `<button type="button" class="btn btn-ghost btn-sm" data-eval-goto-scene="${esc(sid)}">去该幕编辑</button>` : ""}
+                ${iss.repairable ? `<button type="button" class="btn btn-secondary btn-sm" data-eval-repair-issue="${esc(iss.id)}">局部精准修复</button>` : ""}
+              </div>
+            </div>
+            ${thumbHtml}
+          </div>`;
+      })
+      .join("");
+
+    issuesList.querySelectorAll("[data-eval-seek]").forEach((btn) => {
+      btn.addEventListener("click", () => seekDeliveryPlayer(Number(btn.dataset.evalSeek)));
+    });
+    issuesList.querySelectorAll("[data-eval-goto-scene]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = btn.dataset.evalGotoScene;
+        const idx = (state.script?.scenes || []).findIndex((sc) => sc.id === sid);
+        if (idx >= 0) {
+          switchStep("edit");
+          selectSceneByIndex(idx);
+        }
+      });
+    });
+    issuesList.querySelectorAll("[data-eval-repair-issue]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const iid = btn.dataset.evalRepairIssue;
+        if (iid) triggerEvalRepair({ issueIds: [iid] });
+      });
+    });
+  }
+
+  // Human Review Bar & Last Repair Summary
+  reviewBar.hidden = false;
+  const statusParts = [];
+  const hr = rep.human_review;
+  if (hr && hr.decision) {
+    const hrMeta = humanizeDeliverableStatus(hr.decision);
+    const rwText = hr.rework_minutes !== null && hr.rework_minutes !== undefined ? ` · 返工 ${hr.rework_minutes} 分钟` : "";
+    const noteText = hr.notes ? ` · 批注：${hr.notes}` : "";
+    statusParts.push(`人工复核：<span class="badge ${hrMeta.cls}">${esc(hrMeta.label)}</span>${esc(rwText)}${esc(noteText)}`);
+  }
+  const lastRepair = history.length ? history[history.length - 1] : null;
+  if (lastRepair) {
+    const kept = (lastRepair.preserved_scenes || []).length;
+    const rer = (lastRepair.rerendered_scenes || []).length;
+    const dur = Number(lastRepair.rework_duration_s || 0).toFixed(1);
+    statusParts.push(
+      `<span class="eval-repair-summary mono">上次局修：保留 ${kept} 幕缓存 · 仅重渲 ${rer} 幕 · 耗时 ${dur}s</span>`
+    );
+  }
+  $("eval-review-status-line").innerHTML = statusParts.length
+    ? statusParts.join("<span class='muted'> | </span>")
+    : `<span class="muted">请核对上方程序化证据与实际旁白听审后，记录最终人工验收结论。</span>`;
+
+  const acceptBtn = $("btn-eval-accept");
+  if (acceptBtn) {
+    acceptBtn.disabled = hasBlocker;
+    acceptBtn.title = hasBlocker ? "存在 P0 阻断缺陷，不能抵消或跳过，请先修复阻断问题" : "确认成片符合交付标准";
+  }
 }
 
 function renderVisualCriticBox(project) {
@@ -2575,7 +2811,7 @@ function renderTaskProjectGroups() {
       const osm = TASK_STATUS_META[grp.overall_status] || { label: grp.overall_status || "-", cls: "" };
       const rowsHtml = (grp.tasks || [])
         .map((t) => {
-          const km = TASK_KIND_META[t.kind] || { label: t.kind, cls: "" };
+          const km = TASK_KIND_META[t.kind] || (t.kind === "video_eval" ? { label: "交付评审", cls: "badge-info" } : t.kind === "eval_repair" ? { label: "局部修复", cls: "badge-warn" } : { label: t.kind, cls: "" });
           const sm = TASK_STATUS_META[t.status] || { label: t.status, cls: "" };
           const pct = Math.max(0, Math.min(100, Number(t.progress_pct || 0)));
           const fillCls = t.status === "succeeded" ? "is-done" : t.status === "failed" ? "is-fail" : t.status === "cancelled" ? "is-warn" : "";
@@ -2672,7 +2908,7 @@ function closeTaskDetailDrawer() {
 function renderTaskDetailDrawer(task) {
   $("task-detail-drawer").hidden = false;
   $("task-detail-backdrop").hidden = false;
-  const km = TASK_KIND_META[task.kind] || { label: task.kind, cls: "" };
+  const km = TASK_KIND_META[task.kind] || (task.kind === "video_eval" ? { label: "交付评审", cls: "badge-info" } : task.kind === "eval_repair" ? { label: "局部修复", cls: "badge-warn" } : { label: task.kind, cls: "" });
   const sm = TASK_STATUS_META[task.status] || { label: task.status, cls: "" };
   const pct = Math.max(0, Math.min(100, Number(task.progress_pct || 0)));
   $("task-detail-kind").textContent = km.label;
@@ -3080,6 +3316,8 @@ async function loadVoicesAndSettings() {
   state.status = statusData;
   state.voices = voicesData;
   state.settings = settingsData.settings || {};
+  state.evalVlm = settingsData.eval_vlm || null;
+  state.evalAsr = settingsData.eval_asr || null;
   state.qwenPresets = settingsData.qwen_presets || [];
   state.qwenKeyDetected = Boolean(settingsData.qwen_key_detected);
   state.qwenKeySource = settingsData.qwen_key_source || "";
@@ -3109,20 +3347,45 @@ function renderModelsView() {
   const llmReady = state.status?.polish?.backend !== "none";
   const volcReady = Boolean(s.VOLC_API_KEY?.configured);
   const qwenReady = Boolean(state.qwenKeyDetected);
+  const vlmReady = Boolean(state.evalVlm && state.evalVlm.backend && state.evalVlm.backend !== "none");
+  const asrReady = Boolean(state.evalAsr && state.evalAsr.backend && state.evalAsr.backend !== "none");
+  const evalReady = vlmReady || asrReady;
+  const evalLabel = evalReady
+    ? vlmReady && asrReady
+      ? "VLM + ASR 就绪"
+      : vlmReady
+      ? "VLM 已就绪"
+      : "ASR 已就绪"
+    : "未配置";
   setProviderStatusPill("provider-status-llm", llmReady, llmReady ? "已就绪" : "未启用");
   setProviderStatusPill("provider-status-volc", volcReady, volcReady ? "已配置" : "未配置");
   setProviderStatusPill("provider-status-qwen", qwenReady, qwenReady ? "已检测到凭据" : "未配置");
+  setProviderStatusPill("provider-status-eval", evalReady, evalLabel);
 
   if ($("badge-llm-key")) $("badge-llm-key").hidden = !s.LLM_API_KEY?.configured;
   if ($("badge-volc-key")) $("badge-volc-key").hidden = !volcReady;
   if ($("badge-volc-access")) $("badge-volc-access").hidden = !s.VOLC_ACCESS_KEY?.configured;
   if ($("badge-dashscope-key")) $("badge-dashscope-key").hidden = !s.DASHSCOPE_API_KEY?.configured;
+  if ($("badge-eval-vlm-key")) $("badge-eval-vlm-key").hidden = !s.EVAL_VLM_API_KEY?.configured;
+  if ($("badge-eval-asr-key")) $("badge-eval-asr-key").hidden = !s.EVAL_ASR_API_KEY?.configured;
 
   state.llmMode = s.LLM_MODE?.value || "auto";
   ctrls.llmMode?.setValue(state.llmMode);
   if ($("llm-custom-fields")) $("llm-custom-fields").hidden = state.llmMode !== "openai_compat";
   if ($("set-llm-base-url")) $("set-llm-base-url").value = s.LLM_BASE_URL?.value || "";
   if ($("set-llm-model")) $("set-llm-model").value = s.LLM_MODEL?.value || "";
+
+  state.evalVlmMode = s.EVAL_VLM_MODE?.value || "auto";
+  ctrls.evalVlmMode?.setValue(state.evalVlmMode);
+  if ($("eval-vlm-custom-fields")) $("eval-vlm-custom-fields").hidden = state.evalVlmMode !== "openai_compat";
+  if ($("set-eval-vlm-base-url")) $("set-eval-vlm-base-url").value = s.EVAL_VLM_BASE_URL?.value || "";
+  if ($("set-eval-vlm-model")) $("set-eval-vlm-model").value = s.EVAL_VLM_MODEL?.value || "";
+
+  state.evalAsrMode = s.EVAL_ASR_MODE?.value || "auto";
+  ctrls.evalAsrMode?.setValue(state.evalAsrMode);
+  if ($("eval-asr-custom-fields")) $("eval-asr-custom-fields").hidden = state.evalAsrMode !== "openai_compat";
+  if ($("set-eval-asr-base-url")) $("set-eval-asr-base-url").value = s.EVAL_ASR_BASE_URL?.value || "";
+  if ($("set-eval-asr-model")) $("set-eval-asr-model").value = s.EVAL_ASR_MODEL?.value || "";
 
   state.volcResourceId = s.VOLC_RESOURCE_ID?.value || "seed-tts-3.0";
   ctrls.volcResource?.setValue(state.volcResourceId);
@@ -3475,6 +3738,41 @@ function initStaticControls() {
       $("llm-custom-fields").hidden = val !== "openai_compat";
     },
   });
+
+  if ($("ctrl-eval-vlm-mode")) {
+    ctrls.evalVlmMode = createSegmentedControl($("ctrl-eval-vlm-mode"), {
+      label: "独立视觉评审模型（VLM）来源",
+      value: "auto",
+      options: [
+        { value: "auto", label: "自动检测" },
+        { value: "bl_cli", label: "本机百炼 bl" },
+        { value: "openai_compat", label: "自定义 API" },
+        { value: "off", label: "关闭" },
+      ],
+      onChange(val) {
+        state.evalVlmMode = val;
+        if ($("eval-vlm-custom-fields")) $("eval-vlm-custom-fields").hidden = val !== "openai_compat";
+      },
+    });
+  }
+
+  if ($("ctrl-eval-asr-mode")) {
+    ctrls.evalAsrMode = createSegmentedControl($("ctrl-eval-asr-mode"), {
+      label: "独立语音听审模型（ASR）来源",
+      value: "auto",
+      options: [
+        { value: "auto", label: "自动检测" },
+        { value: "bl_cli", label: "本机百炼 bl" },
+        { value: "openai_compat", label: "自定义 API" },
+        { value: "local_whisper", label: "本地 Whisper" },
+        { value: "off", label: "关闭" },
+      ],
+      onChange(val) {
+        state.evalAsrMode = val;
+        if ($("eval-asr-custom-fields")) $("eval-asr-custom-fields").hidden = val !== "openai_compat";
+      },
+    });
+  }
 
   ctrls.volcResource = createSegmentedControl($("ctrl-volc-resource"), {
     label: "豆包语音版本",
@@ -4311,6 +4609,136 @@ function bindEvents() {
   $("btn-run-visual-critic")?.addEventListener("click", () => runVisualCritic(false));
   $("btn-run-cloud-critic")?.addEventListener("click", () => runVisualCritic(true));
 
+  async function runVideoEval(useVlm = false, enableAsr = false) {
+    if (!state.activeSlug) return;
+    const workspace = workspaceVersion;
+    const btnMain = $("btn-run-video-eval");
+    const btnDeep = $("btn-run-video-eval-deep");
+    const activeBtn = useVlm || enableAsr ? (btnDeep || btnMain) : btnMain;
+    const origMain = btnMain?.textContent || "运行独立评审";
+    const origDeep = btnDeep?.textContent || "含 VLM/ASR 深度评审";
+    if (btnMain) btnMain.disabled = true;
+    if (btnDeep) btnDeep.disabled = true;
+    if (activeBtn) activeBtn.textContent = useVlm || enableAsr ? "深度评审中..." : "评审中...";
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/eval`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_vlm: useVlm, enable_asr: enableAsr }),
+      });
+      if (workspace !== workspaceVersion) return;
+      if (res.project) {
+        state.project = res.project;
+      } else {
+        const detail = await readCurrentWorkspace();
+        if (detail) state.project = detail;
+      }
+      renderExportPanel();
+      const stMeta = humanizeDeliverableStatus(res.report?.deliverable_status);
+      showToast(`独立交付评审完成：${stMeta.label}`, res.report?.has_blocking_failure ? "warn" : "ok");
+    } catch (err) {
+      showToast(`独立评审失败：${err.message}`, "err");
+    } finally {
+      if (btnMain) {
+        btnMain.disabled = false;
+        btnMain.textContent = origMain;
+      }
+      if (btnDeep) {
+        btnDeep.disabled = false;
+        btnDeep.textContent = origDeep;
+      }
+    }
+  }
+
+  async function triggerEvalRepair({ issueIds = null, sceneIds = null } = {}) {
+    if (!state.activeSlug) return;
+    const slug = state.activeSlug;
+    const workspace = workspaceVersion;
+    const btnAll = $("btn-repair-all-eval");
+    const btnEval = $("btn-run-video-eval");
+    const btnEvalDeep = $("btn-run-video-eval-deep");
+    if (btnAll) btnAll.disabled = true;
+    if (btnEval) btnEval.disabled = true;
+    if (btnEvalDeep) btnEvalDeep.disabled = true;
+    try {
+      const payload = { max_rounds: 2, allow_llm: true };
+      if (Array.isArray(issueIds) && issueIds.length) payload.issue_ids = issueIds;
+      if (Array.isArray(sceneIds) && sceneIds.length) payload.scene_ids = sceneIds;
+      const task = await api(`/api/projects/${encodeURIComponent(slug)}/eval/repair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (workspace !== workspaceVersion) return;
+      attachInlineTaskStream(task, "eval", {
+        async onSucceeded(doneTask) {
+          const detail = await readCurrentWorkspace();
+          if (!detail) return;
+          state.project = detail;
+          if (detail.script) state.script = detail.script;
+          renderExportPanel();
+          renderSceneOutline();
+          const out = doneTask.outputs || {};
+          const kept = (out.preserved_scenes || []).length;
+          const rer = (out.rerendered_scenes || []).length;
+          const dur = Number(out.rework_duration_s || 0).toFixed(1);
+          showToast(`局部修复完成：保留 ${kept} 幕缓存 · 仅重渲 ${rer} 幕 · 耗时 ${dur}s`, "ok");
+        },
+        onFinished() {
+          if (btnAll) btnAll.disabled = false;
+          if (btnEval) btnEval.disabled = false;
+          if (btnEvalDeep) btnEvalDeep.disabled = false;
+        },
+      });
+    } catch (err) {
+      if (btnAll) btnAll.disabled = false;
+      if (btnEval) btnEval.disabled = false;
+      if (btnEvalDeep) btnEvalDeep.disabled = false;
+      showToast(`局部修复启动失败：${err.message}`, "err");
+    }
+  }
+
+  async function submitHumanEvalReview(decision) {
+    if (!state.activeSlug) return;
+    const workspace = workspaceVersion;
+    const notes = $("eval-review-notes")?.value.trim() || "";
+    const rwRaw = $("eval-rework-minutes")?.value.trim() || "";
+    const payload = { decision, notes };
+    if (rwRaw !== "") payload.rework_minutes = Number(rwRaw);
+    const btnAcc = $("btn-eval-accept");
+    const btnRej = $("btn-eval-reject");
+    if (btnAcc) btnAcc.disabled = true;
+    if (btnRej) btnRej.disabled = true;
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.activeSlug)}/eval/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (workspace !== workspaceVersion) return;
+      if (res.project) {
+        state.project = res.project;
+      } else {
+        const detail = await readCurrentWorkspace();
+        if (detail) state.project = detail;
+      }
+      renderVideoEvalSection(state.project);
+      const stMeta = humanizeDeliverableStatus(res.report?.deliverable_status || decision);
+      showToast(`已记录人工结论：${stMeta.label}`, decision === "ACCEPTED" ? "ok" : "warn");
+    } catch (err) {
+      showToast(`提交验收结论失败：${err.message}`, "err");
+      renderVideoEvalSection(state.project);
+    } finally {
+      if (btnRej) btnRej.disabled = false;
+    }
+  }
+
+  $("btn-run-video-eval")?.addEventListener("click", () => runVideoEval(false, false));
+  $("btn-run-video-eval-deep")?.addEventListener("click", () => runVideoEval(true, true));
+  $("btn-repair-all-eval")?.addEventListener("click", () => triggerEvalRepair());
+  $("btn-eval-accept")?.addEventListener("click", () => submitHumanEvalReview("ACCEPTED"));
+  $("btn-eval-reject")?.addEventListener("click", () => submitHumanEvalReview("REJECTED"));
+
   $("btn-derive-series")?.addEventListener("click", async () => {
     if (!state.activeSlug) return;
     const checked = Array.from(
@@ -4525,6 +4953,14 @@ function bindEvents() {
       LLM_API_KEY: $("set-llm-api-key").value,
       LLM_BASE_URL: $("set-llm-base-url").value,
       LLM_MODEL: $("set-llm-model").value,
+      EVAL_VLM_MODE: state.evalVlmMode || "auto",
+      EVAL_VLM_API_KEY: $("set-eval-vlm-api-key")?.value || "",
+      EVAL_VLM_BASE_URL: $("set-eval-vlm-base-url")?.value || "",
+      EVAL_VLM_MODEL: $("set-eval-vlm-model")?.value || "",
+      EVAL_ASR_MODE: state.evalAsrMode || "auto",
+      EVAL_ASR_API_KEY: $("set-eval-asr-api-key")?.value || "",
+      EVAL_ASR_BASE_URL: $("set-eval-asr-base-url")?.value || "",
+      EVAL_ASR_MODEL: $("set-eval-asr-model")?.value || "",
     };
     try {
       await api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }) });
@@ -4566,6 +5002,8 @@ async function loadBootstrap() {
   state.projects = projData.projects || [];
   state.voices = voicesData;
   state.settings = settingsData.settings || {};
+  state.evalVlm = settingsData.eval_vlm || null;
+  state.evalAsr = settingsData.eval_asr || null;
   state.qwenPresets = settingsData.qwen_presets || [];
   state.qwenKeyDetected = Boolean(settingsData.qwen_key_detected);
   state.qwenKeySource = settingsData.qwen_key_source || "";

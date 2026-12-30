@@ -1492,9 +1492,13 @@
     };
 
     const telemetry = {
+      width: W,
+      height: H,
       usedHeadline: false,
       drawCount: 0,
       textBoxes: [],
+      shapeBoxes: [],
+      decorBoxes: [],
       outOfBounds: [],
     };
     const recordBox = (kind, label, x1, y1, x2, y2, alpha = 1) => {
@@ -1514,6 +1518,10 @@
         const ry2 = Math.round(Math.max(...pts.map((p) => p.y)));
         if (kind === "text" || kind === "pill") {
           telemetry.textBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
+        } else if (kind === "wall" || kind === "obstacle" || kind === "blocker") {
+          telemetry.shapeBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
+        } else if (kind === "card") {
+          telemetry.decorBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
         }
         const safeBottomLim = Math.round(H * 0.875);
         if (kind !== "headline" && (rx1 < 12 || rx2 > W - 12 || ry2 > safeBottomLim || ry1 < 12)) {

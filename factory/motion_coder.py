@@ -180,59 +180,311 @@ def _image_stats_and_diff(png_a: bytes, png_b: bytes) -> Dict[str, float]:
     }
 
 
-def _analyze_xray_telemetry(telemetry: Optional[Dict[str, Any]], *, strict_richness: bool = True) -> Tuple[List[str], int]:
-    """Inspect exact screen-space text/pill bounding boxes and safe-zone bounds recorded by M toolkit."""
-    if not isinstance(telemetry, dict):
-        return [], 80
-    issues: List[str] = []
+def _norm_bbox_xywh(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    width: int,
+    height: int,
+) -> List[float]:
+    w = max(1.0, float(width))
+    h = max(1.0, float(height))
+    cx1 = max(0.0, min(w, float(x1)))
+    cy1 = max(0.0, min(h, float(y1)))
+    cx2 = max(0.0, min(w, float(x2)))
+    cy2 = max(0.0, min(h, float(y2)))
+    if cx2 < cx1:
+        cx1, cx2 = cx2, cx1
+    if cy2 < cy1:
+        cy1, cy2 = cy2, cy1
+    return [
+        round(cx1 / w, 4),
+        round(cy1 / h, 4),
+        round(max(0.0, (cx2 - cx1) / w), 4),
+        round(max(0.0, (cy2 - cy1) / h), 4),
+    ]
+
+
+def analyze_xray_telemetry_detailed(
+    telemetry: Optional[Dict[str, Any]],
+    *,
+    width: int = 1080,
+    height: int = 1440,
+    t_ms: float = 0.0,
+    strict_richness: bool = True,
+    motion_error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Inspect screen-space bounding boxes and separate critical blockers from minor warnings."""
+    tel = telemetry if isinstance(telemetry, dict) else {}
+    eff_w = max(1, int(tel.get("width") or width or 1080))
+    eff_h = max(1, int(tel.get("height") or height or 1440))
+    t_val = round(float(t_ms), 2)
+    t_tag = f"t={int(round(t_val))}ms"
+
+    critical_findings: List[Dict[str, Any]] = []
+    minor_findings: List[Dict[str, Any]] = []
     score = 100
 
-    if not telemetry.get("usedHeadline"):
-        issues.append("未调用 M.headline(...) 绘制标准顶部两段式主标题，请务必用 M.headline() 画主标题")
-        score -= 20
+    if motion_error:
+        critical_findings.append(
+            {
+                "kind": "runtime_error",
+                "severity": "critical",
+                "t_ms": t_val,
+                "bbox_xywh": None,
+                "message": f"{t_tag} 运行错误: {motion_error}",
+            }
+        )
+        score -= 50
 
-    oob = telemetry.get("outOfBounds") or []
+    if not isinstance(telemetry, dict):
+        return {
+            "critical_findings": critical_findings,
+            "minor_findings": minor_findings,
+            "critical_issues": [f["message"] for f in critical_findings],
+            "minor_issues": [f["message"] for f in minor_findings],
+            "all_issues": [f["message"] for f in critical_findings],
+            "quality_score": max(0, min(80, score)),
+            "width": eff_w,
+            "height": eff_h,
+            "t_ms": t_val,
+        }
+
+    # 1. Safe-zone / subtitle intrusion (CRITICAL)
+    oob = tel.get("outOfBounds") or []
     if oob:
-        sample = oob[:2]
-        desc = "、".join(f"{e.get('kind')}「{e.get('label')}」{e.get('box')}" for e in sample)
-        issues.append(f"存在 {len(oob)} 处元素越界或侵入底部字幕区：{desc}，请严格收进 [M.safeLeft..M.safeRight, M.safeTop..M.safeBottom]")
+        for entry in oob[:3]:
+            raw_box = entry.get("box")
+            bbox = (
+                _norm_bbox_xywh(raw_box[0], raw_box[1], raw_box[2], raw_box[3], eff_w, eff_h)
+                if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4
+                else None
+            )
+            critical_findings.append(
+                {
+                    "kind": "out_of_bounds",
+                    "severity": "critical",
+                    "t_ms": t_val,
+                    "bbox_xywh": bbox,
+                    "message": (
+                        f"元素越界或侵入底部字幕区（{t_tag}）：{entry.get('kind')}「{entry.get('label')}」"
+                        f"{raw_box}，请严格收进 [M.safeLeft..M.safeRight, M.safeTop..M.safeBottom]"
+                    ),
+                }
+            )
         score -= 25
 
-    # Pairwise text/pill bounding-box collision detection (X-Ray anti-overlap!)
-    boxes = telemetry.get("textBoxes") or []
-    collisions: List[str] = []
+    # 2. Pairwise text/pill collision detection (CRITICAL >= 16%, MINOR 8%..15%)
+    boxes = tel.get("textBoxes") or []
+    crit_text_count = 0
+    minor_text_count = 0
     for i in range(len(boxes)):
         a = boxes[i]
-        aw = max(1, a["x2"] - a["x1"])
-        ah = max(1, a["y2"] - a["y1"])
+        aw = max(1, float(a["x2"]) - float(a["x1"]))
+        ah = max(1, float(a["y2"]) - float(a["y1"]))
         area_a = aw * ah
         for j in range(i + 1, len(boxes)):
             b = boxes[j]
-            ix1 = max(a["x1"], b["x1"])
-            iy1 = max(a["y1"], b["y1"])
-            ix2 = min(a["x2"], b["x2"])
-            iy2 = min(a["y2"], b["y2"])
+            ix1 = max(float(a["x1"]), float(b["x1"]))
+            iy1 = max(float(a["y1"]), float(b["y1"]))
+            ix2 = min(float(a["x2"]), float(b["x2"]))
+            iy2 = min(float(a["y2"]), float(b["y2"]))
             if ix2 <= ix1 + 4 or iy2 <= iy1 + 4:
                 continue
             inter = (ix2 - ix1) * (iy2 - iy1)
-            bw = max(1, b["x2"] - b["x1"])
-            bh = max(1, b["y2"] - b["y1"])
-            min_area = max(1, min(area_a, bw * bh))
-            if inter / min_area >= 0.16:
-                collisions.append(f"「{a.get('label')}」与「{b.get('label')}」重叠")
-                if len(collisions) >= 2:
-                    break
-        if len(collisions) >= 2:
-            break
-    if collisions:
-        issues.append(f"文字/标签发生遮挡碰撞：{'; '.join(collisions)}，请拉开间距或改用 M.grid / M.boxNode / M.callout 规整排布")
+            bw = max(1, float(b["x2"]) - float(b["x1"]))
+            bh = max(1, float(b["y2"]) - float(b["y1"]))
+            min_area = max(1.0, min(area_a, bw * bh))
+            ratio = inter / min_area
+            if ratio >= 0.16:
+                if crit_text_count < 3:
+                    critical_findings.append(
+                        {
+                            "kind": "text_overlap",
+                            "severity": "critical",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
+                            "overlap_ratio": round(ratio, 4),
+                            "message": (
+                                f"文字/标签发生遮挡碰撞（{t_tag}）：「{a.get('label')}」与「{b.get('label')}」"
+                                f"重叠 {ratio * 100:.0f}%，请拉开间距或改用 M.grid / M.boxNode / M.callout 规整排布"
+                            ),
+                        }
+                    )
+                    crit_text_count += 1
+            elif ratio >= 0.08:
+                if minor_text_count < 2:
+                    minor_findings.append(
+                        {
+                            "kind": "minor_overlap",
+                            "severity": "minor",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
+                            "overlap_ratio": round(ratio, 4),
+                            "message": f"文字/标签轻微贴边重叠（{t_tag}）：「{a.get('label')}」与「{b.get('label')}」重叠 {ratio * 100:.0f}%",
+                        }
+                    )
+                    minor_text_count += 1
+    if crit_text_count:
         score -= 30
+    elif minor_text_count:
+        score -= 6
 
-    if strict_richness and int(telemetry.get("drawCount") or 0) < 3:
-        issues.append("画面元素过少，请补充核心图形节点、动态连线或数据标注以增强视觉表现力")
+    # 3. Foreground shape (wall / moving obstacle) vs text/pill occlusion (CRITICAL >= 15%, MINOR 8%..15%)
+    shape_boxes = tel.get("shapeBoxes") or []
+    crit_shape_count = 0
+    minor_shape_count = 0
+    for s in shape_boxes:
+        sw = max(1, float(s["x2"]) - float(s["x1"]))
+        sh = max(1, float(s["y2"]) - float(s["y1"]))
+        area_s = sw * sh
+        for t in boxes:
+            ix1 = max(float(s["x1"]), float(t["x1"]))
+            iy1 = max(float(s["y1"]), float(t["y1"]))
+            ix2 = min(float(s["x2"]), float(t["x2"]))
+            iy2 = min(float(s["y2"]), float(t["y2"]))
+            if ix2 <= ix1 + 2 or iy2 <= iy1 + 2:
+                continue
+            inter = (ix2 - ix1) * (iy2 - iy1)
+            tw = max(1, float(t["x2"]) - float(t["x1"]))
+            th = max(1, float(t["y2"]) - float(t["y1"]))
+            area_t = tw * th
+            ratio = inter / max(1.0, min(area_s, area_t))
+            if ratio >= 0.15:
+                if crit_shape_count < 3:
+                    critical_findings.append(
+                        {
+                            "kind": "shape_text_occlusion",
+                            "severity": "critical",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
+                            "overlap_ratio": round(ratio, 4),
+                            "message": (
+                                f"图形遮挡文字/标签（{t_tag}）：{s.get('kind') or 'wall'}「{s.get('label')}」"
+                                f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%，请将数字/文字置于独立安全层并避免几何体侵入"
+                            ),
+                        }
+                    )
+                    crit_shape_count += 1
+            elif ratio >= 0.08:
+                if minor_shape_count < 2:
+                    minor_findings.append(
+                        {
+                            "kind": "minor_overlap",
+                            "severity": "minor",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
+                            "overlap_ratio": round(ratio, 4),
+                            "message": (
+                                f"图形边缘轻微触碰文字（{t_tag}）：{s.get('kind') or 'wall'}「{s.get('label')}」"
+                                f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%"
+                            ),
+                        }
+                    )
+                    minor_shape_count += 1
+    if crit_shape_count:
+        score -= 30
+    elif minor_shape_count:
+        score -= 6
+
+    # 4. Decorative card partial edge-clip check (never flag containers fully enclosing their own text!)
+    decor_boxes = tel.get("decorBoxes") or []
+    minor_decor_count = 0
+    for d in decor_boxes:
+        dx1, dy1, dx2, dy2 = float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"])
+        for t in boxes:
+            tx1, ty1, tx2, ty2 = float(t["x1"]), float(t["y1"]), float(t["x2"]), float(t["y2"])
+            ix1 = max(dx1, tx1)
+            iy1 = max(dy1, ty1)
+            ix2 = min(dx2, tx2)
+            iy2 = min(dy2, ty2)
+            if ix2 <= ix1 + 2 or iy2 <= iy1 + 2:
+                continue
+            inter = (ix2 - ix1) * (iy2 - iy1)
+            area_t = max(1.0, (tx2 - tx1) * (ty2 - ty1))
+            ratio = inter / area_t
+            protrusion = max(dx1 - tx1, tx2 - dx2, dy1 - ty1, ty2 - dy2)
+            if 0.08 <= ratio <= 0.45 and protrusion >= 14.0 and minor_decor_count < 2:
+                minor_findings.append(
+                    {
+                        "kind": "minor_overlap",
+                        "severity": "minor",
+                        "t_ms": t_val,
+                        "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
+                        "overlap_ratio": round(ratio, 4),
+                        "message": f"装饰卡片边缘轻微裁切文字（{t_tag}）：「{t.get('label')}」边缘交叠 {ratio * 100:.0f}%",
+                    }
+                )
+                minor_decor_count += 1
+
+    # 5. Non-critical richness hints
+    if not tel.get("usedHeadline"):
+        minor_findings.append(
+            {
+                "kind": "missing_headline",
+                "severity": "minor",
+                "t_ms": t_val,
+                "bbox_xywh": None,
+                "message": "未调用 M.headline(...) 绘制标准顶部两段式主标题，请务必用 M.headline() 画主标题",
+            }
+        )
+        score -= 20
+
+    if strict_richness and int(tel.get("drawCount") or 0) < 3:
+        minor_findings.append(
+            {
+                "kind": "low_draw_count",
+                "severity": "minor",
+                "t_ms": t_val,
+                "bbox_xywh": None,
+                "message": "画面元素过少，请补充核心图形节点、动态连线或数据标注以增强视觉表现力",
+            }
+        )
         score -= 15
 
-    return issues, max(0, score)
+    critical_issues = [f["message"] for f in critical_findings]
+    minor_issues = [f["message"] for f in minor_findings]
+    return {
+        "critical_findings": critical_findings,
+        "minor_findings": minor_findings,
+        "critical_issues": critical_issues,
+        "minor_issues": minor_issues,
+        "all_issues": critical_issues + minor_issues,
+        "quality_score": max(0, score),
+        "width": eff_w,
+        "height": eff_h,
+        "t_ms": t_val,
+    }
+
+
+def _analyze_xray_telemetry(telemetry: Optional[Dict[str, Any]], *, strict_richness: bool = True) -> Tuple[List[str], int]:
+    """Inspect exact screen-space text/pill/shape bounding boxes and safe-zone bounds recorded by M toolkit."""
+    detail = analyze_xray_telemetry_detailed(telemetry, strict_richness=strict_richness)
+    return detail["all_issues"], int(detail["quality_score"])
+
+
+def _sample_verification_timestamps(timeline_dict: Dict[str, Any]) -> List[Tuple[str, int]]:
+    """Build multi-timepoint sample schedule covering early/mid/late plus beat midpoints."""
+    dur_ms = max(1200, int(timeline_dict.get("duration_ms") or 4000))
+    anchors: List[Tuple[str, int]] = [
+        ("early", int(dur_ms * 0.22)),
+        ("mid", int(dur_ms * 0.55)),
+        ("late", int(dur_ms * 0.88)),
+    ]
+    beats = timeline_dict.get("beats") or []
+    if len(beats) >= 2:
+        for bi, b in enumerate(beats):
+            try:
+                s_ms = int(b.get("local_start_ms", 0))
+                e_ms = int(b.get("local_end_ms", dur_ms))
+            except (TypeError, ValueError):
+                continue
+            bm = max(0, min(dur_ms - 1, (s_ms + e_ms) // 2))
+            if all(abs(bm - ts) >= 80 for _, ts in anchors):
+                anchors.append((f"beat_{bi}", bm))
+    anchors.sort(key=lambda pair: pair[1])
+    return anchors
 
 
 def _verify_one_scene_on_page(
@@ -241,12 +493,12 @@ def _verify_one_scene_on_page(
     timeline_dict: Dict[str, Any],
     *,
     strict_xray: bool = True,
+    width: int = 1080,
+    height: int = 1440,
 ) -> Dict[str, Any]:
     errors: List[str] = []
-    dur_ms = max(1200, int(timeline_dict.get("duration_ms") or 4000))
-    t_early = int(dur_ms * 0.22)
-    t_mid = int(dur_ms * 0.58)
-    t_late = int(dur_ms * 0.88)
+    warnings: List[str] = []
+    samples = _sample_verification_timestamps(timeline_dict)
 
     page.evaluate(
         "args => window.__loadScene(args.sc, args.tl, 0)",
@@ -255,18 +507,98 @@ def _verify_one_scene_on_page(
 
     snaps: Dict[str, bytes] = {}
     late_telemetry: Optional[Dict[str, Any]] = None
-    for label, ts in (("early", t_early), ("mid", t_mid), ("late", t_late)):
+    xray_snapshots: List[Dict[str, Any]] = []
+    critical_findings: List[Dict[str, Any]] = []
+    minor_findings: List[Dict[str, Any]] = []
+    seen_crit_keys: set[Tuple[Any, ...]] = set()
+    seen_minor_keys: set[Tuple[Any, ...]] = set()
+    any_headline = False
+    max_draw_count = 0
+    min_score = 100
+
+    for label, ts in samples:
         page.evaluate("ms => window.__seek(ms)", ts)
         m_err = page.evaluate("() => window.__lastMotionError || null")
-        if m_err:
-            errors.append(f"t={ts}ms 运行错误: {m_err}")
+        tel = page.evaluate("() => window.__motionTelemetry || null")
+        xray_snapshots.append(
+            {
+                "label": label,
+                "t_ms": ts,
+                "telemetry": tel,
+                "motion_error": m_err,
+            }
+        )
+        if isinstance(tel, dict):
+            if tel.get("usedHeadline"):
+                any_headline = True
+            max_draw_count = max(max_draw_count, int(tel.get("drawCount") or 0))
+
+        detail = analyze_xray_telemetry_detailed(
+            tel,
+            width=width,
+            height=height,
+            t_ms=ts,
+            strict_richness=False,
+            motion_error=m_err,
+        )
+        # Re-evaluate headline/drawCount across the full scene rather than penalizing early frames
+        for cf in detail["critical_findings"]:
+            key = (cf.get("kind"), cf.get("bbox_xywh") and tuple(cf["bbox_xywh"]), cf.get("message"))
+            if key not in seen_crit_keys:
+                seen_crit_keys.add(key)
+                critical_findings.append(cf)
+        for mf in detail["minor_findings"]:
+            if mf.get("kind") in ("missing_headline", "low_draw_count"):
+                continue
+            key = (mf.get("kind"), mf.get("bbox_xywh") and tuple(mf["bbox_xywh"]), mf.get("message"))
+            if key not in seen_minor_keys:
+                seen_minor_keys.add(key)
+                minor_findings.append(mf)
+
+        # Track worst critical-adjusted score across timestamps
+        snap_score = 100
+        if any(cf.get("kind") == "runtime_error" for cf in detail["critical_findings"]):
+            snap_score -= 50
+        if any(cf.get("kind") == "out_of_bounds" for cf in detail["critical_findings"]):
+            snap_score -= 25
+        if any(cf.get("kind") == "text_overlap" for cf in detail["critical_findings"]):
+            snap_score -= 30
+        if any(cf.get("kind") == "shape_text_occlusion" for cf in detail["critical_findings"]):
+            snap_score -= 30
+        min_score = min(min_score, max(0, snap_score))
+
         if label in ("early", "late"):
             snaps[label] = page.screenshot(type="png")
         if label == "late":
-            late_telemetry = page.evaluate("() => window.__motionTelemetry || null")
+            late_telemetry = tel
+
+    # Scene-wide non-critical richness checks
+    if any(snap.get("telemetry") is not None for snap in xray_snapshots):
+        if not any_headline:
+            minor_findings.append(
+                {
+                    "kind": "missing_headline",
+                    "severity": "minor",
+                    "t_ms": samples[-1][1] if samples else 0,
+                    "bbox_xywh": None,
+                    "message": "未调用 M.headline(...) 绘制标准顶部两段式主标题，请务必用 M.headline() 画主标题",
+                }
+            )
+            min_score = max(0, min_score - 20)
+        if max_draw_count < 3:
+            minor_findings.append(
+                {
+                    "kind": "low_draw_count",
+                    "severity": "minor",
+                    "t_ms": samples[-1][1] if samples else 0,
+                    "bbox_xywh": None,
+                    "message": "画面元素过少，请补充核心图形节点、动态连线或数据标注以增强视觉表现力",
+                }
+            )
+            min_score = max(0, min_score - 15)
 
     audit = page.evaluate("() => window.__auditLayout()")
-    if not audit.get("ok"):
+    if isinstance(audit, dict) and not audit.get("ok"):
         errors.append(f"布局审计未通过: {'; '.join(audit.get('issues') or [])}")
 
     stats = _image_stats_and_diff(snaps["early"], snaps["late"]) if "early" in snaps and "late" in snaps else {}
@@ -276,21 +608,43 @@ def _verify_one_scene_on_page(
         if stats["mean_diff"] < 0.25:
             errors.append(f"画面缺少随时间演进的动态变化（早/晚帧像素差异 {stats['mean_diff']:.2f} < 0.25）")
 
-    xray_issues, quality_score = _analyze_xray_telemetry(late_telemetry, strict_richness=strict_xray)
-    if strict_xray and xray_issues:
-        errors.extend(xray_issues)
+    # P0 HARDENING: Critical X-Ray findings ALWAYS fail verification regardless of strict_xray!
+    for cf in critical_findings:
+        msg = cf["message"]
+        if msg not in errors:
+            errors.append(msg)
+
+    # Minor findings: enforce headline/richness only when strict_xray=True; decorative overlaps stay warnings
+    for mf in minor_findings:
+        msg = mf["message"]
+        if strict_xray and mf.get("kind") in ("missing_headline", "low_draw_count"):
+            if msg not in errors:
+                errors.append(msg)
+        else:
+            if msg not in warnings:
+                warnings.append(msg)
+
+    quality_score = min_score
     if stats and stats.get("non_bg_late", 0) < 0.028 and strict_xray:
         quality_score = max(0, quality_score - 15)
 
+    ok = len(errors) == 0
     return {
-        "ok": len(errors) == 0,
+        "ok": ok,
+        "verification_status": "PASS" if ok else "FAIL",
         "errors": errors,
+        "warnings": warnings,
+        "critical_findings": critical_findings,
+        "minor_findings": minor_findings,
+        "sampled_timestamps_ms": [ts for _, ts in samples],
+        "xray_snapshots": xray_snapshots,
         "stats": stats,
         "quality_score": quality_score,
         "telemetry": {
-            "used_headline": bool((late_telemetry or {}).get("usedHeadline")),
-            "draw_count": int((late_telemetry or {}).get("drawCount") or 0),
+            "used_headline": any_headline,
+            "draw_count": max_draw_count,
             "text_boxes": len((late_telemetry or {}).get("textBoxes") or []),
+            "shape_boxes": len((late_telemetry or {}).get("shapeBoxes") or []),
             "oob_count": len((late_telemetry or {}).get("outOfBounds") or []),
         },
     }
@@ -361,10 +715,18 @@ def verify_motion_batch_in_browser(
             )
             for sc_dict, tl_dict in pairs:
                 page_errors.clear()
-                res = _verify_one_scene_on_page(page, sc_dict, tl_dict, strict_xray=strict_xray)
+                res = _verify_one_scene_on_page(
+                    page,
+                    sc_dict,
+                    tl_dict,
+                    strict_xray=strict_xray,
+                    width=width,
+                    height=height,
+                )
                 if page_errors:
                     res["errors"].extend([f"页面异常: {e}" for e in page_errors[:2]])
                     res["ok"] = False
+                    res["verification_status"] = "FAIL"
                 results.append(res)
         finally:
             browser.close()
@@ -385,6 +747,71 @@ def _extract_code_payload(raw_reply: str) -> Dict[str, Any]:
     raise ValueError("AI 动效设计师未返回有效的 motion_code")
 
 
+def _format_repair_issues_block(
+    scene: Scene,
+    timeline_dict: Dict[str, Any],
+    repair_issues: Sequence[Dict[str, Any]],
+    *,
+    has_prev_code: bool,
+) -> str:
+    if not repair_issues:
+        return ""
+    scene_start_ms = int(timeline_dict.get("start_ms") or 0)
+    scene_dur_ms = int(timeline_dict.get("duration_ms") or 4000)
+    subs = timeline_dict.get("subtitles") or []
+    lines: List[str] = ["\n【独立交付评审精准修复任务（严格按时间段与坐标修复，严禁改动口播台词或破坏正常区域）】"]
+
+    for iss in repair_issues:
+        iid = str(iss.get("id") or "issue")
+        t_start = iss.get("time_start_s")
+        t_end = iss.get("time_end_s")
+        bbox = iss.get("bbox_xywh")
+        evidence = str(iss.get("evidence") or "").strip()
+        action = str(iss.get("action") or "").strip()
+
+        local_window = ""
+        matched_cues: List[str] = []
+        if t_start is not None:
+            try:
+                ts_ms = int(round(float(t_start) * 1000.0))
+                te_ms = int(round(float(t_end if t_end is not None else t_start) * 1000.0))
+                # Convert global timeline timestamps into scene-local ms when applicable
+                if scene_start_ms > 0 and ts_ms >= scene_start_ms - 500:
+                    ls_ms = max(0, ts_ms - scene_start_ms)
+                    le_ms = min(scene_dur_ms, max(ls_ms, te_ms - scene_start_ms))
+                else:
+                    ls_ms = max(0, min(scene_dur_ms, ts_ms))
+                    le_ms = max(ls_ms, min(scene_dur_ms, te_ms))
+                local_window = f"{t_start}s..{t_end if t_end is not None else t_start}s（本幕局部 {ls_ms}ms..{le_ms}ms）"
+                for cue in subs:
+                    cs = int(cue.get("local_start_ms", 0))
+                    ce = int(cue.get("local_end_ms", 0))
+                    if ce >= ls_ms - 400 and cs <= le_ms + 400:
+                        txt = str(cue.get("text") or "").strip()
+                        if txt:
+                            matched_cues.append(f"[{cs}..{ce}ms]「{txt}」")
+            except (TypeError, ValueError):
+                local_window = f"{t_start}..{t_end}"
+
+        parts = [f"- Issue {iid}"]
+        if local_window:
+            parts.append(f"时间窗口: {local_window}")
+        if bbox:
+            parts.append(f"归一化区域 bbox_xywh={bbox}")
+        if evidence:
+            parts.append(f"现象: {evidence}")
+        if action:
+            parts.append(f"修复要求: {action}")
+        if matched_cues:
+            parts.append(f"对应口播字幕: {' / '.join(matched_cues[:4])}")
+        lines.append(" | ".join(parts))
+
+    if not has_prev_code and scene.motion_code.strip():
+        lines.append("当前待修复代码（请保留正常部分，仅精准修正上述问题）：")
+        lines.append(f"```js\n{scene.motion_code.strip()[:3600]}\n```")
+    return "\n".join(lines) + "\n"
+
+
 def _build_motion_designer_prompt(
     scene: Scene,
     timeline_dict: Dict[str, Any],
@@ -394,6 +821,7 @@ def _build_motion_designer_prompt(
     concept_hint: str = "",
     prev_error: str = "",
     prev_code: str = "",
+    repair_issues: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> str:
     beat_lines = []
     beats_tl = timeline_dict.get("beats") or []
@@ -403,6 +831,13 @@ def _build_motion_designer_prompt(
         e_ms = bt.get("local_end_ms", timeline_dict.get("duration_ms", 4000))
         spoken = " ".join(ln.text.strip() for ln in beat.lines)
         beat_lines.append(f"- Beat {bi} [{s_ms}ms .. {e_ms}ms]: 「{spoken}」")
+
+    repair_issues_block = _format_repair_issues_block(
+        scene,
+        timeline_dict,
+        repair_issues or [],
+        has_prev_code=bool(prev_code),
+    )
 
     repair_block = ""
     if prev_error:
@@ -427,7 +862,7 @@ def _build_motion_designer_prompt(
 2. **构图饱满有质感**：优先组合使用 M.boxNode / M.pipe / M.grid / M.docCard / M.callout / M.wall / M.path / M.icon，拒绝只画几根细线；
 3. **绝对零重叠、零越界**：所有元素严格位于 y∈[M.safeTop+16, M.safeBottom-16] 与 x∈[M.safeLeft, M.safeRight]，先画连线、再画卡片、最后画胶囊，同类标签留足间距！
 {TOOLKIT_API_SPEC}
-{repair_block}
+{repair_issues_block}{repair_block}
 仅输出严格 JSON：{{"motion_concept":"20~50字构思","motion_tone":"light|dark","motion_code":"JS函数体"}}"""
 
 
@@ -442,6 +877,7 @@ def generate_motion_code_for_scene(
     stage_dir: Optional[Path] = None,
     max_repairs: int = 2,
     verify_in_browser: bool = True,
+    repair_issues: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Generate, validate, browser+X-Ray verify, and auto-repair bespoke code_motion JS for one scene."""
     tl = timeline_dict or build_estimated_scene_timeline(scene, fps=60)
@@ -452,6 +888,9 @@ def generate_motion_code_for_scene(
     prev_code = ""
     attempts = 0
     last_errors: List[str] = []
+    last_critical_findings: List[Dict[str, Any]] = []
+    last_warnings: List[str] = []
+    can_browser_verify = bool(verify_in_browser and (eff_stage_dir / "index.html").is_file())
 
     for attempt in range(max_repairs + 1):
         attempts = attempt + 1
@@ -463,6 +902,7 @@ def generate_motion_code_for_scene(
             concept_hint=concept_hint or scene.motion_concept,
             prev_error=prev_err,
             prev_code=prev_code,
+            repair_issues=repair_issues,
         )
         raw_reply = _call_llm_text(prompt, config)
         payload = _extract_code_payload(raw_reply)
@@ -481,7 +921,9 @@ def generate_motion_code_for_scene(
 
         stats: Dict[str, Any] = {}
         q_score = 90
-        if verify_in_browser and (eff_stage_dir / "index.html").is_file():
+        verification_status = "UNVERIFIED"
+        ver_warnings: List[str] = []
+        if can_browser_verify:
             sc_dict = scene.model_dump()
             sc_dict["template"] = "code_motion"
             sc_dict["motion_code"] = code
@@ -495,35 +937,47 @@ def generate_motion_code_for_scene(
                 height=height,
                 aspect_ratio=aspect_ratio,
                 theme=theme,
-                strict_xray=(attempt < max_repairs),  # final attempt relaxes minor style warnings if runtime/motion ok
+                # Final attempt only relaxes non-critical richness warnings;
+                # critical X-Ray blockers (text/shape occlusion, OOB, runtime error) NEVER relax!
+                strict_xray=(attempt < max_repairs),
             )
             stats = ver.get("stats") or {}
             q_score = int(ver.get("quality_score") or 0)
+            ver_warnings = list(ver.get("warnings") or [])
             if not ver["ok"]:
-                last_errors = ver["errors"]
-                prev_err = "; ".join(ver["errors"])
+                last_errors = list(ver.get("errors") or [])
+                last_critical_findings = list(ver.get("critical_findings") or [])
+                last_warnings = ver_warnings
+                prev_err = "; ".join(last_errors)
                 prev_code = code
                 continue
+            verification_status = "PASS"
 
         return {
             "ok": True,
+            "verification_status": verification_status,
             "motion_code": code,
             "motion_concept": concept,
             "motion_tone": tone,
             "attempts": attempts,
             "quality_score": q_score,
             "stats": stats,
+            "warnings": ver_warnings,
+            "critical_findings": [],
             "errors": [],
         }
 
     return {
         "ok": False,
+        "verification_status": "FAIL",
         "motion_code": prev_code,
         "motion_concept": concept_hint or scene.motion_concept,
         "motion_tone": scene.motion_tone,
         "attempts": attempts,
         "quality_score": 0,
         "stats": {},
+        "warnings": last_warnings,
+        "critical_findings": last_critical_findings,
         "errors": last_errors or ["动效代码校验未通过"],
     }
 
@@ -689,15 +1143,18 @@ def design_episode_code_motion(
                 st = states[sid]
                 if ver["ok"]:
                     st["ok"] = True
+                    st["verification_status"] = "PASS"
                     st["errors"] = []
                     st["quality_score"] = int(ver.get("quality_score") or 90)
                 else:
+                    st["verification_status"] = "FAIL"
                     st["errors"] = ver["errors"]
                     st["prev_err"] = "; ".join(ver["errors"])
                     st["prev_code"] = st["code"]
         else:
             for sid in wave_candidates:
                 states[sid]["ok"] = True
+                states[sid]["verification_status"] = "UNVERIFIED"
                 states[sid]["errors"] = []
                 states[sid]["quality_score"] = 90
 
@@ -718,10 +1175,17 @@ def design_episode_code_motion(
                     "tone": sc.motion_tone,
                     "attempts": st["attempts"],
                     "quality_score": st["quality_score"],
+                    "verification_status": st.get("verification_status", "UNVERIFIED"),
                 }
             )
         else:
-            failed.append({"scene_id": sc.id, "errors": st["errors"]})
+            failed.append(
+                {
+                    "scene_id": sc.id,
+                    "verification_status": st.get("verification_status", "FAIL"),
+                    "errors": st["errors"],
+                }
+            )
 
     if upgraded:
         try:

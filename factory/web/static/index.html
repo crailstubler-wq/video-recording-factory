@@ -575,6 +575,62 @@
                         <div id="visual-critic-box" class="visual-critic-box" hidden></div>
                       </div>
 
+                      <div id="eval-section-block" class="eval-section-block">
+                        <div class="card-head" style="margin-bottom:8px;">
+                          <div class="eval-head-title">
+                            <h4>独立交付评审</h4>
+                            <span id="eval-deliverable-badge" class="badge">已渲染</span>
+                            <span id="eval-freshness-badge" class="badge badge-warn" hidden>成片已更新 · 需重评</span>
+                          </div>
+                          <div class="btn-group" style="align-items:center;">
+                            <button id="btn-repair-all-eval" type="button" class="btn btn-secondary btn-sm" hidden>修复可修问题</button>
+                            <button id="btn-run-video-eval-deep" type="button" class="btn btn-ghost btn-sm" title="启用独立 VLM 视觉复核与 ASR 语音听审">含 VLM/ASR 深度评审</button>
+                            <button id="btn-run-video-eval" type="button" class="btn btn-primary btn-sm">运行独立评审</button>
+                          </div>
+                        </div>
+
+                        <div id="eval-task-progress" class="eval-inline-task" hidden>
+                          <div class="eval-inline-task-head">
+                            <div class="btn-group" style="align-items:center;">
+                              <span id="eval-task-badge" class="badge badge-accent">处理中</span>
+                              <strong id="eval-task-label" style="font-size:12.5px;">正在执行...</strong>
+                            </div>
+                            <span id="eval-task-pct" class="mono task-pct-text">0%</span>
+                          </div>
+                          <div class="progress-track">
+                            <div id="eval-task-bar" class="progress-fill" style="width:0%"></div>
+                          </div>
+                          <div id="eval-task-log" class="inline-task-log mono muted"></div>
+                        </div>
+
+                        <div id="eval-blocker-banner" class="callout callout-err eval-blocker-banner" hidden></div>
+                        <div id="eval-coverage-strip" class="eval-coverage-strip" hidden></div>
+                        <div id="eval-dimensions-grid" class="eval-dimensions-grid"></div>
+                        <div id="eval-issues-list" class="eval-issues-list"></div>
+
+                        <div id="eval-human-review-bar" class="eval-human-review-bar" hidden>
+                          <div id="eval-review-status-line" class="eval-review-status-line"></div>
+                          <div class="eval-review-controls">
+                            <input
+                              id="eval-review-notes"
+                              type="text"
+                              placeholder="人工复核批注（例如：旁白发音自然，第 2 幕公式同步准确）..."
+                              autocomplete="off"
+                            />
+                            <input
+                              id="eval-rework-minutes"
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              placeholder="返工分钟"
+                              title="本次手工返工耗时（分钟，可选）"
+                            />
+                            <button id="btn-eval-accept" type="button" class="btn btn-primary btn-sm">人工验收通过</button>
+                            <button id="btn-eval-reject" type="button" class="btn btn-danger btn-sm">驳回待修</button>
+                          </div>
+                        </div>
+                      </div>
+
                       <div class="contact-sheet-wrap" id="contact-sheet-wrap" hidden>
                         <h4>分镜缩略总览</h4>
                         <img id="contact-sheet-img" alt="分镜缩略总览图" />
@@ -666,6 +722,8 @@
                   <option value="ai_polish">AI 润色</option>
                   <option value="ai_director">AI 编导</option>
                   <option value="card_export">图文卡导出</option>
+                  <option value="video_eval">交付评审</option>
+                  <option value="eval_repair">局部修复</option>
                 </select>
               </div>
               <span id="tasks-total-badge" class="badge">0 个作品 · 0 条作业</span>
@@ -852,6 +910,14 @@
                 </div>
                 <div class="provider-card-sub">macOS 离线 · Edge · Kokoro</div>
               </button>
+
+              <button type="button" class="provider-nav-card" data-provider="eval">
+                <div class="provider-card-top">
+                  <span class="provider-card-name">独立评审模型</span>
+                  <span class="provider-status-pill" id="provider-status-eval"><span class="status-dot"></span><span>检测中</span></span>
+                </div>
+                <div class="provider-card-sub">VLM 视觉复核 · ASR 语音听审</div>
+              </button>
             </aside>
 
             <div class="surface-card models-detail-card">
@@ -997,6 +1063,59 @@
                     <input id="set-edge-voice" type="text" placeholder="zh-CN-YunxiNeural" />
                   </label>
                   <div id="free-voice-status-cards" class="free-voice-grid"></div>
+                </div>
+              </div>
+
+              <div id="model-pane-eval" class="model-pane">
+                <div class="model-pane-head">
+                  <h3>独立评审模型</h3>
+                  <p class="muted">独立配置成片 VLM 视觉复核与 ASR 语音听审服务，与生成用文本大模型隔离</p>
+                </div>
+                <div class="callout callout-info">
+                  说明：独立评审模型与生成用文本大模型完全隔离（防自审偏见）；本地 macOS Apple Vision 画数时序 OCR 核查默认离线自动运行，零 API 成本。
+                </div>
+                <div class="stacked-form model-form-body">
+                  <div class="control-block">
+                    <span class="control-label">独立视觉评审模型（VLM）</span>
+                    <div id="ctrl-eval-vlm-mode"></div>
+                  </div>
+                  <div id="eval-vlm-custom-fields" class="stacked-form" hidden>
+                    <label class="field-stack" for="set-eval-vlm-api-key">
+                      <span>API Key <span id="badge-eval-vlm-key" class="badge badge-ok" hidden>已配置</span></span>
+                      <input id="set-eval-vlm-api-key" type="password" placeholder="留空保持不变" autocomplete="off" />
+                    </label>
+                    <div class="two-col">
+                      <label class="field-stack" for="set-eval-vlm-base-url">
+                        <span>Base URL</span>
+                        <input id="set-eval-vlm-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+                      </label>
+                      <label class="field-stack" for="set-eval-vlm-model">
+                        <span>模型名称</span>
+                        <input id="set-eval-vlm-model" type="text" placeholder="qwen3-vl-plus / gpt-4o-mini / gemini-2.5-flash" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="control-block">
+                    <span class="control-label">独立语音听审模型（ASR）</span>
+                    <div id="ctrl-eval-asr-mode"></div>
+                  </div>
+                  <div id="eval-asr-custom-fields" class="stacked-form" hidden>
+                    <label class="field-stack" for="set-eval-asr-api-key">
+                      <span>API Key <span id="badge-eval-asr-key" class="badge badge-ok" hidden>已配置</span></span>
+                      <input id="set-eval-asr-api-key" type="password" placeholder="留空保持不变" autocomplete="off" />
+                    </label>
+                    <div class="two-col">
+                      <label class="field-stack" for="set-eval-asr-base-url">
+                        <span>Base URL</span>
+                        <input id="set-eval-asr-base-url" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+                      </label>
+                      <label class="field-stack" for="set-eval-asr-model">
+                        <span>模型名称</span>
+                        <input id="set-eval-asr-model" type="text" placeholder="fun-asr / whisper-1" />
+                      </label>
+                    </div>
+                  </div>
                 </div>
               </div>
 

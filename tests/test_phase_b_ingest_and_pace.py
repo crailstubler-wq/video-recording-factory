@@ -256,7 +256,7 @@ class TestVisualPaceAndDirectorPhaseB(unittest.TestCase):
             docs=[("inputs/doc.md", "准确率从 62% 提升到 91%。")],
             images=[],
         )
-        self.assertIn("14 类动态图文模板", prompt)
+        self.assertIn("18 类动态图文模板", prompt)
         self.assertIn("metric_chart", prompt)
 
         # Numeric JSON values returned by LLMs for items[].value / rows[] / chapter_number must coerce cleanly

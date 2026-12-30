@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -157,6 +158,193 @@ def cmd_qa(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     return 0 if report["passed"] else 1
 
 
+def _fmt_sec_span(start_s: object, end_s: object) -> str:
+    if start_s is None and end_s is None:
+        return "-"
+    try:
+        s = float(start_s or 0.0)
+        e = float(end_s if end_s is not None else s)
+    except (TypeError, ValueError):
+        return "-"
+    def _mmss(val: float) -> str:
+        total = max(0, int(round(val)))
+        return f"{total // 60:02d}:{total % 60:02d}"
+    return f"{_mmss(s)}–{_mmss(e)}" if abs(e - s) >= 0.5 else _mmss(s)
+
+
+def _filter_supported_kwargs(fn, kwargs: dict) -> dict:
+    try:
+        params = inspect.signature(fn).parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return kwargs
+        return {k: v for k, v in kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        return kwargs
+
+
+def cmd_eval(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    from factory.video_eval import evaluate_mp4_standalone, evaluate_project
+
+    target = Path(args.project).resolve()
+    ref_audio = Path(args.reference_audio).resolve() if args.reference_audio else None
+    expect_audio = not bool(args.no_audio_expected)
+    enable_asr = bool(args.enable_asr)
+    enable_ocr = not bool(args.no_ocr)
+
+    if target.is_file() and target.suffix.lower() == ".mp4":
+        sibling_srt = target.with_suffix(".srt")
+        standalone_kwargs = _filter_supported_kwargs(
+            evaluate_mp4_standalone,
+            {
+                "srt_path": sibling_srt if sibling_srt.is_file() else None,
+                "reference_audio_path": ref_audio,
+                "expect_audio": expect_audio,
+                "enable_asr": enable_asr,
+                "enable_ocr": enable_ocr,
+            },
+        )
+        report = evaluate_mp4_standalone(target, **standalone_kwargs)
+    else:
+        proj_kwargs = _filter_supported_kwargs(
+            evaluate_project,
+            {
+                "config": cfg,
+                "use_vlm": bool(args.use_vlm),
+                "enable_asr": enable_asr,
+                "enable_ocr": enable_ocr,
+                "reference_audio_path": ref_audio,
+                "expect_audio": expect_audio,
+                "write_report": True,
+            },
+        )
+        report = evaluate_project(target, **proj_kwargs)
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        status = report.get("deliverable_status", "UNKNOWN")
+        gate = report.get("technical_gate", "-")
+        blocking = bool(report.get("has_blocking_failure"))
+        sha = str(report.get("artifact_sha256") or "")[:12]
+        print(f"[EVAL] 交付状态: {status} | 技术门槛: {gate} | P0阻断: {'是' if blocking else '否'} | SHA256: {sha or '-'}")
+        checks = report.get("checks") or []
+        if checks:
+            print("  程序化检查:")
+            for chk in checks:
+                mark = "!" if chk.get("blocking") and chk.get("status") == "FAIL" else " "
+                print(f"   {mark}[{chk.get('status', '-')}] {chk.get('id', '-')}: {chk.get('evidence', '')}")
+        dims = report.get("dimensions") or {}
+        if isinstance(dims, dict) and dims:
+            print("  6 维独立评审 (不以总分抵消阻断项):")
+            for dim_id, dim in dims.items():
+                label = dim.get("label") or dim_id
+                score = dim.get("score_1_to_5", "-")
+                st = dim.get("status", "-")
+                w = dim.get("weight")
+                w_str = f" 权重={int(round(float(w) * 100))}%" if isinstance(w, (int, float)) else ""
+                print(f"    - {label}: {score}/5 [{st}]{w_str}")
+        issues = report.get("issues") or []
+        if issues:
+            print(f"  定位问题 ({len(issues)} 项):")
+            for iss in issues:
+                span = _fmt_sec_span(iss.get("time_start_s"), iss.get("time_end_s"))
+                rep_tag = " [可局修]" if iss.get("repairable") else ""
+                print(
+                    f"    - [{iss.get('severity', 'info')}] {iss.get('id', '-')} "
+                    f"({iss.get('scene_id') or '全局'} @ {span}){rep_tag}: {iss.get('evidence', '')}"
+                )
+        else:
+            print("  定位问题: 0 项")
+
+    return 0 if not report.get("has_blocking_failure") else 1
+
+
+def cmd_eval_repair(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    from factory.eval_repair import repair_eval_issues
+
+    proj = Path(args.project).resolve()
+    result = repair_eval_issues(
+        proj,
+        config=cfg,
+        issue_ids=args.issue or None,
+        scene_ids=args.scene or None,
+        max_rounds=int(args.max_rounds),
+        allow_llm=(not bool(args.no_llm)),
+        skip_clean=(True if args.skip_clean else None),
+    )
+    preserved = result.get("preserved_scenes") or []
+    rerendered = result.get("rerendered_scenes") or []
+    protected = result.get("skipped_protected_scenes") or []
+    resolved = result.get("resolved_issue_ids") or []
+    remaining = result.get("remaining_issue_ids") or []
+    dur_s = result.get("rework_duration_s", 0.0)
+
+    print(
+        f"[REPAIR] 状态变化: {result.get('before_status', '-')} -> {result.get('after_status', '-')} "
+        f"(轮次 {result.get('rounds_run', 0)}/{result.get('max_rounds', args.max_rounds)}, 耗时 {dur_s:.1f}s)"
+    )
+    print(f"  - 保留缓存场景 ({len(preserved)}): {', '.join(preserved) if preserved else '无'}")
+    print(f"  - 仅重渲染场景 ({len(rerendered)}): {', '.join(rerendered) if rerendered else '无'}")
+    if protected:
+        print(f"  - 保护跳过场景 ({len(protected)}): {protected}")
+    print(f"  - 已解决问题 ({len(resolved)}): {', '.join(resolved) if resolved else '无'}")
+    print(f"  - 仍待处理 ({len(remaining)}): {', '.join(remaining) if remaining else '无'}")
+    if result.get("handoff_to_human"):
+        print(f"  - [交人复核] {result.get('handoff_reason') or '达到自动修复上限或存在受保护项，请人工处理。'}")
+
+    return 0 if result.get("ok") else 1
+
+
+def cmd_eval_bench(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    import tempfile
+
+    from evals.runner import (
+        load_benchmark_suite,
+        run_historical_pilot_regression,
+        run_synthetic_negative_suite,
+    )
+
+    if args.regression:
+        pilot_dir = Path(args.pilot_dir).resolve() if args.pilot_dir else None
+        hist = run_historical_pilot_regression(pilot_metrics_path=pilot_dir)
+        with tempfile.TemporaryDirectory(prefix="video_eval_bench_") as td:
+            synth = run_synthetic_negative_suite(Path(td))
+        combined = {
+            "ok": bool(hist["passed"] and synth["passed"]),
+            "historical_pilot": hist,
+            "synthetic_negative": synth,
+        }
+        if args.output:
+            out_path = Path(args.output).resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(combined, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[OK] 回归报告已写入: {out_path}")
+        print(
+            f"[BENCH-REGRESSION] 总体: {'PASS' if combined['ok'] else 'FAIL'} | "
+            f"历史试点召回: {hist['defects_recalled']}/{hist['defects_total']} (误放行={hist['false_passes']}) | "
+            f"合成负例召回: {synth['defects_recalled']}/{synth['defects_total']} (误放行={synth['false_passes']}, 平均耗时={synth['avg_latency_s']}s)"
+        )
+        if not combined["ok"]:
+            for msg in (hist.get("assertions_failed") or []) + (synth.get("assertions_failed") or []):
+                print(f"  [FAIL] {msg}", file=sys.stderr)
+        return 0 if combined["ok"] else 1
+
+    suite = load_benchmark_suite()
+    tasks = suite.get("tasks") or []
+    if args.output:
+        out_path = Path(args.output).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(suite, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[OK] 评测集清单已导出: {out_path}")
+    print(f"[BENCH] {suite.get('suite_name', 'benchmark')} (共 {len(tasks)} 项任务):")
+    for t in tasks:
+        print(
+            f"  - {t['id']:8s} | {t['category']:18s} | {t['aspect_ratio']:4s} | "
+            f"{str(t.get('target_duration_sec', '-')):>4s}s | {t['skill_id']:20s} | {t['title']} [{t.get('status', 'defined')}]"
+        )
+    return 0
+
+
 def cmd_ui(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     import threading
     import webbrowser
@@ -242,6 +430,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_qa = sub.add_parser("qa", help="单独运行成品自动质检")
     p_qa.add_argument("project", help="项目目录")
 
+    p_eval = sub.add_parser("eval", help="运行独立交付评审 (Video Eval V1)，支持项目目录或单个 MP4")
+    p_eval.add_argument("project", help="项目目录或独立 .mp4 成片路径")
+    p_eval.add_argument("--use-vlm", action="store_true", help="启用独立多模态评审模型复核（仅项目模式）")
+    p_eval.add_argument("--enable-asr", action="store_true", default=False, help="启用独立 ASR 语音听审转写核查")
+    p_eval.add_argument("--no-ocr", action="store_true", default=False, help="关闭本地画数时序 OCR 核查")
+    p_eval.add_argument("--reference-audio", default="", help="可选同源参考旁白 WAV 路径")
+    p_eval.add_argument("--no-audio-expected", action="store_true", help="声明该视频为无声视频（关闭缺音轨阻断）")
+    p_eval.add_argument("--json", action="store_true", help="输出完整 eval_report JSON")
+
+    p_repair = sub.add_parser("eval-repair", help="按独立评审 Issues 执行局部精准修复与增量重渲")
+    p_repair.add_argument("project", help="项目目录")
+    p_repair.add_argument("--issue", action="extend", nargs="+", default=[], help="指定要修复的 issue ID（可传多个）")
+    p_repair.add_argument("--scene", action="extend", nargs="+", default=[], help="指定要修复的 scene ID（可传多个）")
+    p_repair.add_argument("--max-rounds", type=int, default=2, help="最大自动修复轮数（上限 2 轮）")
+    p_repair.add_argument("--no-llm", action="store_true", help="禁用大模型改写，仅执行确定性局部修复")
+    p_repair.add_argument("--skip-clean", action="store_true", help="局部重渲时跳过纯净版 MP4")
+
+    p_bench = sub.add_parser("eval-bench", help="查看 10 项最小评测集或运行历史试点+合成负例回归")
+    p_bench.add_argument("--list", action="store_true", help="列出 10 项固定评测任务")
+    p_bench.add_argument("--regression", action="store_true", help="运行历史试点 + FFmpeg 合成负例回归验证")
+    p_bench.add_argument("--pilot-dir", default="", help="可选历史试点 evidence 目录路径")
+    p_bench.add_argument("--output", default="", help="将结果 JSON 保存到指定路径")
+
     p_ui = sub.add_parser("ui", help="启动本地 Web 可视化工作台")
     p_ui.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机 127.0.0.1）")
     p_ui.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
@@ -269,6 +480,9 @@ def main(argv: list[str] | None = None) -> int:
         "confirm-voice": cmd_confirm_voice,
         "build": cmd_build,
         "qa": cmd_qa,
+        "eval": cmd_eval,
+        "eval-repair": cmd_eval_repair,
+        "eval-bench": cmd_eval_bench,
         "ui": cmd_ui,
         "service": cmd_service,
     }
