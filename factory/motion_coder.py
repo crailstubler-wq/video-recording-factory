@@ -19,9 +19,9 @@ from factory.renderer import CHROME_MAC_PATH
 from factory.schema import Scene, VideoScript, load_script, save_script
 
 FORBIDDEN_MOTION_CODE_RE = re.compile(
-    r"\b(window|document|globalThis|self|top|parent|frames|fetch|XMLHttpRequest|WebSocket|"
+    r"\b(window|document|globalThis|fetch|XMLHttpRequest|WebSocket|"
     r"EventSource|Worker|SharedWorker|importScripts|eval|Function|localStorage|sessionStorage|"
-    r"indexedDB|navigator|location|history|alert|confirm|prompt|setTimeout|setInterval|"
+    r"indexedDB|navigator|alert|confirm|prompt|setTimeout|setInterval|"
     r"requestAnimationFrame|Reflect|Proxy|constructor|__proto__|prototype|process|require|"
     r"module|exports)\b|import\s*\("
 )

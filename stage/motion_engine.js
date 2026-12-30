@@ -1277,7 +1277,7 @@
   // =========================================================================
   // 5. code_motion: Sandboxed AI Per-Scene Motion Code + High-Level Toolkit M
   // =========================================================================
-  const FORBIDDEN_CODE_RE = /\b(window|document|globalThis|self|top|parent|frames|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|importScripts|eval|Function|localStorage|sessionStorage|indexedDB|navigator|location|history|alert|confirm|prompt|setTimeout|setInterval|requestAnimationFrame|Reflect|Proxy|constructor|__proto__|prototype|process|require|module|exports)\b|import\s*\(/;
+  const FORBIDDEN_CODE_RE = /\b(window|document|globalThis|fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|importScripts|eval|Function|localStorage|sessionStorage|indexedDB|navigator|alert|confirm|prompt|setTimeout|setInterval|requestAnimationFrame|Reflect|Proxy|constructor|__proto__|prototype|process|require|module|exports)\b|import\s*\(/;
   const _compiledCache = new Map();
 
   function compileSafeMotionFn(rawCode) {
@@ -1305,7 +1305,7 @@
         "localStorage",
         "navigator",
         "location",
-        `"use strict";\n${code}`
+        `"use strict";\n${code}\n;if (typeof render === "function") { render(ctx, M); }`
       );
       entry = { fn, error: null };
     } catch (err) {
