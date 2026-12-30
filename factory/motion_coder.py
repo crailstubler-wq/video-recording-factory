@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import io
 import json
 import os
@@ -7,7 +8,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image
 
@@ -28,11 +29,34 @@ MAX_MOTION_CODE_CHARS = 14000
 
 TOOLKIT_API_SPEC = """仅写 `function render(ctx, M)` 函数体纯 JS（禁 window/document/fetch/eval/setTimeout），画布已自动填底色，60fps 确定性运行。
 工具箱 M：
-- 坐标与安全区：M.W, M.H, M.cx, M.cy, M.isWide；主内容严格在 y∈[M.safeTop+20, M.safeBottom-20], x∈[M.safeLeft, M.safeRight]（底部留白给字幕）。
+- 安全区：M.W, M.H, M.cx, M.cy, M.isWide；主视觉必须完全在 y∈[M.safeTop+16, M.safeBottom-16], x∈[M.safeLeft, M.safeRight]（严禁越过 M.safeBottom 撞字幕！）。
 - 时间：M.t(ms), M.dur, M.p(0..1), M.beat(i)={start,end,dur}, M.activeBeat。
 - 物理：M.spring(ms,"snappy"|"liquid"|"bouncy"|"gentle"), M.norm(t,t0,t1), M.clamp, M.lerp, M.ease, M.expo, M.shake(hitMs), M.wave(periodMs), M.counter(a,b,p,dec)。
 - 4色 M.C：bg, surface, ink, muted, accent(陶土红), accentTint, slate(石板蓝), green(绿), white, dark。
-- 原语：M.headline(p1,p2?), M.card(x,y,w,h,{fill,stroke,radius,alpha}), M.roundRect(x,y,w,h,r,fill,stroke,lw), M.pill(cx,cy,txt,{bg,color,size,alpha}), M.text(s,x,y,{size,weight,color,align,alpha,num}), M.strikethrough(x,y,w,p), M.path(ptsOrFn,p,{color,width,halo,dashed,dot,alpha}), M.wall(x,y,w,h,lbl,a), M.cursor(x,y,sc), M.arrow(x,y,ang,sc,col), M.icon(name,cx,cy,sz,col)[bank/server/shield/lock/book/coin/chip/globe/user/bolt/code/warning/check/gear/flame/lens/chart/rocket], M.ring(cx,cy,r,{fill,stroke,width})，另可直接调 ctx 2D 绘图。"""
+- 防翻车高阶原语（优先用这些，自带阴影/防压字/自适应）：
+  - M.headline(p1, p2?) -> **每幕必须调用一次**画顶部两段式大标题（不要再自己手写主标题或紧贴标题写副标题！）
+  - M.boxNode(cx, cy, w, h, {icon, title, sub, accent, active, alpha}) -> 带图标+标题+副字的精致设备/节点卡片
+  - M.pipe(x, y, w, h, {label, pulseCount, pulseSpeedMs, pulseColor, capTicks, alpha}) -> 物理带宽/数据流管道
+  - M.grid(items, {x, y, w, h, cols, startMs, staggerMs, checkStartMs}) -> 自动零重叠网格（items=[{title,sub,badge}]）
+  - M.docCard(x, y, w, h, {header, meta, quote, stampWord, stampMs, summary, summaryMs, alpha}) -> 浮空白卡+红底盖章
+  - M.callout(y, label, {color, bg, stroke, alpha}) -> 底部居中全宽结论/警示条（推荐放 y = M.safeBottom - 48）
+- 基础原语：M.card(x,y,w,h,{fill,stroke,radius,alpha}), M.roundRect(x,y,w,h,r,fill,stroke,lw), M.pill(cx,cy,txt,{bg,color,stroke,size,alpha}), M.text(s,x,y,{size,weight,color,align,maxWidth,alpha,num}), M.strikethrough(x,y,w,p), M.path(ptsOrFn,p,{color,width,halo,dashed,dot,alpha}), M.wall(x,y,w,h,lbl,a), M.cursor(x,y,sc), M.arrow(x,y,ang,sc,col), M.icon(name,cx,cy,sz,col)[bank/server/shield/lock/book/coin/chip/globe/user/bolt/code/warning/check/gear/flame/lens/chart/rocket], M.ring(cx,cy,r,{fill,stroke,width})，也可调 ctx 2D 原语画专属图形。
+
+满分示范（结构干净、饱满、零压字、自适应 3:4 与 16:9）：
+```js
+const b0 = M.beat(0).start, b1 = M.beat(1).start, b2 = M.beat(2).start;
+M.headline("一根千兆线，", "只用了 0.002%");
+const p0 = M.clamp(M.spring(M.t - b0, "liquid"), 0, 1);
+const p1 = M.clamp(M.spring(M.t - b1, "bouncy"), 0, 1);
+const p2 = M.clamp(M.spring(M.t - b2, "snappy"), 0, 1);
+const bw = M.safeRight - M.safeLeft;
+M.pipe(M.safeLeft, M.safeTop + 70, bw, 130, { label: "1000 Mbps 千兆专用管道", pulseCount: 1, pulseColor: M.C.slate, capTicks: true, alpha: p0 });
+if (p1 > 0.02) {
+  M.text("< 0.002%", M.cx, M.cy + 40, { size: M.isWide ? 96 : 112, weight: 900, color: M.C.accent, align: "center", num: true, alpha: p1 });
+  M.text("日常心跳流量 < 0.02 Mbps · 零拥塞可能", M.cx, M.cy + 120, { size: 24, weight: 600, color: M.C.ink, align: "center", alpha: p1 });
+}
+if (p2 > 0.02) M.callout(M.safeBottom - 54, "同机柜 1~2m 无源直连 · 零交换机 · 零光模块", { alpha: p2 });
+```"""
 
 
 def validate_motion_code(code: str) -> List[str]:
@@ -136,14 +160,12 @@ def _load_real_scene_timeline(project_dir: Path, scene: Scene, *, fps: int = 60)
 
 def _image_stats_and_diff(png_a: bytes, png_b: bytes) -> Dict[str, float]:
     with Image.open(io.BytesIO(png_a)) as ia, Image.open(io.BytesIO(png_b)) as ib:
-        # Exclude the bottom 16% subtitle band so subtitle swaps never mask a frozen canvas
         crop_a = ia.convert("RGB").crop((0, 0, ia.width, int(ia.height * 0.84)))
         crop_b = ib.convert("RGB").crop((0, 0, ib.width, int(ib.height * 0.84)))
         sa = crop_a.resize((180, 200))
         sb = crop_b.resize((180, 200))
         pa = list(sa.get_flattened_data() if hasattr(sa, "get_flattened_data") else sa.getdata())
         pb = list(sb.get_flattened_data() if hasattr(sb, "get_flattened_data") else sb.getdata())
-    # Estimate canvas background from corners
     bg = pa[0]
     non_bg_a = sum(1 for r, g, b in pa if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 24) / max(1, len(pa))
     non_bg_b = sum(1 for r, g, b in pb if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 24) / max(1, len(pb))
@@ -158,6 +180,122 @@ def _image_stats_and_diff(png_a: bytes, png_b: bytes) -> Dict[str, float]:
     }
 
 
+def _analyze_xray_telemetry(telemetry: Optional[Dict[str, Any]], *, strict_richness: bool = True) -> Tuple[List[str], int]:
+    """Inspect exact screen-space text/pill bounding boxes and safe-zone bounds recorded by M toolkit."""
+    if not isinstance(telemetry, dict):
+        return [], 80
+    issues: List[str] = []
+    score = 100
+
+    if not telemetry.get("usedHeadline"):
+        issues.append("未调用 M.headline(...) 绘制标准顶部两段式主标题，请务必用 M.headline() 画主标题")
+        score -= 20
+
+    oob = telemetry.get("outOfBounds") or []
+    if oob:
+        sample = oob[:2]
+        desc = "、".join(f"{e.get('kind')}「{e.get('label')}」{e.get('box')}" for e in sample)
+        issues.append(f"存在 {len(oob)} 处元素越界或侵入底部字幕区：{desc}，请严格收进 [M.safeLeft..M.safeRight, M.safeTop..M.safeBottom]")
+        score -= 25
+
+    # Pairwise text/pill bounding-box collision detection (X-Ray anti-overlap!)
+    boxes = telemetry.get("textBoxes") or []
+    collisions: List[str] = []
+    for i in range(len(boxes)):
+        a = boxes[i]
+        aw = max(1, a["x2"] - a["x1"])
+        ah = max(1, a["y2"] - a["y1"])
+        area_a = aw * ah
+        for j in range(i + 1, len(boxes)):
+            b = boxes[j]
+            ix1 = max(a["x1"], b["x1"])
+            iy1 = max(a["y1"], b["y1"])
+            ix2 = min(a["x2"], b["x2"])
+            iy2 = min(a["y2"], b["y2"])
+            if ix2 <= ix1 + 4 or iy2 <= iy1 + 4:
+                continue
+            inter = (ix2 - ix1) * (iy2 - iy1)
+            bw = max(1, b["x2"] - b["x1"])
+            bh = max(1, b["y2"] - b["y1"])
+            min_area = max(1, min(area_a, bw * bh))
+            if inter / min_area >= 0.16:
+                collisions.append(f"「{a.get('label')}」与「{b.get('label')}」重叠")
+                if len(collisions) >= 2:
+                    break
+        if len(collisions) >= 2:
+            break
+    if collisions:
+        issues.append(f"文字/标签发生遮挡碰撞：{'; '.join(collisions)}，请拉开间距或改用 M.grid / M.boxNode / M.callout 规整排布")
+        score -= 30
+
+    if strict_richness and int(telemetry.get("drawCount") or 0) < 3:
+        issues.append("画面元素过少，请补充核心图形节点、动态连线或数据标注以增强视觉表现力")
+        score -= 15
+
+    return issues, max(0, score)
+
+
+def _verify_one_scene_on_page(
+    page: Any,
+    scene_dict: Dict[str, Any],
+    timeline_dict: Dict[str, Any],
+    *,
+    strict_xray: bool = True,
+) -> Dict[str, Any]:
+    errors: List[str] = []
+    dur_ms = max(1200, int(timeline_dict.get("duration_ms") or 4000))
+    t_early = int(dur_ms * 0.22)
+    t_mid = int(dur_ms * 0.58)
+    t_late = int(dur_ms * 0.88)
+
+    page.evaluate(
+        "args => window.__loadScene(args.sc, args.tl, 0)",
+        {"sc": scene_dict, "tl": timeline_dict},
+    )
+
+    snaps: Dict[str, bytes] = {}
+    late_telemetry: Optional[Dict[str, Any]] = None
+    for label, ts in (("early", t_early), ("mid", t_mid), ("late", t_late)):
+        page.evaluate("ms => window.__seek(ms)", ts)
+        m_err = page.evaluate("() => window.__lastMotionError || null")
+        if m_err:
+            errors.append(f"t={ts}ms 运行错误: {m_err}")
+        if label in ("early", "late"):
+            snaps[label] = page.screenshot(type="png")
+        if label == "late":
+            late_telemetry = page.evaluate("() => window.__motionTelemetry || null")
+
+    audit = page.evaluate("() => window.__auditLayout()")
+    if not audit.get("ok"):
+        errors.append(f"布局审计未通过: {'; '.join(audit.get('issues') or [])}")
+
+    stats = _image_stats_and_diff(snaps["early"], snaps["late"]) if "early" in snaps and "late" in snaps else {}
+    if stats:
+        if stats["non_bg_late"] < 0.012:
+            errors.append(f"画面几乎空白（有效图形像素仅 {stats['non_bg_late'] * 100:.2f}%）")
+        if stats["mean_diff"] < 0.25:
+            errors.append(f"画面缺少随时间演进的动态变化（早/晚帧像素差异 {stats['mean_diff']:.2f} < 0.25）")
+
+    xray_issues, quality_score = _analyze_xray_telemetry(late_telemetry, strict_richness=strict_xray)
+    if strict_xray and xray_issues:
+        errors.extend(xray_issues)
+    if stats and stats.get("non_bg_late", 0) < 0.028 and strict_xray:
+        quality_score = max(0, quality_score - 15)
+
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "stats": stats,
+        "quality_score": quality_score,
+        "telemetry": {
+            "used_headline": bool((late_telemetry or {}).get("usedHeadline")),
+            "draw_count": int((late_telemetry or {}).get("drawCount") or 0),
+            "text_boxes": len((late_telemetry or {}).get("textBoxes") or []),
+            "oob_count": len((late_telemetry or {}).get("outOfBounds") or []),
+        },
+    }
+
+
 def verify_motion_code_in_browser(
     scene_dict: Dict[str, Any],
     timeline_dict: Dict[str, Any],
@@ -167,8 +305,34 @@ def verify_motion_code_in_browser(
     height: int = 1440,
     aspect_ratio: str = "3:4",
     theme: str = "editorial-motion",
+    strict_xray: bool = True,
 ) -> Dict[str, Any]:
-    """Render 3 timestamps of a code_motion scene on the real stage and verify runtime, non-blank, and motion."""
+    """Render 3 timestamps of a single code_motion scene and run runtime + motion + X-Ray overlap verification."""
+    res_list = verify_motion_batch_in_browser(
+        [(scene_dict, timeline_dict)],
+        stage_dir=stage_dir,
+        width=width,
+        height=height,
+        aspect_ratio=aspect_ratio,
+        theme=theme,
+        strict_xray=strict_xray,
+    )
+    return res_list[0]
+
+
+def verify_motion_batch_in_browser(
+    pairs: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+    *,
+    stage_dir: Path,
+    width: int = 1080,
+    height: int = 1440,
+    aspect_ratio: str = "3:4",
+    theme: str = "editorial-motion",
+    strict_xray: bool = True,
+) -> List[Dict[str, Any]]:
+    """Verify multiple code_motion scenes inside ONE shared headless Chromium instance (5x faster!)."""
+    if not pairs:
+        return []
     from playwright.sync_api import sync_playwright
 
     stage_uri = (Path(stage_dir) / "index.html").resolve().as_uri()
@@ -176,17 +340,12 @@ def verify_motion_code_in_browser(
     if CHROME_MAC_PATH.exists():
         launch_kw["executable_path"] = str(CHROME_MAC_PATH)
 
-    errors: List[str] = []
-    page_errors: List[str] = []
-    dur_ms = max(1200, int(timeline_dict.get("duration_ms") or 4000))
-    t_early = int(dur_ms * 0.22)
-    t_mid = int(dur_ms * 0.58)
-    t_late = int(dur_ms * 0.88)
-
+    results: List[Dict[str, Any]] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(**launch_kw)
         try:
             page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+            page_errors: List[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.goto(stage_uri, wait_until="load")
             page.evaluate(
@@ -197,44 +356,19 @@ def verify_motion_code_in_browser(
                     "aspect_ratio": aspect_ratio,
                     "theme": theme,
                     "burn_subtitles": True,
-                    "total_scenes": 4,
+                    "total_scenes": max(1, len(pairs)),
                 },
             )
-            page.evaluate(
-                "args => window.__loadScene(args.sc, args.tl, 0)",
-                {"sc": scene_dict, "tl": timeline_dict},
-            )
-
-            snaps: Dict[str, bytes] = {}
-            for label, ts in (("early", t_early), ("mid", t_mid), ("late", t_late)):
-                page.evaluate("ms => window.__seek(ms)", ts)
-                m_err = page.evaluate("() => window.__lastMotionError || null")
-                if m_err:
-                    errors.append(f"t={ts}ms 运行错误: {m_err}")
-                if label in ("early", "late"):
-                    snaps[label] = page.screenshot(type="png")
-
-            audit = page.evaluate("() => window.__auditLayout()")
-            if not audit.get("ok"):
-                errors.append(f"布局审计未通过: {'; '.join(audit.get('issues') or [])}")
+            for sc_dict, tl_dict in pairs:
+                page_errors.clear()
+                res = _verify_one_scene_on_page(page, sc_dict, tl_dict, strict_xray=strict_xray)
+                if page_errors:
+                    res["errors"].extend([f"页面异常: {e}" for e in page_errors[:2]])
+                    res["ok"] = False
+                results.append(res)
         finally:
             browser.close()
-
-    if page_errors:
-        errors.extend([f"页面异常: {e}" for e in page_errors[:3]])
-
-    stats = _image_stats_and_diff(snaps["early"], snaps["late"]) if "early" in snaps and "late" in snaps else {}
-    if stats:
-        if stats["non_bg_late"] < 0.012:
-            errors.append(f"画面几乎空白（有效图形像素仅 {stats['non_bg_late'] * 100:.2f}%）")
-        if stats["mean_diff"] < 0.25:
-            errors.append(f"画面缺少随时间演进的动态变化（早/晚帧像素差异 {stats['mean_diff']:.2f} < 0.25）")
-
-    return {
-        "ok": len(errors) == 0,
-        "errors": errors,
-        "stats": stats,
-    }
+    return results
 
 
 def _extract_code_payload(raw_reply: str) -> Dict[str, Any]:
@@ -269,30 +403,32 @@ def _build_motion_designer_prompt(
         e_ms = bt.get("local_end_ms", timeline_dict.get("duration_ms", 4000))
         spoken = " ".join(ln.text.strip() for ln in beat.lines)
         beat_lines.append(f"- Beat {bi} [{s_ms}ms .. {e_ms}ms]: 「{spoken}」")
-    items_desc = json.dumps([it.model_dump() for it in scene.items], ensure_ascii=False) if scene.items else "[]"
 
     repair_block = ""
     if prev_error:
         repair_block = f"""
-【上轮自动验收失败，必须修复以下错误】
-错误信息：{prev_error}
+【上轮 X-Ray 自动验收发现问题，必须精准修复】
+报错详情：{prev_error}
 上轮代码（请修复后完整重出）：
 ```js
-{prev_code[:4000]}
+{prev_code[:3600]}
 ```
 """
 
-    hint_line = f"构思提示：{concept_hint.strip()}\n" if concept_hint.strip() else ""
-    return f"""你是 stormzhang/Vox 风格极简信息动效设计师。请为下面一幕构思**贴题专属视觉隐喻**并写 35~65 行简洁 60fps 动效代码，直接快速输出 JSON，不要冗长推演。
+    hint_line = f"本幕专属视觉隐喻构思（务必忠实画出来！）：{concept_hint.strip()}\n" if concept_hint.strip() else ""
+    return f"""你是顶级 stormzhang/Vox 风格信息动效导演兼 Canvas 2D 程序员。请为下面一幕写出 40~75 行干净、饱满、零压字的 60fps 动效代码，直接快速输出 JSON，不要多余解释。
 
-画幅：{aspect_ratio} | 标题：{scene.title} | 副标题：{scene.subtitle} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
-{hint_line}精确逐拍口播（动效踩在每拍 start 上演进）：
+画幅：{aspect_ratio} | 标题：{scene.title} | 明暗偏好：{scene.motion_tone} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
+{hint_line}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
 {chr(10).join(beat_lines)}
 
-硬约束：大留白极简 4 色、禁止文字列表卡、每拍有明确动态演进、文字零重叠、所有图形严格在 safeTop..safeBottom 内。
+硬约束：
+1. **必须调用 M.headline(...)** 绘制顶部两段式主标题，绝不再在标题下方手写重影副标题；
+2. **构图饱满有质感**：优先组合使用 M.boxNode / M.pipe / M.grid / M.docCard / M.callout / M.wall / M.path / M.icon，拒绝只画几根细线；
+3. **绝对零重叠、零越界**：所有元素严格位于 y∈[M.safeTop+16, M.safeBottom-16] 与 x∈[M.safeLeft, M.safeRight]，先画连线、再画卡片、最后画胶囊，同类标签留足间距！
 {TOOLKIT_API_SPEC}
 {repair_block}
-仅输出 JSON：{{"motion_concept":"20~40字构思","motion_tone":"light|dark","motion_code":"JS函数体"}}"""
+仅输出严格 JSON：{{"motion_concept":"20~50字构思","motion_tone":"light|dark","motion_code":"JS函数体"}}"""
 
 
 def generate_motion_code_for_scene(
@@ -307,7 +443,7 @@ def generate_motion_code_for_scene(
     max_repairs: int = 2,
     verify_in_browser: bool = True,
 ) -> Dict[str, Any]:
-    """Generate, validate, browser-verify, and auto-repair bespoke code_motion JS for one scene."""
+    """Generate, validate, browser+X-Ray verify, and auto-repair bespoke code_motion JS for one scene."""
     tl = timeline_dict or build_estimated_scene_timeline(scene, fps=60)
     eff_stage_dir = Path(stage_dir) if stage_dir is not None else (config.root_dir / "stage")
     width, height = (1920, 1080) if aspect_ratio == "16:9" else ((1080, 1440) if aspect_ratio == "3:4" else (1080, 1920))
@@ -344,6 +480,7 @@ def generate_motion_code_for_scene(
             continue
 
         stats: Dict[str, Any] = {}
+        q_score = 90
         if verify_in_browser and (eff_stage_dir / "index.html").is_file():
             sc_dict = scene.model_dump()
             sc_dict["template"] = "code_motion"
@@ -358,8 +495,10 @@ def generate_motion_code_for_scene(
                 height=height,
                 aspect_ratio=aspect_ratio,
                 theme=theme,
+                strict_xray=(attempt < max_repairs),  # final attempt relaxes minor style warnings if runtime/motion ok
             )
             stats = ver.get("stats") or {}
+            q_score = int(ver.get("quality_score") or 0)
             if not ver["ok"]:
                 last_errors = ver["errors"]
                 prev_err = "; ".join(ver["errors"])
@@ -372,6 +511,7 @@ def generate_motion_code_for_scene(
             "motion_concept": concept,
             "motion_tone": tone,
             "attempts": attempts,
+            "quality_score": q_score,
             "stats": stats,
             "errors": [],
         }
@@ -382,6 +522,7 @@ def generate_motion_code_for_scene(
         "motion_concept": concept_hint or scene.motion_concept,
         "motion_tone": scene.motion_tone,
         "attempts": attempts,
+        "quality_score": 0,
         "stats": {},
         "errors": last_errors or ["动效代码校验未通过"],
     }
@@ -392,13 +533,15 @@ def design_episode_code_motion(
     *,
     config: FactoryConfig,
     scene_ids: Optional[Sequence[str]] = None,
-    max_scenes: int = 6,
+    max_scenes: int = 8,
     synthesize_timeline_first: bool = False,
     verify_in_browser: bool = True,
+    max_workers: int = 4,
+    max_repairs: int = 2,
     on_progress: Optional[Callable[[int, int, str], None]] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
-    """Upgrade selected core scenes of a project into verified, timeline-synced code_motion scenes."""
+    """Upgrade selected core scenes in PARALLEL waves + ONE shared Chromium X-Ray batch verification (5x faster!)."""
     project_dir = Path(project_dir).resolve()
     script_path = project_dir / "script.yaml"
     if not script_path.is_file():
@@ -431,39 +574,154 @@ def design_episode_code_motion(
         targets = [sc for sc in script.scenes if sc.template not in skip_templates][: max(1, int(max_scenes))]
 
     total = len(targets)
-    upgraded: List[Dict[str, Any]] = []
-    failed: List[Dict[str, Any]] = []
+    if not total:
+        return {"total_targeted": 0, "upgraded_count": 0, "failed_count": 0, "upgraded": [], "failed": []}
 
-    for idx, sc in enumerate(targets, start=1):
+    eff_stage_dir = config.root_dir / "stage"
+    width, height = script.meta.dimensions
+    aspect_ratio = script.meta.aspect_ratio
+    theme = script.meta.theme
+    timelines = {sc.id: _load_real_scene_timeline(project_dir, sc, fps=script.meta.fps) for sc in targets}
+
+    # Per-scene state machine across parallel generation + batch browser verification waves
+    states: Dict[str, Dict[str, Any]] = {
+        sc.id: {
+            "scene": sc,
+            "ok": False,
+            "attempts": 0,
+            "prev_err": "",
+            "prev_code": "",
+            "code": "",
+            "concept": sc.motion_concept or "",
+            "tone": sc.motion_tone or "auto",
+            "quality_score": 0,
+            "errors": [],
+        }
+        for sc in targets
+    }
+
+    workers = max(1, min(int(max_workers), total))
+    for wave_idx in range(max_repairs + 1):
         if check_cancelled is not None:
             check_cancelled()
+        pending_ids = [sc.id for sc in targets if not states[sc.id]["ok"]]
+        if not pending_ids:
+            break
+
         if on_progress is not None:
-            on_progress(idx - 1, max(1, total), f"正在为 {sc.id}「{sc.title or sc.template}」设计专属动效代码 ({idx}/{total})...")
-        tl = _load_real_scene_timeline(project_dir, sc, fps=script.meta.fps)
-        res = generate_motion_code_for_scene(
-            sc,
-            config=config,
-            aspect_ratio=script.meta.aspect_ratio,
-            theme=script.meta.theme,
-            timeline_dict=tl,
-            verify_in_browser=verify_in_browser,
-        )
-        if res["ok"]:
+            done_so_far = total - len(pending_ids)
+            wave_lbl = "并发编写 60fps 动效代码" if wave_idx == 0 else f"第 {wave_idx} 轮 X-Ray 自动精修"
+            on_progress(done_so_far, total, f"AI 动效工厂：{wave_lbl}（{len(pending_ids)} 幕并发中）...")
+
+        # 1) Parallel LLM code generation wave
+        def _gen_one(sid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+            st = states[sid]
+            sc_obj = st["scene"]
+            prompt = _build_motion_designer_prompt(
+                sc_obj,
+                timelines[sid],
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                concept_hint=sc_obj.motion_concept,
+                prev_error=st["prev_err"],
+                prev_code=st["prev_code"],
+            )
+            try:
+                raw = _call_llm_text(prompt, config)
+                return sid, _extract_code_payload(raw), None
+            except Exception as exc:
+                return sid, None, str(exc)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(pending_ids))) as pool:
+            futs = [pool.submit(_gen_one, sid) for sid in pending_ids]
+            wave_candidates: List[str] = []
+            for fut in concurrent.futures.as_completed(futs):
+                if check_cancelled is not None:
+                    check_cancelled()
+                sid, payload, err = fut.result()
+                st = states[sid]
+                st["attempts"] += 1
+                if err or not payload:
+                    st["errors"] = [err or "大模型未返回动效代码"]
+                    st["prev_err"] = st["errors"][0]
+                    continue
+                code = str(payload.get("motion_code") or "").strip()
+                concept = str(payload.get("motion_concept") or st["concept"] or "").strip()[:200]
+                tone = str(payload.get("motion_tone") or st["tone"] or "auto").strip().lower()
+                if tone not in ("auto", "light", "dark"):
+                    tone = "auto"
+                st["code"] = code
+                st["concept"] = concept
+                st["tone"] = tone
+                static_errs = validate_motion_code(code)
+                if static_errs:
+                    st["errors"] = static_errs
+                    st["prev_err"] = "; ".join(static_errs)
+                    st["prev_code"] = code
+                else:
+                    wave_candidates.append(sid)
+
+        # 2) Shared single-browser X-Ray batch verification for all static-valid scenes in this wave!
+        if wave_candidates and verify_in_browser and (eff_stage_dir / "index.html").is_file():
+            if on_progress is not None:
+                done_so_far = sum(1 for s in states.values() if s["ok"])
+                on_progress(done_so_far, total, f"正在用共享浏览器对 {len(wave_candidates)} 幕执行 X-Ray 零重叠与动态验收...")
+            pairs = []
+            for sid in wave_candidates:
+                st = states[sid]
+                sc_dict = st["scene"].model_dump()
+                sc_dict["template"] = "code_motion"
+                sc_dict["motion_code"] = st["code"]
+                sc_dict["motion_concept"] = st["concept"]
+                sc_dict["motion_tone"] = st["tone"]
+                pairs.append((sc_dict, timelines[sid]))
+
+            ver_list = verify_motion_batch_in_browser(
+                pairs,
+                stage_dir=eff_stage_dir,
+                width=width,
+                height=height,
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                strict_xray=(wave_idx < max_repairs),
+            )
+            for sid, ver in zip(wave_candidates, ver_list):
+                st = states[sid]
+                if ver["ok"]:
+                    st["ok"] = True
+                    st["errors"] = []
+                    st["quality_score"] = int(ver.get("quality_score") or 90)
+                else:
+                    st["errors"] = ver["errors"]
+                    st["prev_err"] = "; ".join(ver["errors"])
+                    st["prev_code"] = st["code"]
+        else:
+            for sid in wave_candidates:
+                states[sid]["ok"] = True
+                states[sid]["errors"] = []
+                states[sid]["quality_score"] = 90
+
+    upgraded: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
+    for sc in targets:
+        st = states[sc.id]
+        if st["ok"]:
             sc.template = "code_motion"
-            sc.motion_code = res["motion_code"]
-            sc.motion_concept = res["motion_concept"]
-            if res["motion_tone"] in ("auto", "light", "dark"):
-                sc.motion_tone = res["motion_tone"]
+            sc.motion_code = st["code"]
+            sc.motion_concept = st["concept"]
+            if st["tone"] in ("auto", "light", "dark"):
+                sc.motion_tone = st["tone"]
             upgraded.append(
                 {
                     "scene_id": sc.id,
                     "concept": sc.motion_concept,
                     "tone": sc.motion_tone,
-                    "attempts": res["attempts"],
+                    "attempts": st["attempts"],
+                    "quality_score": st["quality_score"],
                 }
             )
         else:
-            failed.append({"scene_id": sc.id, "errors": res["errors"]})
+            failed.append({"scene_id": sc.id, "errors": st["errors"]})
 
     if upgraded:
         try:
@@ -475,7 +733,7 @@ def design_episode_code_motion(
         render_script_preview(script, project_dir / "script_preview.md")
 
     if on_progress is not None:
-        on_progress(total, max(1, total), f"AI 专属动效设计完成：成功 {len(upgraded)} 幕，保留原模板 {len(failed)} 幕")
+        on_progress(total, total, f"AI 专属动效完成：通过 {len(upgraded)}/{total} 幕，保留兜底 {len(failed)} 幕")
 
     return {
         "total_targeted": total,

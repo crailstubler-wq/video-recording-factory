@@ -105,6 +105,20 @@ class TestCodeMotionPipeline(unittest.TestCase):
         self.assertFalse(res_frz["ok"])
         self.assertTrue(any("动态变化" in e for e in res_frz["errors"]), res_frz)
 
+        # X-Ray telemetry must catch colliding overlapping text pills AND missing M.headline()!
+        overlap_sc = sc.model_dump()
+        overlap_sc["motion_code"] = (
+            'const p = M.clamp(M.spring(M.t - M.beat(0).start, "liquid"), 0, 1);\n'
+            'M.pill(540, 600, "第一段重叠文案", { alpha: p });\n'
+            'M.pill(545, 605, "第二段重叠文案", { alpha: p });\n'
+        )
+        res_ov = verify_motion_code_in_browser(
+            overlap_sc, tl, stage_dir=ROOT / "stage", width=1080, height=1440, aspect_ratio="3:4", theme="editorial-motion"
+        )
+        self.assertFalse(res_ov["ok"])
+        self.assertTrue(any("遮挡碰撞" in e for e in res_ov["errors"]), res_ov)
+        self.assertTrue(any("M.headline" in e for e in res_ov["errors"]), res_ov)
+
     def test_auto_repair_loop_recovers_from_first_attempt_failure_and_web_api_saves(self):
         cfg = FactoryConfig.from_root(ROOT)
         script = VideoScript.model_validate(

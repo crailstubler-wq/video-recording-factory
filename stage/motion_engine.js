@@ -1491,7 +1491,42 @@
       gentle: SPRING_GENTLE,
     };
 
-    return {
+    const telemetry = {
+      usedHeadline: false,
+      drawCount: 0,
+      textBoxes: [],
+      outOfBounds: [],
+    };
+    const recordBox = (kind, label, x1, y1, x2, y2, alpha = 1) => {
+      if (alpha < 0.15) return;
+      telemetry.drawCount += 1;
+      try {
+        const tr = ctx.getTransform();
+        const pts = [
+          new DOMPoint(x1, y1).matrixTransform(tr),
+          new DOMPoint(x2, y1).matrixTransform(tr),
+          new DOMPoint(x1, y2).matrixTransform(tr),
+          new DOMPoint(x2, y2).matrixTransform(tr),
+        ];
+        const rx1 = Math.round(Math.min(...pts.map((p) => p.x)));
+        const ry1 = Math.round(Math.min(...pts.map((p) => p.y)));
+        const rx2 = Math.round(Math.max(...pts.map((p) => p.x)));
+        const ry2 = Math.round(Math.max(...pts.map((p) => p.y)));
+        if (kind === "text" || kind === "pill") {
+          telemetry.textBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
+        }
+        const safeBottomLim = Math.round(H * 0.875);
+        if (kind !== "headline" && (rx1 < 12 || rx2 > W - 12 || ry2 > safeBottomLim || ry1 < 12)) {
+          telemetry.outOfBounds.push({
+            kind,
+            label: String(label || "").slice(0, 22),
+            box: [rx1, ry1, rx2, ry2],
+          });
+        }
+      } catch (_) {}
+    };
+
+    const M = {
       W,
       H,
       cx: W / 2,
@@ -1515,6 +1550,7 @@
       C,
       FONT,
       FONT_NUM,
+      _telemetry: telemetry,
       scene: {
         id: scene.id || "",
         title: scene.title || "",
@@ -1546,8 +1582,10 @@
         ctx.fillRect(0, 0, W, H);
       },
       headline(part1, part2, hOpts) {
+        telemetry.usedHeadline = true;
         const [d1, d2] = part2 === undefined ? splitHeadline(part1 || scene.title) : [part1, part2];
         drawHeadline(ctx, W, H, d1, d2, Object.assign({ dark, localMs, part2StartMs: normBeats[0].start + 220 }, hOpts || {}));
+        recordBox("headline", `${d1}${d2}`, W * 0.06, H * 0.06, W * 0.92, H * 0.16, 1);
       },
       roundRect(x, y, w, h, r, fill, stroke, lw = 2) {
         ctx.save();
@@ -1555,11 +1593,13 @@
         if (fill) { ctx.fillStyle = fill; ctx.fill(); }
         if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
         ctx.restore();
+        telemetry.drawCount += 1;
       },
       card(x, y, w, h, cOpts) {
         const co = cOpts || {};
+        const a = co.alpha !== undefined ? clamp(co.alpha, 0, 1) : 1;
         ctx.save();
-        if (co.alpha !== undefined) ctx.globalAlpha = clamp(co.alpha, 0, 1);
+        ctx.globalAlpha = a;
         ctx.shadowColor = dark ? "rgba(0,0,0,0.42)" : "rgba(25, 22, 18, 0.11)";
         ctx.shadowBlur = co.shadowBlur ?? 36;
         ctx.shadowOffsetY = co.shadowY ?? 14;
@@ -1573,13 +1613,15 @@
           ctx.stroke();
         }
         ctx.restore();
+        recordBox("card", "", x, y, x + w, y + h, a);
       },
       pill(cx, cy, label, pOpts) {
         const po = pOpts || {};
         const txt = String(label || "");
-        const size = po.size ?? 26;
+        const size = Math.max(18, po.size ?? 24);
+        const a = po.alpha !== undefined ? clamp(po.alpha, 0, 1) : 1;
         ctx.save();
-        if (po.alpha !== undefined) ctx.globalAlpha = clamp(po.alpha, 0, 1);
+        ctx.globalAlpha = a;
         ctx.font = `${po.weight ?? 800} ${size}px ${po.num ? FONT_NUM : FONT}`;
         const padX = po.padX ?? 22;
         const bw = Math.max(po.minW ?? 0, ctx.measureText(txt).width + padX * 2);
@@ -1597,35 +1639,46 @@
         ctx.textBaseline = "middle";
         ctx.fillText(txt, cx, cy + 1);
         ctx.restore();
+        recordBox("pill", txt, cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, a);
         return { w: bw, h: bh };
       },
       text(str, x, y, tOpts) {
         const to = tOpts || {};
+        const txt = String(str ?? "");
+        const size = Math.max(18, to.size ?? 28);
+        const a = to.alpha !== undefined ? clamp(to.alpha, 0, 1) : 1;
+        const align = to.align || "left";
+        const baseline = to.baseline || "middle";
         ctx.save();
-        if (to.alpha !== undefined) ctx.globalAlpha = clamp(to.alpha, 0, 1);
+        ctx.globalAlpha = a;
         ctx.fillStyle = to.color || C.ink;
-        ctx.font = `${to.weight ?? 700} ${to.size ?? 30}px ${to.num ? FONT_NUM : FONT}`;
-        ctx.textAlign = to.align || "left";
-        ctx.textBaseline = to.baseline || "middle";
+        ctx.font = `${to.weight ?? 700} ${size}px ${to.num ? FONT_NUM : FONT}`;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        const measuredW = Math.min(to.maxWidth || 9999, ctx.measureText(txt).width);
         if (to.maxWidth) {
-          ctx.fillText(String(str ?? ""), x, y, to.maxWidth);
+          ctx.fillText(txt, x, y, to.maxWidth);
         } else {
-          ctx.fillText(String(str ?? ""), x, y);
+          ctx.fillText(txt, x, y);
         }
         ctx.restore();
+        const x1 = align === "center" ? x - measuredW / 2 : (align === "right" ? x - measuredW : x);
+        const y1 = baseline === "top" ? y : (baseline === "bottom" ? y - size : y - size * 0.52);
+        recordBox("text", txt, x1, y1, x1 + measuredW, y1 + size * 1.04, a);
       },
       strikethrough(x, y, width, progress, color, lw = 5) {
         const p = clamp(progress, 0, 1);
         if (p <= 0.005) return;
         ctx.save();
         ctx.strokeStyle = color || C.accent;
-        ctx.lineWidth = lw;
+        ctx.lineWidth = Math.max(4, lw);
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(x, y);
         ctx.lineTo(x + width * p, y);
         ctx.stroke();
         ctx.restore();
+        telemetry.drawCount += 1;
       },
       path(ptsOrFn, progress, pOpts) {
         const po = pOpts || {};
@@ -1655,16 +1708,17 @@
         }
         ctx.save();
         if (po.alpha !== undefined) ctx.globalAlpha = clamp(po.alpha, 0, 1);
+        const lineW = Math.max(4, po.width ?? 10);
         const tip = traceContinuousPath(ctx, evalPt, p, po.steps || 80);
         if (po.halo) {
           ctx.strokeStyle = po.haloColor || C.bg;
-          ctx.lineWidth = (po.width ?? 10) + 14;
+          ctx.lineWidth = lineW + 14;
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.stroke();
         }
         ctx.strokeStyle = po.color || C.accent;
-        ctx.lineWidth = po.width ?? 10;
+        ctx.lineWidth = lineW;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
         if (po.dashed) {
@@ -1680,19 +1734,24 @@
           ctx.fill();
         }
         ctx.restore();
+        telemetry.drawCount += 1;
         return tip;
       },
       wall(x, y, w, h, label, alpha = 1) {
         drawLockedWall(ctx, x, y, w, h, alpha, label, dark);
+        recordBox("wall", label || "wall", x, y, x + w, y + h, alpha);
       },
       cursor(x, y, scale = 1) {
         drawMouseCursor(ctx, x, y, scale);
+        telemetry.drawCount += 1;
       },
       arrow(x, y, angle, scale = 1, color) {
         drawCursorArrow(ctx, x, y, angle, scale, color || C.ink);
+        telemetry.drawCount += 1;
       },
       icon(name, cx, cy, size = 56, color) {
         drawToolkitIcon(ctx, name, cx, cy, size, color || C.accent, C.bg);
+        telemetry.drawCount += 1;
       },
       ring(cx, cy, r, rOpts) {
         const ro = rOpts || {};
@@ -1702,12 +1761,169 @@
         if (ro.fill) { ctx.fillStyle = ro.fill; ctx.fill(); }
         if (ro.stroke) { ctx.strokeStyle = ro.stroke; ctx.lineWidth = ro.width ?? 3; ctx.stroke(); }
         ctx.restore();
+        telemetry.drawCount += 1;
+      },
+      // --- High-Level Zero-Overlap Editorial Lego Primitives ---
+      boxNode(cx, cy, w, h, bOpts) {
+        const bo = bOpts || {};
+        const a = bo.alpha !== undefined ? clamp(bo.alpha, 0, 1) : 1;
+        if (a <= 0.01) return;
+        const accent = bo.accent || C.slate;
+        const active = bo.active !== false;
+        M.card(cx - w / 2, cy - h / 2, w, h, {
+          radius: bo.radius ?? 20,
+          fill: bo.fill || C.surface,
+          stroke: active ? accent : (dark ? "rgba(242,239,232,0.16)" : "rgba(34,32,30,0.14)"),
+          alpha: a,
+        });
+        const iconY = bo.sub ? cy - h * 0.20 : cy - h * 0.14;
+        if (bo.icon) M.icon(bo.icon, cx, iconY, Math.min(54, h * 0.30), active ? accent : C.muted);
+        if (bo.title) {
+          M.text(bo.title, cx, bo.sub ? cy + h * 0.12 : cy + h * 0.22, {
+            size: Math.round(clamp(h * 0.16, 22, 30)),
+            weight: 800,
+            color: C.ink,
+            align: "center",
+            maxWidth: w - 28,
+            alpha: a,
+          });
+        }
+        if (bo.sub) {
+          M.text(bo.sub, cx, cy + h * 0.33, {
+            size: Math.round(clamp(h * 0.11, 18, 22)),
+            weight: 600,
+            color: bo.subColor || C.muted,
+            align: "center",
+            maxWidth: w - 28,
+            alpha: a,
+          });
+        }
+      },
+      pipe(x, y, w, h, pOpts) {
+        const po = pOpts || {};
+        const a = po.alpha !== undefined ? clamp(po.alpha, 0, 1) : 1;
+        if (a <= 0.01) return;
+        ctx.save();
+        ctx.globalAlpha = a;
+        M.roundRect(x, y, w, h, Math.min(26, h / 2), dark ? "#272522" : "rgba(46,93,120,0.09)", dark ? "rgba(242,239,232,0.22)" : "rgba(46,93,120,0.28)", 2);
+        if (po.capTicks) {
+          ctx.strokeStyle = dark ? "rgba(242,239,232,0.08)" : "rgba(34,32,30,0.08)";
+          ctx.lineWidth = 2;
+          for (let i = 1; i < 10; i++) {
+            const tx = x + (w * i) / 10;
+            ctx.beginPath(); ctx.moveTo(tx, y + 10); ctx.lineTo(tx, y + h - 10); ctx.stroke();
+          }
+        }
+        const count = clamp(Number(po.pulseCount ?? 1), 1, 8);
+        const speed = Math.max(400, Number(po.pulseSpeedMs ?? 1500));
+        const pCol = po.pulseColor || C.slate;
+        for (let k = 0; k < count; k++) {
+          const u = ((localMs / speed) + k / count) % 1;
+          const dx = lerp(x + 26, x + w - 26, u);
+          const dy = y + h / 2;
+          M.ring(dx, dy, Math.min(18, h * 0.25), { fill: pCol === C.accent ? "rgba(212,92,74,0.22)" : "rgba(91,160,199,0.22)" });
+          M.ring(dx, dy, Math.max(6, Math.min(9, h * 0.12)), { fill: pCol });
+        }
+        ctx.restore();
+        if (po.label) {
+          M.text(po.label, x + 16, y - 24, { size: 22, weight: 700, color: C.muted, alpha: a });
+        }
+      },
+      grid(items, gOpts) {
+        const go = gOpts || {};
+        const arr = Array.isArray(items) ? items : [];
+        if (!arr.length) return;
+        const cols = clamp(Number(go.cols || (W > H ? Math.min(arr.length, 3) : Math.min(arr.length, 3))), 1, 4);
+        const rows = Math.ceil(arr.length / cols);
+        const gx = go.x ?? M.safeLeft;
+        const gy = go.y ?? (M.safeTop + 36);
+        const gw = go.w ?? (M.safeRight - M.safeLeft);
+        const gh = go.h ?? Math.min(440, rows * 165);
+        const gap = go.gap ?? 22;
+        const cw = (gw - gap * (cols - 1)) / cols;
+        const ch = (gh - gap * (rows - 1)) / rows;
+        const baseStart = go.startMs ?? normBeats[0].start;
+        const stagger = go.staggerMs ?? 220;
+        const checkStart = go.checkStartMs ?? null;
+        arr.forEach((it, i) => {
+          const r = Math.floor(i / cols), c = i % cols;
+          const x = gx + c * (cw + gap), y = gy + r * (ch + gap);
+          const pop = clamp(spring(localMs - (baseStart + i * stagger), SPRING_BOUNCY), 0, 1);
+          if (pop <= 0.01) return;
+          const ck = checkStart !== null ? clamp(spring(localMs - (checkStart + i * 160), SPRING_BOUNCY), 0, 1) : 0;
+          const title = typeof it === "string" ? it : String(it.title || it.name || "");
+          const sub = typeof it === "object" ? String(it.sub || it.detail || "") : "";
+          const badge = typeof it === "object" ? String(it.badge || "") : "";
+          M.card(x, y + (1 - pop) * 18, cw, ch, {
+            radius: 18,
+            fill: C.surface,
+            stroke: ck > 0.35 ? C.green : (go.stroke || (dark ? "rgba(242,239,232,0.14)" : "rgba(34,32,30,0.12)")),
+            alpha: pop,
+          });
+          M.text(title, x + 20, y + ch * 0.34, { size: Math.round(clamp(ch * 0.21, 22, 28)), weight: 800, color: C.ink, maxWidth: cw - 40, alpha: pop });
+          if (sub) {
+            M.text(sub, x + 20, y + ch * 0.64, { size: Math.round(clamp(ch * 0.14, 18, 21)), weight: 500, color: C.muted, maxWidth: cw - 40, alpha: pop });
+          }
+          if (badge && ck > 0.2) {
+            M.pill(x + cw / 2, y + ch - 24, badge, { bg: "rgba(46,125,91,0.14)", color: C.green, size: 18, h: 30, padX: 14, alpha: ck });
+          }
+        });
+      },
+      docCard(x, y, w, h, dOpts) {
+        const d = dOpts || {};
+        const a = d.alpha !== undefined ? clamp(d.alpha, 0, 1) : 1;
+        if (a <= 0.01) return;
+        M.card(x, y, w, h, { radius: 22, fill: C.surface, alpha: a });
+        const pad = 42;
+        if (d.header) M.text(d.header, x + pad, y + 48, { size: 24, weight: 800, color: C.ink, alpha: a });
+        if (d.meta) M.text(d.meta, x + w - pad, y + 48, { size: 20, weight: 500, color: C.muted, align: "right", alpha: a });
+        ctx.save();
+        ctx.globalAlpha = a * 0.14;
+        ctx.strokeStyle = C.ink;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x + pad, y + 84); ctx.lineTo(x + w - pad, y + 84); ctx.stroke();
+        ctx.restore();
+        if (d.quote) {
+          M.text(d.quote, x + pad, y + 148, { size: 30, weight: 700, color: C.ink, maxWidth: w - pad * 2, alpha: a });
+        }
+        if (d.stampWord) {
+          const sp = clamp(spring(localMs - (d.stampMs ?? normBeats[0].start + 500), SPRING_BOUNCY), 0, 1);
+          if (sp > 0.02) {
+            M.pill(x + pad + 150, y + 224, d.stampWord, { bg: C.accent, color: "#FFFFFF", size: 26, h: 52, alpha: a * sp });
+          }
+        }
+        if (d.summary) {
+          const sm = clamp(spring(localMs - (d.summaryMs ?? normBeats[1]?.start ?? normBeats[0].start + 1200), SPRING_LIQUID), 0, 1);
+          if (sm > 0.02) {
+            M.roundRect(x + pad, y + h - 108, w - pad * 2, 74, 12, C.accentTint);
+            M.text(d.summary, x + w / 2, y + h - 71, { size: 25, weight: 800, color: C.accent, align: "center", maxWidth: w - pad * 2 - 24, alpha: a * sm });
+          }
+        }
+      },
+      callout(y, label, cOpts) {
+        const co = cOpts || {};
+        const a = co.alpha !== undefined ? clamp(co.alpha, 0, 1) : 1;
+        if (a <= 0.01) return;
+        const padX = Math.round(W * 0.08);
+        const bw = W - padX * 2;
+        const bh = co.h ?? 82;
+        M.roundRect(padX, y - bh / 2, bw, bh, 16, co.bg || C.accentTint, co.stroke || C.accent, 2);
+        M.text(label, W / 2, y + 1, {
+          size: co.size ?? 25,
+          weight: 800,
+          color: co.color || C.accent,
+          align: "center",
+          maxWidth: bw - 40,
+          alpha: a,
+        });
       },
     };
+    return M;
   }
 
   function renderCodeMotion(ctx, opts) {
     global.__lastMotionError = null;
+    global.__motionTelemetry = null;
     const rawCode = String(opts.scene?.motion_code || "").trim();
     if (!rawCode) {
       global.__lastMotionError = "empty_motion_code";
@@ -1748,6 +1964,7 @@
       return;
     }
     ctx.restore();
+    global.__motionTelemetry = M._telemetry;
   }
 
   function render(ctx, params) {

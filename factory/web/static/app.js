@@ -1214,7 +1214,7 @@ function renderSceneForm() {
             </select>
           </label>
           <div class="field-stack" style="justify-content:flex-end;">
-            <span>AI 专属动效设计师（60fps 弹簧沙箱）</span>
+            <span>AI 专属动效（60fps 弹簧 + X-Ray 防压字自检）</span>
             <button type="button" class="btn btn-primary btn-sm" id="btn-gen-motion-code">✨ AI 重新生成本幕专属动效</button>
           </div>
         </div>
@@ -3377,9 +3377,9 @@ function initStaticControls() {
     value: "agent",
     compact: true,
     options: [
-      { value: "agent", label: "🤖 制片智能体（先审剧本）" },
+      { value: "agent", label: "🤖 制片智能体（全 AI 定制）" },
       { value: "ai", label: "AI 一步编导" },
-      { value: "rule", label: "免费规则快拆" },
+      { value: "rule", label: "离线规则兜底" },
     ],
     onChange(val) {
       state.unifiedGenMode = val;
