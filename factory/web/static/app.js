@@ -1338,18 +1338,31 @@ function renderSceneForm() {
     `;
   }
 
-  const evidenceList = Array.isArray(sc.evidence) ? sc.evidence : [];
+  const rawEvList = Array.isArray(sc.evidence) ? sc.evidence : [];
+  const seenEv = new Set();
+  const evidenceList = rawEvList.filter((ev) => {
+    const k = `${String(ev?.source || "").trim()}|${String(ev?.section || "").trim()}|${ev?.page ?? ""}`;
+    if (seenEv.has(k)) return false;
+    seenEv.add(k);
+    return true;
+  });
+  const firstSrcName = evidenceList.length
+    ? (String(evidenceList[0]?.source || "").trim().split("/").pop() || "原文")
+    : "";
   const evidenceChipsHtml = evidenceList.length
-    ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
-        ${evidenceList
-          .map((ev) => {
-            const rawSrc = String(ev?.source || "").trim();
-            const baseName = rawSrc ? rawSrc.split("/").pop() : "来源";
-            const pagePart = ev?.page ? ` · 第 ${esc(ev.page)} 页` : ev?.section ? ` · ${esc(ev.section)}` : "";
-            return `<span class="badge" title="${esc(ev?.excerpt || rawSrc)}" style="font-weight:500;">来源：${esc(baseName)}${pagePart}</span>`;
-          })
-          .join("")}
-      </div>`
+    ? `<details class="scene-evidence-details">
+        <summary>依据出处（${evidenceList.length} 处 · ${esc(firstSrcName)}）</summary>
+        <div class="scene-evidence-list">
+          ${evidenceList
+            .map((ev) => {
+              const rawSrc = String(ev?.source || "").trim();
+              const baseName = rawSrc ? rawSrc.split("/").pop() : "来源";
+              const pagePart = ev?.page ? ` · 第 ${esc(ev.page)} 页` : ev?.section ? ` · ${esc(ev.section)}` : "";
+              return `<span class="badge" title="${esc(ev?.excerpt || rawSrc)}" style="font-weight:500;">${esc(baseName)}${pagePart}</span>`;
+            })
+            .join("")}
+        </div>
+      </details>`
     : "";
 
   const activeDiags = (state.project?.scene_diagnostics || {})[sc.id] || [];
@@ -3389,6 +3402,7 @@ function initStaticControls() {
 
   ctrls.polishSplit = createSplitButton($("ctrl-polish-split"), {
     primaryLabel: "AI 润色",
+    align: "left",
     onPrimary: () => runPolish(state.script?.scenes?.[state.activeSceneIdx]?.id || ""),
     items: () => [
       { label: "润色当前页", onSelect: () => runPolish(state.script?.scenes?.[state.activeSceneIdx]?.id || "") },
