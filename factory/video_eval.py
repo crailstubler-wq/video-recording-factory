@@ -512,15 +512,19 @@ def _analyze_snapshot_telemetry(
                     }
                 )
 
-    # 3. Shape/obstacle (`wall` etc.) vs text/pill occlusion
+    # 3. Shape/obstacle (`wall`, `obstacle`, `blocker`, `callout_box` etc.) vs text/pill occlusion
     shape_boxes = [b for b in (telemetry.get("shapeBoxes") or []) if isinstance(b, dict)]
     for si, sb_item in enumerate(shape_boxes):
         sb = _extract_box(sb_item)
         if sb is None:
             continue
+        s_owner = sb_item.get("ownerId")
         skind = str(sb_item.get("kind") or "shape")
         slabel = str(sb_item.get("label") or f"{skind}#{si}")
+        is_callout = skind == "callout_box"
         for ti, tb_item in enumerate(text_boxes):
+            if s_owner and s_owner == tb_item.get("ownerId"):
+                continue
             tb = _extract_box(tb_item)
             if tb is None:
                 continue
@@ -531,12 +535,20 @@ def _analyze_snapshot_telemetry(
             if ratio >= XRAY_SHAPE_CRITICAL_OVERLAP and union_box is not None:
                 findings.append(
                     {
-                        "kind": "shape_text_occlusion",
+                        "kind": "callout_text_occlusion" if is_callout else "shape_text_occlusion",
                         "severity": "blocker",
-                        "key": f"shape_text:{skind}:{slabel}|{tlabel}",
+                        "key": f"{'callout_text' if is_callout else 'shape_text'}:{skind}:{slabel}|{tlabel}",
                         "bbox_xywh": _norm_bbox_xywh(*union_box, w, h),
-                        "evidence": f"移动/前景几何体 {skind}「{slabel}」遮挡文字「{tlabel}」（重叠率 {ratio * 100:.0f}%）",
-                        "action": "将文字/数字置于独立固定层，避免移动图形或审批门越入文字安全区域",
+                        "evidence": (
+                            f"底部结论条 callout_box「{slabel}」遮挡文字「{tlabel}」（重叠率 {ratio * 100:.0f}%）"
+                            if is_callout
+                            else f"移动/前景几何体 {skind}「{slabel}」遮挡文字「{tlabel}」（重叠率 {ratio * 100:.0f}%）"
+                        ),
+                        "action": (
+                            "将主视觉文字收束在 y <= M.stageBottom (72.5%)，避免与 Zone C 底部结论条发生遮挡"
+                            if is_callout
+                            else "将文字/数字置于独立固定层，避免移动图形或审批门越入文字安全区域"
+                        ),
                     }
                 )
             elif ratio >= XRAY_MINOR_OVERLAP and union_box is not None:
@@ -548,6 +560,34 @@ def _analyze_snapshot_telemetry(
                         "bbox_xywh": _norm_bbox_xywh(*union_box, w, h),
                         "evidence": f"几何体 {skind}「{slabel}」与文字「{tlabel}」边缘轻微交叠（{ratio * 100:.0f}%）",
                         "action": "密集抽帧复查该区域是否存在遮挡影响阅读",
+                    }
+                )
+
+    # 3b. Zone C intrusion: when callout_box is present, any non-owned text/pill with y2 > H * 0.742 is a BLOCKER!
+    callout_boxes = [sb for sb in shape_boxes if sb.get("kind") == "callout_box"]
+    if callout_boxes:
+        callout_owner_ids = {sb.get("ownerId") for sb in callout_boxes if sb.get("ownerId")}
+        zone_c_limit = h * 0.742
+        for ti, tb_item in enumerate(text_boxes):
+            t_owner = tb_item.get("ownerId")
+            if t_owner and t_owner in callout_owner_ids:
+                continue
+            tb = _extract_box(tb_item)
+            if tb is None:
+                continue
+            if tb[3] > zone_c_limit:
+                tlabel = str(tb_item.get("label") or f"text#{ti}")
+                findings.append(
+                    {
+                        "kind": "zone_intrusion",
+                        "severity": "blocker",
+                        "key": f"zone_intrusion:{tlabel}",
+                        "bbox_xywh": _norm_bbox_xywh(*tb, w, h),
+                        "evidence": (
+                            f"主视觉文字侵入底部结论条专属区 Zone C，请将主视觉严格收束在 y <= M.stageBottom (72.5%)"
+                            f"（「{tlabel}」底边 y2={tb[3]:.0f} > {zone_c_limit:.0f}）"
+                        ),
+                        "action": "将主视觉元素严格收束在 y <= M.stageBottom (72.5%)，为 Zone C 底部结论条留出专属空间",
                     }
                 )
 

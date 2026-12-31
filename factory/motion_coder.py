@@ -31,8 +31,8 @@ ARCHETYPE_LAYOUT_BLUEPRINTS: Dict[str, str] = {
     "hero_statement": (
         "【强制构图原型：hero_statement（反常识钩子 / 强冲突大字报）】\n"
         "- 严禁使用 M.flowBand / M.grid 等多卡片排排坐横排列表！\n"
-        "- 画面中央只保留 1 个极具张力的超大单一视觉隐喻（大尺寸 M.icon / M.ring / M.path 或定制 Canvas 2D 几何主体）+ 醒目超大反差主词/断言（字号 >= 48px，粗体强对比色）。\n"
-        "- 底部在最后一拍用 M.callout(M.safeBottom - 48, ...) 砸下反转结论，保留干净高级的杂志呼吸留白，绝不堆砌多张普通卡片！"
+        "- 画面中央只保留 1 个极具张力的超大单一视觉隐喻（大尺寸 M.icon / M.ring / M.path 或定制 Canvas 2D 几何主体）+ 醒目超大反差主词/断言（字号 >= 48px，粗体强对比色），严格收束在 Zone B [M.safeTop .. M.stageBottom]。\n"
+        "- 底部在最后一拍用 M.callout(M.zoneCallout.centerY, ...) 砸下反转结论，保留干净高级的杂志呼吸留白，绝不堆砌多张普通卡片！"
     ),
     "stat_impact": (
         "【强制构图原型：stat_impact（核心数据 / 金额 / 指标冲击）】\n"
@@ -58,35 +58,40 @@ ARCHETYPE_LAYOUT_BLUEPRINTS: Dict[str, str] = {
     "radial_summary": (
         "【强制构图原型：radial_summary（全景闭环 / 体系收束）】\n"
         "- 严禁使用 M.flowBand 或扁平横排卡片列表！\n"
-        "- 必须以画面中心为枢纽（M.ring + M.icon + 核心词），通过 M.path 放射连线或环形轨道连接 3~4 个环绕式 M.boxNode / M.pill 节点（或四象限验收刻度），构成完整闭环体系。\n"
-        "- 最后一拍在底部用 M.callout(M.safeBottom - 48, ...) 收束全片核心法则或落地验收标准。"
+        "- 必须以画面中心为枢纽（M.ring + M.icon + 核心词），通过 M.path 放射连线或环形轨道连接 3~4 个环绕式 M.boxNode / M.pill 节点（或四象限验收刻度），严格停在 M.stageBottom 以上，构成完整闭环体系。\n"
+        "- 最后一拍在底部用 M.callout(M.zoneCallout.centerY, ...) 收束全片核心法则或落地验收标准。"
     ),
 }
 
 TOOLKIT_API_SPEC = """仅写 `function render(ctx, M)` 函数体纯 JS（禁 window/document/fetch/eval/setTimeout），画布已自动填底色与细腻纸纹/暗影，60fps 确定性运行。
 工具箱 M：
-- 安全区：M.W, M.H, M.cx, M.cy, M.isWide；主视觉必须完全在 y∈[M.safeTop+12, M.safeBottom-12], x∈[M.safeLeft, M.safeRight]（严禁越过 M.safeBottom 撞字幕！），且必须**撑满安全区 65%–85% 面积**，拒绝把内容挤成细横条或零散小框留大片空白！
+- 四大硬隔离槽位（4-Zone Slot System，绝对红线，越区即判阻断失败）：
+  - `Zone A 标题`（0%–16%，`M.zoneHeadline`）：统一调用 `M.headline(p1, p2)`；
+  - `Zone B 主舞台`（18.5%–72.5%，`y ∈ [M.safeTop, M.stageBottom]`，`M.zoneStage`，`x ∈ [M.safeLeft, M.safeRight]`）：所有主图/卡片/雷达/印章/流程节点必须严格停在 `M.stageBottom` 以上！且主视觉应撑满 Zone B 65%–85% 面积，拒绝挤成细横条或留大片空白！
+  - `Zone C 底部结论条`（74.5%–82.5%，`M.zoneCallout`）：统一调用 `M.callout(M.zoneCallout.centerY, "简短结论")`（引擎自动锁定在 74.5%–82.5%，绝不与主图或字幕打架；若有 callout，主舞台文字严禁越过 74.2% 侵入 Zone C！）
+  - `Zone D 字幕`（`y >= 84%`，`M.zoneSubtitle`）：严禁任何图形或文字侵入！
+  - 坐标便捷属性：M.W, M.H, M.cx, M.cy, M.isWide, M.safeTop(18.5%), M.stageBottom(72.5%), M.safeBottom(83%), M.safeLeft, M.safeRight, M.zoneHeadline, M.zoneStage, M.zoneCallout, M.zoneSubtitle。
 - 字号红线（杂志级清晰可读）：卡片标题 >= 28px，正文/副标 >= 22px，核心超大数字 96–136px，严禁出现 < 20px 的蚂蚁字！
 - 时间：M.t(ms), M.dur, M.p(0..1), M.beat(i)={start,end,dur}, M.activeBeat。
 - 物理：M.spring(ms,"snappy"|"liquid"|"bouncy"|"gentle"), M.norm(t,t0,t1), M.clamp, M.lerp, M.ease, M.expo, M.shake(hitMs), M.wave(periodMs), M.counter(a,b,p,dec)。
 - 4色 M.C：bg, surface, ink, muted, accent(陶土红), accentTint, slate(石板蓝), green(绿), white, dark。
-- 顶级防翻车高阶原语（优先用这些，100% 零重叠、自带阴影与 16:9 / 3:4 自适应）：
+- 顶级防翻车高阶原语（优先用这些，100% 零重叠、自带阴影与 16:9 / 3:4 自适应，默认严格停在 Zone B `M.stageBottom` 以上）：
   - M.headline(p1, p2?) -> **每幕必须调用一次**画顶部两段式大标题；传干净简短两段即可（引擎自动处理间距/分隔点，无需手动拼 `/`；不要再手写主标题或紧贴标题写副标题！）
   - M.heroStat(cx, cy, valueStr, unitStr, captionStr, {badge, sub, accent, w, h, size, alpha}) -> 杂志级超大核心数字视觉焦点卡（108~118px 粗体数字 + 单位胶囊 + 居中结论与副注）
-  - M.flowBand(steps, {y, h, startMs, staggerMs, activeIdx, returnLabel, returnStartMs, alpha}) -> 全宽横向(16:9)/双排(3:4)流程卡片链（steps=[{icon, title, sub, badge, accent, active}]），自动占满 ~55% 安全区高度、自带编号胶囊与脉冲箭头及可选底部回流弧！
-  - M.splitStage(leftCfg, rightCfg, {y, h, centerLabel, centerIcon, leftStartMs, rightStartMs, centerStartMs, alpha}) -> 双栏并排(16:9)/上下分屏(3:4)大对比面板（cfg={title, badge, icon, accent, metric, metricSub, items:[{title, sub, metric}], footer}），自动占满 ~75% 安全区！
+  - M.flowBand(steps, {y, h, startMs, staggerMs, activeIdx, returnLabel, returnStartMs, alpha}) -> 全宽横向(16:9)/双排(3:4)流程卡片链（steps=[{icon, title, sub, badge, accent, active}]），默认严格收束在 Zone B 内、自带编号胶囊与脉冲箭头及可选底部回流弧！
+  - M.splitStage(leftCfg, rightCfg, {y, h, centerLabel, centerIcon, leftStartMs, rightStartMs, centerStartMs, alpha}) -> 双栏并排(16:9)/上下分屏(3:4)大对比面板（cfg={title, badge, icon, accent, metric, metricSub, items:[{title, sub, metric}], footer}），默认严格收束在 Zone B 内！
   - M.boxNode(cx, cy, w, h, {icon, title, sub, accent, active, alpha}) -> 带图标+大标题+副字的精致设备/节点卡片
   - M.pipe(x, y, w, h, {label, pulseCount, pulseSpeedMs, pulseColor, capTicks, alpha}) -> 物理带宽/数据流管道
-  - M.grid(items, {x, y, w, h, cols, startMs, staggerMs, checkStartMs}) -> 自动零重叠网格（items=[{title,sub,badge}]）
+  - M.grid(items, {x, y, w, h, cols, startMs, staggerMs, checkStartMs}) -> 自动零重叠网格（items=[{title,sub,badge}]，默认严格收束在 Zone B 内）
   - M.docCard(x, y, w, h, {header, meta, quote, stampWord, stampMs, summary, summaryMs, alpha}) -> 浮空白卡+红底盖章
-  - M.callout(y, label, {color, bg, stroke, alpha}) -> 底部居中全宽结论/警示条（推荐放 y = M.safeBottom - 48）
+  - M.callout(M.zoneCallout.centerY, label, {color, bg, stroke, alpha}) -> Zone C 专属底部居中全宽结论/警示条（自动锁定在 74.5%–82.5%，传 null 或 M.zoneCallout.centerY 即可）
 - 基础原语：M.card(x,y,w,h,{fill,stroke,radius,alpha}), M.roundRect(x,y,w,h,r,fill,stroke,lw), M.pill(cx,cy,txt,{bg,color,stroke,size,alpha}), M.text(s,x,y,{size,weight,color,align,maxWidth,alpha,num}), M.strikethrough(x,y,w,p), M.path(ptsOrFn,p,{color,width,halo,dashed,dot,alpha}), M.wall(x,y,w,h,lbl,a), M.cursor(x,y,sc), M.arrow(x,y,ang,sc,col), M.icon(name,cx,cy,sz,col)[bank/server/shield/lock/book/coin/chip/globe/user/bolt/code/warning/check/gear/flame/lens/chart/rocket], M.ring(cx,cy,r,{fill,stroke,width})，也可调 ctx 2D 原语画专属图形。
 
 构图规范（16:9 vs 3:4）：
 - 16:9 横屏（M.isWide=true）：充分利用全宽！优先用 M.flowBand（3~5 步横排大卡片链）、M.splitStage（左右双大面板对比）、或左 M.heroStat + 右 M.docCard/M.grid 的黄金双区构图，达到 Vox / stormzhang 级别饱满质感！
 - 3:4 竖屏（M.isWide=false）：纵向节奏分明，M.flowBand 自动双排、M.splitStage 自动上下对比、或上 M.heroStat/M.pipe + 下 M.grid/M.callout。
 
-满分示范（结构干净、饱满、零压字、自适应 3:4 与 16:9）：
+满分示范（结构干净、四槽隔离、饱满、零压字、自适应 3:4 与 16:9）：
 ```js
 const b0 = M.beat(0).start, b1 = M.beat(1).start, b2 = M.beat(2).start;
 M.headline("签名有效", "授权未必真实");
@@ -97,7 +102,7 @@ M.flowBand([
   { icon: "warning", title: "前置篡改", sub: "签名前替换账户", badge: "02", accent: M.C.accent },
   { icon: "lock", title: "合法签名", sub: "加密校验通过", badge: "03", accent: M.C.green }
 ], { startMs: b0, staggerMs: Math.max(260, (b1 - b0) / 2), returnLabel: "绕过外围防线 · 资金直出", returnStartMs: b1, alpha: p0 });
-if (p2 > 0.02) M.callout(M.safeBottom - 48, "核心风险不在传输层，而在签名发生前的业务边界", { alpha: p2 });
+if (p2 > 0.02) M.callout(M.zoneCallout.centerY, "核心风险不在传输层，而在签名发生前的业务边界", { alpha: p2 });
 ```"""
 
 
@@ -373,15 +378,19 @@ def analyze_xray_telemetry_detailed(
     elif minor_text_count:
         score -= 6
 
-    # 3. Foreground shape (wall / moving obstacle) vs text/pill occlusion (CRITICAL >= 15%, MINOR 8%..15%)
+    # 3. Foreground shape (wall / moving obstacle / callout_box) vs text/pill occlusion (CRITICAL >= 15%, MINOR 8%..15%)
     shape_boxes = tel.get("shapeBoxes") or []
     crit_shape_count = 0
     minor_shape_count = 0
     for s in shape_boxes:
+        s_owner = s.get("ownerId")
+        s_kind = str(s.get("kind") or "wall")
         sw = max(1, float(s["x2"]) - float(s["x1"]))
         sh = max(1, float(s["y2"]) - float(s["y1"]))
         area_s = sw * sh
         for t in boxes:
+            if s_owner and s_owner == t.get("ownerId"):
+                continue
             ix1 = max(float(s["x1"]), float(t["x1"]))
             iy1 = max(float(s["y1"]), float(t["y1"]))
             ix2 = min(float(s["x2"]), float(t["x2"]))
@@ -392,19 +401,27 @@ def analyze_xray_telemetry_detailed(
             tw = max(1, float(t["x2"]) - float(t["x1"]))
             th = max(1, float(t["y2"]) - float(t["y1"]))
             area_t = tw * th
-            ratio = inter / max(1.0, min(area_s, area_t))
+            ratio = max(inter / max(1.0, area_t), inter / max(1.0, min(area_s, area_t)))
+            is_callout = s_kind == "callout_box"
             if ratio >= 0.15:
                 if crit_shape_count < 3:
                     critical_findings.append(
                         {
-                            "kind": "shape_text_occlusion",
+                            "kind": "callout_text_occlusion" if is_callout else "shape_text_occlusion",
                             "severity": "critical",
                             "t_ms": t_val,
                             "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
                             "overlap_ratio": round(ratio, 4),
                             "message": (
-                                f"图形遮挡文字/标签（{t_tag}）：{s.get('kind') or 'wall'}「{s.get('label')}」"
-                                f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%，请将数字/文字置于独立安全层并避免几何体侵入"
+                                (
+                                    f"底部结论条遮挡文字/标签（{t_tag}）：callout_box「{s.get('label')}」"
+                                    f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%，请将主视觉严格收束在 y <= M.stageBottom (72.5%)"
+                                )
+                                if is_callout
+                                else (
+                                    f"图形遮挡文字/标签（{t_tag}）：{s_kind}「{s.get('label')}」"
+                                    f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%，请将数字/文字置于独立安全层并避免几何体侵入"
+                                )
                             ),
                         }
                     )
@@ -419,7 +436,7 @@ def analyze_xray_telemetry_detailed(
                             "bbox_xywh": _norm_bbox_xywh(ix1, iy1, ix2, iy2, eff_w, eff_h),
                             "overlap_ratio": round(ratio, 4),
                             "message": (
-                                f"图形边缘轻微触碰文字（{t_tag}）：{s.get('kind') or 'wall'}「{s.get('label')}」"
+                                f"图形边缘轻微触碰文字（{t_tag}）：{s_kind}「{s.get('label')}」"
                                 f"与「{t.get('label')}」重叠 {ratio * 100:.0f}%"
                             ),
                         }
@@ -429,6 +446,37 @@ def analyze_xray_telemetry_detailed(
         score -= 30
     elif minor_shape_count:
         score -= 6
+
+    # 3b. Zone C intrusion: if callout_box is present, any non-owned text/pill with y2 > H * 0.742 is CRITICAL!
+    callout_boxes = [s for s in shape_boxes if isinstance(s, dict) and s.get("kind") == "callout_box"]
+    if callout_boxes:
+        callout_owner_ids = {s.get("ownerId") for s in callout_boxes if s.get("ownerId")}
+        zone_c_limit = eff_h * 0.742
+        zone_intrusion_count = 0
+        for t in boxes:
+            t_owner = t.get("ownerId")
+            if t_owner and t_owner in callout_owner_ids:
+                continue
+            ty2 = float(t["y2"])
+            if ty2 > zone_c_limit:
+                if zone_intrusion_count < 3:
+                    critical_findings.append(
+                        {
+                            "kind": "zone_intrusion",
+                            "severity": "critical",
+                            "t_ms": t_val,
+                            "bbox_xywh": _norm_bbox_xywh(
+                                float(t["x1"]), float(t["y1"]), float(t["x2"]), ty2, eff_w, eff_h
+                            ),
+                            "message": (
+                                f"主视觉文字侵入底部结论条专属区 Zone C，请将主视觉严格收束在 y <= M.stageBottom (72.5%)"
+                                f"（{t_tag}：「{t.get('label')}」y2={ty2:.0f} > {zone_c_limit:.0f}）"
+                            ),
+                        }
+                    )
+                    zone_intrusion_count += 1
+        if zone_intrusion_count:
+            score -= 25
 
     # 4. Decorative card partial edge-clip check (never flag containers fully enclosing their own text!)
     decor_boxes = tel.get("decorBoxes") or []
@@ -656,8 +704,10 @@ def _verify_one_scene_on_page(
             snap_score -= 25
         if any(cf.get("kind") == "text_overlap" for cf in detail["critical_findings"]):
             snap_score -= 30
-        if any(cf.get("kind") == "shape_text_occlusion" for cf in detail["critical_findings"]):
+        if any(cf.get("kind") in ("shape_text_occlusion", "callout_text_occlusion") for cf in detail["critical_findings"]):
             snap_score -= 30
+        if any(cf.get("kind") == "zone_intrusion" for cf in detail["critical_findings"]):
+            snap_score -= 25
         min_score = min(min_score, max(0, snap_score))
 
         if label in ("early", "late"):
@@ -990,6 +1040,31 @@ def _build_motion_designer_prompt(
     archetype_header = f" | 构图原型：{archetype}" if archetype_blueprint else ""
     archetype_block = f"\n{archetype_blueprint}\n" if archetype_blueprint else ""
 
+    budget_block = ""
+    raw_spec = getattr(scene, "motion_spec", None)
+    if isinstance(raw_spec, dict):
+        db = raw_spec.get("density_budget")
+        ba = raw_spec.get("beat_actions")
+        budget_lines: List[str] = []
+        if isinstance(db, dict) and db:
+            parts: List[str] = []
+            if db.get("max_elements") is not None:
+                parts.append(f"同屏核心视觉元素上限 <= {db['max_elements']} 个")
+            if db.get("max_label_chars") is not None:
+                parts.append(f"单个标签/节点文案 <= {db['max_label_chars']} 字")
+            if db.get("max_bullets_per_card") is not None:
+                parts.append(f"每张卡片要点 <= {db['max_bullets_per_card']} 条")
+            if parts:
+                budget_lines.append("- 信息密度预算：" + "；".join(parts) + "（严禁单屏堆砌拥挤标签！）")
+        if isinstance(ba, list):
+            clean_actions = [str(x or "").strip() for x in ba if str(x or "").strip()]
+            if clean_actions:
+                budget_lines.append("- 分拍画面动作契约：")
+                for bi_act, act in enumerate(clean_actions):
+                    budget_lines.append(f"  * Beat {bi_act}: {act}")
+        if budget_lines:
+            budget_block = "\n【本幕密度预算与节拍契约】\n" + "\n".join(budget_lines) + "\n"
+
     if archetype_blueprint:
         layout_hint = (
             "当前为 16:9 横屏（1920x1080）：请严格遵守下方【强制构图原型】充分利用横向大画幅，撑满 65%~85% 安全区，绝不要把内容缩成中间细长窄条或退化为通用卡片列表！"
@@ -1007,14 +1082,14 @@ def _build_motion_designer_prompt(
 
 画幅：{aspect_ratio} | 标题：{scene.title}{archetype_header} | 明暗偏好：{scene.motion_tone} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
 {layout_hint}
-{hint_line}{archetype_block}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
+{hint_line}{archetype_block}{budget_block}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
 {chr(10).join(beat_lines)}
 
 硬约束：
-1. **必须调用 M.headline(p1, p2)** 绘制顶部两段式大标题（传干净简短两段，无需手写 `/` 分隔符，绝不再在标题下方手写重影副标题）；
-2. **构图饱满占满安全区 65%–85%**：优先使用高冲击力杂志原语 M.flowBand / M.splitStage / M.heroStat / M.boxNode / M.pipe / M.grid / M.docCard / M.callout，严禁画散碎小方块或细线留下大片空白；
+1. **必须调用 M.headline(p1, p2)** 绘制顶部 Zone A 两段式大标题（传干净简短两段，无需手写 `/` 分隔符，绝不再在标题下方手写重影副标题）；
+2. **构图饱满占满 Zone B 主舞台 65%–85%**：优先使用高冲击力杂志原语 M.flowBand / M.splitStage / M.heroStat / M.boxNode / M.pipe / M.grid / M.docCard / M.callout，严禁画散碎小方块或细线留下大片空白；
 3. **字号大气易读**：标题 >= 28px、正文 >= 22px、核心数字 96–136px，严禁出现 < 20px 小字；
-4. **绝对零重叠、零越界**：所有元素严格位于 y∈[M.safeTop+12, M.safeBottom-12] 与 x∈[M.safeLeft, M.safeRight]，先画连线、再画卡片、最后画胶囊，同类标签留足间距！
+4. **四区硬隔离、绝对零重叠、零越界**：主舞台元素严格位于 Zone B `y ∈ [M.safeTop, M.stageBottom]`（18.5%–72.5%）与 `x ∈ [M.safeLeft, M.safeRight]`；底部结论条统一用 `M.callout(M.zoneCallout.centerY, ...)` 锁定在 Zone C（74.5%–82.5%）；Zone D（y >= 84%）严禁侵入！
 {TOOLKIT_API_SPEC}
 {repair_issues_block}{repair_block}
 仅输出严格 JSON：{{"motion_concept":"20~50字构思","motion_tone":"light|dark","motion_code":"JS函数体"}}"""

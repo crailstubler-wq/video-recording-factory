@@ -795,6 +795,7 @@ def _project_fingerprint(pdir: Path) -> str:
             _stat_sig(pdir / "output" / "qa_report.json"),
             _stat_sig(pdir / "output" / "eval_report.json"),
             _stat_sig(pdir / "work" / "eval_repair_history.json"),
+            _stat_sig(pdir / "work" / "harness_history.json"),
             _stat_sig(pdir / "output" / "cards_pack.zip"),
             _stat_sig(pdir / "work" / "cards_delivery.json"),
             _stat_sig(pdir / "work" / "stage_state.json"),
@@ -1116,7 +1117,7 @@ def create_app(
     def _active_director_task(slug: str) -> Optional[dict]:
         if not jobs.is_slug_active(slug):
             return None
-        active_kinds = ("ai_director", "eval_repair")
+        active_kinds = ("ai_director", "eval_repair", "harness_run")
         candidates: List[dict] = []
         cond = getattr(jobs, "_cond", None)
         live_jobs = getattr(jobs, "_jobs", None)
@@ -1365,6 +1366,13 @@ def create_app(
             eval_repair_history_data = list(load_repair_history(pdir))[-5:]
         except Exception:
             eval_repair_history_data = []
+        harness_history_data: List[Dict[str, Any]] = []
+        try:
+            from factory.harness import load_harness_history
+
+            harness_history_data = list(load_harness_history(pdir))[-3:]
+        except Exception:
+            harness_history_data = []
 
         return {
             "slug": slug,
@@ -1391,6 +1399,7 @@ def create_app(
             "qa_report": qa_report,
             "eval_report": eval_report_data,
             "eval_repair_history": eval_repair_history_data,
+            "harness_history": harness_history_data,
             "visual_critic": visual_critic_data,
             "series": series_data,
             "preflight": preflight,
@@ -2769,6 +2778,170 @@ def create_app(
         )
         _log_api("INFO", "director_plan", f"已确认策划案并生成 {result['upgraded_count']}/{result['scene_count']} 幕 60fps 动效", project=slug, t0=t0)
         return jsonify({"result": result, "project": _project_detail(pdir)})
+
+    @app.post("/api/projects/<slug>/harness-run")
+    def api_harness_run(slug: str):
+        t0 = time.monotonic()
+        pdir = _project_dir(slug, must_exist=True)
+        if jobs.is_slug_active(slug):
+            return (
+                jsonify(
+                    {
+                        "error": f"项目 '{slug}' 正在执行其他制片任务，请等待当前任务完成（可在制片队列查看进度）"
+                    }
+                ),
+                409,
+            )
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须为 JSON 对象")
+
+        brief = str(body.get("brief") or "").strip()
+        aspect_ratio = str(body.get("aspect_ratio") or "").strip() or None
+        theme = str(body.get("theme") or "").strip() or None
+        raw_fps = body.get("fps")
+        fps_val: Optional[int] = None
+        if raw_fps is not None and str(raw_fps).strip() != "":
+            try:
+                fps_val = int(raw_fps)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("fps 必须为整数") from exc
+        raw_td = body.get("target_duration_sec")
+        target_dur: Optional[int] = None
+        if raw_td is not None and str(raw_td).strip() != "":
+            try:
+                target_dur = int(raw_td)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("target_duration_sec 必须为整数秒") from exc
+        tts_profile = str(body.get("tts_profile") or "").strip()
+        bgm = str(body.get("bgm")).strip() if body.get("bgm") is not None else None
+        raw_bgm_vol = body.get("bgm_volume")
+        bgm_vol: Optional[float] = None
+        if raw_bgm_vol is not None and str(raw_bgm_vol).strip() != "":
+            try:
+                bgm_vol = float(raw_bgm_vol)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("bgm_volume 必须为数值") from exc
+        sfx = None if "sfx" not in body or body.get("sfx") is None else _is_truthy(body.get("sfx"))
+        reuse_plan = _is_truthy(body.get("reuse_existing_plan"))
+        skip_clean = True if "skip_clean" not in body or body.get("skip_clean") is None else _is_truthy(body.get("skip_clean"))
+        enable_vlm_review = True if "enable_vlm_review" not in body else _is_truthy(body.get("enable_vlm_review"))
+        enable_eval_vlm = True if "enable_eval_vlm" not in body else _is_truthy(body.get("enable_eval_vlm"))
+        enable_eval_asr = True if "enable_eval_asr" not in body else _is_truthy(body.get("enable_eval_asr"))
+        try:
+            raw_max_heal = body.get("max_auto_heal_rounds", 1)
+            max_heal = max(0, min(2, int(raw_max_heal)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_auto_heal_rounds 必须为整数（0~2）") from exc
+        sync_mode = _is_truthy(body.get("sync")) or _is_truthy(request.args.get("sync"))
+
+        from factory.harness import run_production_harness
+
+        cfg = _cfg()
+        if sync_mode:
+            result = run_production_harness(
+                pdir,
+                config=cfg,
+                brief=brief,
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                fps=fps_val,
+                target_duration_sec=target_dur,
+                tts_profile=tts_profile,
+                bgm=bgm,
+                bgm_volume=bgm_vol,
+                sfx=sfx,
+                reuse_existing_plan=reuse_plan,
+                skip_clean=skip_clean,
+                enable_vlm_review=enable_vlm_review,
+                enable_eval_vlm=enable_eval_vlm,
+                enable_eval_asr=enable_eval_asr,
+                max_auto_heal_rounds=max_heal,
+            )
+            _log_api(
+                "INFO",
+                "harness",
+                f"Harness 全自动制片完成：状态={result.get('deliverable_status')} · 耗时={result.get('total_duration_s')}s · 自愈={len(result.get('auto_healed_scenes') or [])}幕",
+                project=slug,
+                t0=t0,
+                detail={
+                    "deliverable_status": result.get("deliverable_status"),
+                    "auto_heal_triggered": result.get("auto_heal_triggered"),
+                    "auto_healed_scenes": result.get("auto_healed_scenes"),
+                    "preserved_scenes": result.get("preserved_scenes"),
+                    "ppt_preserved": result.get("ppt_preserved"),
+                },
+            )
+            return jsonify({**result, "project": _project_detail(pdir)}), 200
+
+        def _worker(emit_progress, check_cancel):
+            def _on_prog(cur: int, tot: int, msg: str) -> None:
+                pct = max(2, min(99, int(round((cur / max(1, tot)) * 100))))
+                if pct < 15:
+                    stage_step, stage_label = 1, "Harness · 6版型策划"
+                elif pct < 55:
+                    stage_step, stage_label = 2, "Harness · 60fps动效与Omni审图"
+                elif pct < 78:
+                    stage_step, stage_label = 3, "Harness · 录制合片与QA"
+                elif pct < 88:
+                    stage_step, stage_label = 4, "Harness · 独立6维评审"
+                else:
+                    stage_step, stage_label = 5, "Harness · 自动自愈与复验"
+                emit_progress(pct, stage_label, msg, step=stage_step)
+
+            res = run_production_harness(
+                pdir,
+                config=cfg,
+                brief=brief,
+                aspect_ratio=aspect_ratio,
+                theme=theme,
+                fps=fps_val,
+                target_duration_sec=target_dur,
+                tts_profile=tts_profile,
+                bgm=bgm,
+                bgm_volume=bgm_vol,
+                sfx=sfx,
+                reuse_existing_plan=reuse_plan,
+                skip_clean=skip_clean,
+                enable_vlm_review=enable_vlm_review,
+                enable_eval_vlm=enable_eval_vlm,
+                enable_eval_asr=enable_eval_asr,
+                max_auto_heal_rounds=max_heal,
+                on_progress=_on_prog,
+                check_cancelled=check_cancel,
+            )
+            emit_progress(
+                100,
+                "Harness 制片完成",
+                f"Harness 全自动制片完成：{res.get('deliverable_status') or '-'}（耗时 {res.get('total_duration_s', 0)}s · 自愈 {len(res.get('auto_healed_scenes') or [])} 幕）",
+                step=5,
+            )
+            return res
+
+        task = jobs.submit_task(
+            "harness_run",
+            slug,
+            f"Harness 全自动制片 · {slug}",
+            _worker,
+            project_dir=pdir,
+            total_steps=5,
+        )
+        _log_api(
+            "INFO",
+            "harness",
+            f"已提交 Harness 全自动制片任务（reuse_plan={reuse_plan}, max_heal={max_heal}）",
+            project=slug,
+            job_id=task.get("id", ""),
+            t0=t0,
+        )
+        return jsonify(task), 202
+
+    @app.get("/api/projects/<slug>/harness-history")
+    def api_harness_history(slug: str):
+        pdir = _project_dir(slug, must_exist=True)
+        from factory.harness import load_harness_history
+
+        return jsonify({"history": load_harness_history(pdir)})
 
     @app.post("/api/projects/<slug>/ingest-ppt")
     def api_ingest_ppt(slug: str):

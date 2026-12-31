@@ -345,6 +345,76 @@ def cmd_eval_bench(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     return 0
 
 
+def cmd_harness(args: argparse.Namespace, cfg: FactoryConfig) -> int:
+    from factory.harness import run_production_harness
+
+    proj = Path(args.project).resolve()
+
+    def _on_progress(cur: int, tot: int, msg: str) -> None:
+        if not args.json:
+            pct = int(round((cur / max(1, tot)) * 100))
+            print(f"[{pct:3d}%] {msg}", flush=True)
+
+    result = run_production_harness(
+        proj,
+        config=cfg,
+        brief=args.brief or "",
+        aspect_ratio=args.aspect or None,
+        theme=args.theme or None,
+        fps=args.fps,
+        tts_profile=args.tts or "",
+        reuse_existing_plan=bool(args.reuse_plan),
+        skip_clean=(not bool(args.include_clean)),
+        enable_vlm_review=(not bool(args.no_vlm)),
+        enable_eval_vlm=(not bool(args.no_vlm)),
+        enable_eval_asr=(not bool(args.no_asr)),
+        max_auto_heal_rounds=max(0, int(args.max_heal)),
+        on_progress=_on_progress,
+    )
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        status = result.get("deliverable_status") or "-"
+        blocking = bool(result.get("has_blocking_failure"))
+        total_s = float(result.get("total_duration_s") or 0.0)
+        ppt_tag = " | 原画PPT保真保护" if result.get("ppt_preserved") else ""
+        print(
+            f"[HARNESS] 状态: {status} | P0阻断: {'是' if blocking else '否'} | "
+            f"总耗时: {total_s:.1f}s | 分镜: {result.get('scene_count', 0)} 幕{ppt_tag}"
+        )
+        timings = result.get("stages_timing_s") or {}
+        if isinstance(timings, dict) and timings:
+            parts = [f"{k}={float(v):.1f}s" for k, v in timings.items()]
+            print(f"  - 阶段耗时: {', '.join(parts)}")
+        archs = result.get("archetypes") or []
+        if archs:
+            print(f"  - 视觉版型: {' -> '.join(str(a) for a in archs)}")
+        healed = result.get("auto_healed_scenes") or []
+        preserved = result.get("preserved_scenes") or []
+        resolved = result.get("resolved_issue_ids") or []
+        remaining = result.get("remaining_issue_ids") or []
+        print(
+            f"  - 自动自愈: {'已触发' if result.get('auto_heal_triggered') else '无需自愈'} | "
+            f"自愈幕: {', '.join(healed) if healed else '无'} | "
+            f"保留缓存: {len(preserved)} 幕"
+        )
+        if resolved or remaining:
+            print(
+                f"  - 自愈问题: 已解决={', '.join(resolved) if resolved else '无'} | "
+                f"待复核={', '.join(remaining) if remaining else '无'}"
+            )
+        dims = result.get("dimensions_summary") or {}
+        if isinstance(dims, dict) and dims:
+            print("  - 6 维最终评分:")
+            for dim_id, d in dims.items():
+                label = d.get("label") or dim_id
+                print(f"      * {label}: {d.get('score_1_to_5', '-')}/5 [{d.get('status', '-')}]")
+        print(f"  - 成品 MP4: {result.get('mp4_path') or '-'}")
+
+    return 0 if not result.get("has_blocking_failure") else 1
+
+
 def cmd_ui(args: argparse.Namespace, cfg: FactoryConfig) -> int:
     import threading
     import webbrowser
@@ -453,6 +523,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--pilot-dir", default="", help="可选历史试点 evidence 目录路径")
     p_bench.add_argument("--output", default="", help="将结果 JSON 保存到指定路径")
 
+    p_harness = sub.add_parser("harness", help="端到端全自动制片编排（策划 → 60fps动效+审图 → 录制合片 → 独立评审与自愈）")
+    p_harness.add_argument("project", help="项目目录")
+    p_harness.add_argument("--brief", default="", help="讲解侧重点（可选，覆盖 launch_config.focus_brief）")
+    p_harness.add_argument("--aspect", choices=["16:9", "9:16", "3:4"], default="", help="画幅比例覆盖")
+    p_harness.add_argument("--theme", default="", help="视觉风格主题覆盖（如 editorial-motion）")
+    p_harness.add_argument("--fps", type=int, default=None, help="帧率覆盖（如 60 或 30）")
+    p_harness.add_argument("--tts", default="", help="配音档位或音色键（如 draft | pro | volc:... | qwen:...）")
+    p_harness.add_argument("--reuse-plan", action="store_true", help="如已有 work/director_plan.json 则直接复用")
+    p_harness.add_argument("--no-vlm", action="store_true", help="关闭生成期与评审期 VLM 多模态视觉复核")
+    p_harness.add_argument("--no-asr", action="store_true", help="关闭评审期 ASR 独立听审转写核查")
+    p_harness.add_argument("--max-heal", type=int, default=1, help="最大自动自愈轮数（默认 1，设为 0 关闭自愈）")
+    p_harness.add_argument("--include-clean", action="store_true", help="同时渲染无字幕纯净版 MP4（默认跳过以提速）")
+    p_harness.add_argument("--json", action="store_true", help="输出完整 Harness 汇总 JSON")
+
     p_ui = sub.add_parser("ui", help="启动本地 Web 可视化工作台")
     p_ui.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机 127.0.0.1）")
     p_ui.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
@@ -483,6 +567,7 @@ def main(argv: list[str] | None = None) -> int:
         "eval": cmd_eval,
         "eval-repair": cmd_eval_repair,
         "eval-bench": cmd_eval_bench,
+        "harness": cmd_harness,
         "ui": cmd_ui,
         "service": cmd_service,
     }

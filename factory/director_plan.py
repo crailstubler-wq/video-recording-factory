@@ -63,6 +63,46 @@ VISUAL_ARCHETYPE_RULES: Dict[str, Dict[str, str]] = {
     },
 }
 
+ARCHETYPE_DENSITY_BUDGETS: Dict[str, Dict[str, int]] = {
+    "hero_statement": {"max_elements": 2, "max_label_chars": 10, "max_bullets_per_card": 2},
+    "stat_impact": {"max_elements": 3, "max_label_chars": 12, "max_bullets_per_card": 3},
+    "flow_mechanism": {"max_elements": 5, "max_label_chars": 8, "max_bullets_per_card": 1},
+    "split_contrast": {"max_elements": 2, "max_label_chars": 10, "max_bullets_per_card": 3},
+    "evidence_quote": {"max_elements": 4, "max_label_chars": 10, "max_bullets_per_card": 2},
+    "radial_summary": {"max_elements": 5, "max_label_chars": 8, "max_bullets_per_card": 1},
+}
+
+
+def _sanitize_beat_actions(raw_actions: Any, lines: Sequence[str]) -> List[str]:
+    """Sanitize optional beat_actions or derive concise default visual transitions from spoken_lines."""
+    cleaned: List[str] = []
+    if isinstance(raw_actions, list):
+        for act in raw_actions:
+            s = str(act or "").strip()
+            if s:
+                cleaned.append(s[:60])
+    elif isinstance(raw_actions, str) and raw_actions.strip():
+        cleaned = [x.strip()[:60] for x in raw_actions.splitlines() if x.strip()]
+
+    if cleaned:
+        return cleaned[:8]
+
+    strip_punct = " \t\r\n。！？，、；：.,!?;:—-–·"
+    clause_re = re.compile(r"[，,：:；;。！？!?—–]+")
+    derived: List[str] = []
+    total = len(lines)
+    for idx, ln in enumerate(lines[:8]):
+        s = str(ln or "").strip(strip_punct)
+        clauses = [c.strip(strip_punct) for c in clause_re.split(s) if c.strip(strip_punct)]
+        cue = (clauses[0] if clauses else s)[:16] or f"第{idx + 1}拍要点"
+        if idx == 0:
+            derived.append(f"主视觉登场：{cue}")
+        elif total >= 2 and idx == total - 1:
+            derived.append(f"底部结论收束：{cue}")
+        else:
+            derived.append(f"动态推进演进：{cue}")
+    return derived or ["主视觉登场并动态演进"]
+
 _ARCHETYPE_STAT_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:%|％|亿|万|倍|美元|元|Mbps|Gbps|KB|MB|GB|ms|秒|分钟|小时|天|年|次|个)"
 )
@@ -268,6 +308,9 @@ def sanitize_director_plan(
         ev = _sanitize_evidence(item.get("evidence"), valid_sources) if valid_sources is not None else (
             item.get("evidence") if isinstance(item.get("evidence"), list) else []
         )
+        capped_lines = lines[:8]
+        density_budget = dict(ARCHETYPE_DENSITY_BUDGETS[arch])
+        beat_actions = _sanitize_beat_actions(item.get("beat_actions"), capped_lines)
         cleaned_scenes.append(
             {
                 "id": sid,
@@ -275,7 +318,9 @@ def sanitize_director_plan(
                 "motion_tone": tone,
                 "visual_archetype": arch,
                 "visual_metaphor": metaphor,
-                "spoken_lines": lines[:8],
+                "density_budget": density_budget,
+                "beat_actions": beat_actions,
+                "spoken_lines": capped_lines,
                 "evidence": ev,
             }
         )
@@ -383,7 +428,7 @@ def generate_director_plan(
 {archetype_spec_lines}
    - 选型硬准则：反常识钩子 -> `hero_statement`；核心大数字/金额/指标 -> `stat_impact`；多步业务链路/技术机制 -> `flow_mechanism`；强烈对比/双轨对照 -> `split_contrast`；政策/报告/案例原文剖析 -> `evidence_quote`；收尾体系/全景闭环 -> `radial_summary`。
    - **HARD RULE（绝对红线）**：相邻两幕绝对禁止使用相同的 `visual_archetype`！严禁连续多幕套用同一种卡片排布！
-3. **每幕专属视觉隐喻（严禁套话、严禁列表卡片）**：`visual_metaphor` 必须具体写出这一幕画什么物体、怎么动、怎么随口播变化（例如“上半区防火墙双粗管数据洪流 vs 下半区网闸机械摆渡开关左右交替通断”“千兆粗管道里飘过一粒 0.002% 蓝色脉冲点”）。
+3. **每幕专属视觉隐喻与分拍动作（严禁套话、严禁列表卡片）**：`visual_metaphor` 必须具体写出这一幕画什么物体、怎么动、怎么随口播变化（例如“上半区防火墙双粗管数据洪流 vs 下半区网闸机械摆渡开关左右交替通断”“千兆粗管道里飘过一粒 0.002% 蓝色脉冲点”）；可选填 `beat_actions` 数组（与 `spoken_lines` 一一对应的简短画面动作，每拍 10~24 字）。
 4. **明暗情绪节奏**：整体以 `light`（暖石纸底）为主，在数据冲击、危机转折或收尾闭环安排 1~2 幕 `dark`（炭黑暗场）。
 5. **口播自然简短**：每幕 `spoken_lines` 放 3~4 句口语短句，每句 12~24 汉字，全部事实数据严格忠于原文。
 
@@ -400,6 +445,7 @@ def generate_director_plan(
       "motion_tone": "light 或 dark",
       "visual_archetype": "hero_statement | stat_impact | flow_mechanism | split_contrast | evidence_quote | radial_summary",
       "visual_metaphor": "35~90字具体描述本幕定制画面与动态演进过程",
+      "beat_actions": ["第1拍简短画面动作", "第2拍简短画面动作", "第3拍简短画面动作"],
       "spoken_lines": ["第1句口播短句。", "第2句口播短句。", "第3句口播短句。"],
       "evidence": [{{"source": "{next(iter(sorted(valid_sources)))}", "section": "章节", "excerpt": "简短原文依据"}}]
     }}
@@ -582,6 +628,11 @@ def commit_director_plan(
         ]
         arch = str(sc.get("visual_archetype") or "").strip().lower()
         motion_variant = arch if arch in VISUAL_ARCHETYPES else "bridge_flow"
+        eff_budget = dict(
+            sc.get("density_budget")
+            or ARCHETYPE_DENSITY_BUDGETS.get(arch, ARCHETYPE_DENSITY_BUDGETS["flow_mechanism"])
+        )
+        eff_actions = list(sc.get("beat_actions") or _sanitize_beat_actions(None, sc["spoken_lines"]))
         script_scenes.append(
             {
                 "id": sc["id"],
@@ -590,6 +641,11 @@ def commit_director_plan(
                 "motion_tone": sc["motion_tone"],
                 "motion_variant": motion_variant,
                 "motion_concept": sc["visual_metaphor"],
+                "motion_spec": {
+                    "visual_archetype": sc["visual_archetype"],
+                    "density_budget": eff_budget,
+                    "beat_actions": eff_actions,
+                },
                 "items": _build_skeleton_items(sc),
                 "evidence": sc.get("evidence") or [],
                 "beats": beats,

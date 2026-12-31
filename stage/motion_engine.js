@@ -1632,7 +1632,8 @@
         }
       } catch (_) {}
     };
-    const recordBox = (kind, label, x1, y1, x2, y2, alpha = 1) => {
+    let calloutSeq = 0;
+    const recordBox = (kind, label, x1, y1, x2, y2, alpha = 1, ownerId = null) => {
       if (alpha < 0.15) return;
       telemetry.drawCount += 1;
       try {
@@ -1647,12 +1648,14 @@
         const ry1 = Math.round(Math.min(...pts.map((p) => p.y)));
         const rx2 = Math.round(Math.max(...pts.map((p) => p.x)));
         const ry2 = Math.round(Math.max(...pts.map((p) => p.y)));
+        const entry = { kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 };
+        if (ownerId) entry.ownerId = ownerId;
         if (kind === "text" || kind === "pill") {
-          telemetry.textBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
-        } else if (kind === "wall" || kind === "obstacle" || kind === "blocker") {
-          telemetry.shapeBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
+          telemetry.textBoxes.push(entry);
+        } else if (kind === "wall" || kind === "obstacle" || kind === "blocker" || kind === "callout_box") {
+          telemetry.shapeBoxes.push(entry);
         } else if (kind === "card") {
-          telemetry.decorBoxes.push({ kind, label: String(label || "").slice(0, 26), x1: rx1, y1: ry1, x2: rx2, y2: ry2 });
+          telemetry.decorBoxes.push(entry);
         }
         if (kind !== "headline") {
           const cx1 = clamp(rx1, 0, W), cy1 = clamp(ry1, 0, H);
@@ -1678,14 +1681,23 @@
     };
 
     const isWide = W > H;
+    const zoneHeadline = { top: 0, bottom: Math.round(H * 0.16) };
+    const zoneStage = { top: Math.round(H * 0.185), bottom: Math.round(H * 0.725), height: Math.round(H * 0.54) };
+    const zoneCallout = { top: Math.round(H * 0.745), bottom: Math.round(H * 0.825), centerY: Math.round(H * 0.785) };
+    const zoneSubtitle = { top: Math.round(H * 0.84), bottom: H };
     const M = {
       W,
       H,
       cx: W / 2,
       cy: H / 2,
       isWide,
-      safeTop: Math.round(H * 0.19),
-      safeBottom: Math.round(H * 0.84),
+      zoneHeadline,
+      zoneStage,
+      zoneCallout,
+      zoneSubtitle,
+      safeTop: Math.round(H * 0.185),
+      stageBottom: Math.round(H * 0.725),
+      safeBottom: Math.round(H * 0.83),
       safeLeft: Math.round(W * 0.08),
       safeRight: Math.round(W * 0.92),
       t: localMs,
@@ -1804,7 +1816,7 @@
         ctx.textBaseline = "middle";
         ctx.fillText(txt, cx, cy + 1);
         ctx.restore();
-        recordBox("pill", txt, cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, a);
+        recordBox("pill", txt, cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2, a, po.ownerId || null);
         return { w: bw, h: bh };
       },
       text(str, x, y, tOpts) {
@@ -1831,7 +1843,7 @@
         ctx.restore();
         const x1 = align === "center" ? x - measuredW / 2 : (align === "right" ? x - measuredW : x);
         const y1 = baseline === "top" ? y : (baseline === "bottom" ? y - size : y - size * 0.52);
-        recordBox("text", txt, x1, y1, x1 + measuredW, y1 + size * 1.04, a);
+        recordBox("text", txt, x1, y1, x1 + measuredW, y1 + size * 1.04, a, to.ownerId || null);
       },
       strikethrough(x, y, width, progress, color, lw = 5) {
         const p = clamp(progress, 0, 1);
@@ -2039,10 +2051,10 @@
         const cols = clamp(Number(go.cols || Math.min(arr.length, 3)), 1, 4);
         const rows = Math.ceil(arr.length / cols);
         const gx = go.x ?? M.safeLeft;
-        const gy = go.y ?? (M.safeTop + 32);
+        const gy = go.y ?? (M.safeTop + 20);
         const gw = go.w ?? (M.safeRight - M.safeLeft);
-        const maxAvailH = Math.max(180, M.safeBottom - gy - 20);
-        const gh = go.h ?? Math.min(maxAvailH, rows * (isWide ? 220 : 190));
+        const maxAvailH = Math.max(160, M.stageBottom - gy - 10);
+        const gh = Math.min(maxAvailH, go.h ?? Math.min(maxAvailH, rows * (isWide ? 220 : 190)));
         const gap = go.gap ?? (isWide ? 26 : 22);
         const cw = (gw - gap * (cols - 1)) / cols;
         const ch = (gh - gap * (rows - 1)) / rows;
@@ -2113,16 +2125,24 @@
         if (a <= 0.01) return;
         const padX = Math.round(W * 0.08);
         const bw = W - padX * 2;
-        const bh = co.h ?? (isWide ? 88 : 82);
-        M.roundRect(padX, y - bh / 2, bw, bh, 18, co.bg || C.accentTint, co.stroke || C.accent, 2.5);
-        recordBox("card", label || "callout", padX, y - bh / 2, padX + bw, y + bh / 2, a);
-        M.text(label, W / 2, y + 1, {
+        const zoneCH = Math.max(48, zoneCallout.bottom - zoneCallout.top);
+        const reqH = co.h ?? (isWide ? 78 : 82);
+        const bh = Math.min(reqH, zoneCH);
+        const minCy = zoneCallout.top + bh / 2;
+        const maxCy = zoneCallout.bottom - bh / 2;
+        const rawY = (y === null || y === undefined || !Number.isFinite(Number(y))) ? zoneCallout.centerY : Number(y);
+        const cy = clamp(rawY, minCy, maxCy);
+        const ownerId = `callout_${++calloutSeq}`;
+        M.roundRect(padX, cy - bh / 2, bw, bh, 18, co.bg || C.accentTint, co.stroke || C.accent, 2.5);
+        recordBox("callout_box", label || "callout", padX, cy - bh / 2, padX + bw, cy + bh / 2, a, ownerId);
+        M.text(label, W / 2, cy + 1, {
           size: co.size ?? (isWide ? 28 : 25),
           weight: 800,
           color: co.color || C.accent,
           align: "center",
           maxWidth: bw - 48,
           alpha: a,
+          ownerId,
         });
       },
       // --- 3 High-Impact Stormzhang/Vox Editorial Primitives ---
@@ -2254,10 +2274,14 @@
         const n = arr.length;
         const bx = fo.x ?? M.safeLeft;
         const bw = fo.w ?? (M.safeRight - M.safeLeft);
-        const safeH = M.safeBottom - M.safeTop;
+        const stageH = Math.max(200, M.stageBottom - M.safeTop);
         const hasReturn = Boolean(fo.returnLabel);
-        const bh = Math.round(fo.h ?? safeH * (hasReturn ? 0.52 : 0.58));
-        const by = Math.round(fo.y ?? (M.safeTop + (safeH - bh) * (hasReturn ? 0.30 : 0.44)));
+        const returnReserve = hasReturn ? 88 : 12;
+        const availCardH = Math.max(180, stageH - returnReserve);
+        const defaultBh = Math.round(stageH * (hasReturn ? (isWide ? 0.68 : 0.72) : 0.74));
+        const by = Math.round(fo.y ?? (M.safeTop + Math.max(8, (availCardH - Math.min(fo.h ?? defaultBh, availCardH)) * (hasReturn ? 0.40 : 0.46))));
+        const maxCardH = Math.max(160, M.stageBottom - by - returnReserve);
+        const bh = Math.min(maxCardH, Math.round(fo.h ?? defaultBh));
 
         const startMs = fo.startMs ?? normBeats[0].start;
         const staggerMs = fo.staggerMs ?? 260;
@@ -2430,7 +2454,7 @@
           }
         });
 
-        // Optional bottom return arc (always clamped inside safeBottom!)
+        // Optional bottom return arc (always clamped inside M.stageBottom so it never intrudes into Zone C!)
         if (hasReturn && n >= 2) {
           const retStart = fo.returnStartMs ?? (startMs + n * staggerMs + 120);
           const retP = clamp(spring(localMs - retStart, SPRING_LIQUID), 0, 1) * baseA;
@@ -2441,7 +2465,7 @@
             const sy = rLast.y + rLast.h + 10;
             const ex = rFirst.x + rFirst.w * 0.5;
             const ey = rFirst.y + rFirst.h + 10;
-            const arcY = Math.min(M.safeBottom - 30, Math.max(sy, ey) + 64);
+            const arcY = Math.min(M.stageBottom - 24, Math.max(sy, ey) + 58);
             const evalArc = (u) => {
               const x = lerp(sx, ex, u);
               const arch = Math.sin(u * Math.PI);
@@ -2468,10 +2492,10 @@
 
         const sx = so.x ?? M.safeLeft;
         const sw = so.w ?? (M.safeRight - M.safeLeft);
-        const safeH = M.safeBottom - M.safeTop;
-        const sy = so.y ?? (M.safeTop + 16);
-        const maxH = Math.max(240, M.safeBottom - sy - 16);
-        const sh = Math.min(maxH, Math.round(so.h ?? safeH * 0.82));
+        const stageH = Math.max(240, M.stageBottom - M.safeTop);
+        const sy = so.y ?? (M.safeTop + 12);
+        const maxH = Math.max(240, M.stageBottom - sy - 8);
+        const sh = Math.min(maxH, Math.round(so.h ?? stageH * (isWide ? 0.94 : 0.96)));
         const hasCenter = Boolean(so.centerLabel || so.centerIcon);
 
         let leftRect, rightRect;
@@ -2481,7 +2505,7 @@
           leftRect = { x: sx, y: sy, w: pw, h: sh };
           rightRect = { x: sx + pw + gap, y: sy, w: pw, h: sh };
         } else {
-          const gap = so.gap ?? (hasCenter ? 76 : 34);
+          const gap = so.gap ?? (hasCenter ? 56 : 28);
           const ph = (sh - gap) / 2;
           leftRect = { x: sx, y: sy, w: sw, h: ph };
           rightRect = { x: sx, y: sy + ph + gap, w: sw, h: ph };

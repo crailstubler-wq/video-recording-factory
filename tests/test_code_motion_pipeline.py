@@ -523,6 +523,7 @@ M.text("蚂蚁字", M.cx, M.cy, { size: 12, align: "center", alpha: p });
                     config=cfg,
                     max_repairs=2,
                     verify_in_browser=True,
+                    enable_vlm_review=False,
                 )
 
             self.assertEqual(res["upgraded_count"], 2, res)

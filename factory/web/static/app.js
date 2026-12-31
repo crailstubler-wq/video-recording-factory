@@ -51,6 +51,7 @@ let taskListRequest = 0;
 const queueStreams = new Map();
 const DEFAULT_SERIES_SELECTION = new Set(["short_9x16", "exec_16x9"]);
 const MOTION_GEN_BANNER = "正在后台生成 60fps 专属动效（已完成部分会陆续刷新，请勿将临时草图误认为最终画面）";
+const HARNESS_RUN_BANNER = "正在执行 Harness 全自动制片（6版型策划 → 60fps动效+Omni审图 → 录制合片 → 独立评审与自动自愈）";
 let inlineTaskId = "";
 let inlineTaskWorkspace = -1;
 let inlineTaskScopes = new Set();
@@ -324,8 +325,12 @@ function syncIngestGenUI() {
   const isExpress = state.project?.launch_config?.production_tier === "express";
   const mode = state.unifiedGenMode;
   const btn = $("btn-generate-unified-script");
+  const harnessBtn = $("btn-harness-autopilot");
   const hint = $("unified-ai-unavailable-hint");
   if (hint) hint.hidden = !((mode === "ai" || mode === "agent") && !aiAvailable);
+  if (harnessBtn) {
+    harnessBtn.disabled = !aiAvailable;
+  }
   if (btn) {
     if (isExpress) {
       btn.textContent = "一键自动制片 →";
@@ -759,6 +764,8 @@ function renderFocusedIngestCard() {
   const pptMode = isPptProject(p);
   $("ingest-card-ppt").hidden = !pptMode;
   $("ingest-card-unified").hidden = pptMode;
+  const harnessBtn = $("btn-harness-autopilot");
+  if (harnessBtn) harnessBtn.hidden = pptMode;
   $("btn-ingest-ppt").textContent = p.launch_config?.production_tier === "express"
     ? "导入 PPT 并检查是否可直出 →"
     : "导入 PPT 并进入编排 →";
@@ -1869,6 +1876,9 @@ function isActiveTask(task) {
 
 function directorTaskBannerText(task, scope = "") {
   if (!task) return "";
+  if (task.kind === "harness_run") {
+    return HARNESS_RUN_BANNER;
+  }
   const title = String(task.title || "");
   const label = String(task.step_label || "");
   if (
@@ -1935,7 +1945,13 @@ function showInlineTaskProgress(scope, task, { bannerText = "" } = {}) {
 function renderInlineTaskToActiveScopes(taskPayload) {
   const scopes = inlineTaskScopes.size ? [...inlineTaskScopes] : [state.inlineTaskScope || "script"];
   for (const sc of scopes) {
-    const banner = inlineTaskBanner || (sc === "script" && isActiveTask(taskPayload) && (taskPayload.kind === "ai_director" || taskPayload.kind === "eval_repair") ? MOTION_GEN_BANNER : "");
+    const defaultBanner =
+      taskPayload?.kind === "harness_run"
+        ? HARNESS_RUN_BANNER
+        : sc === "script" && isActiveTask(taskPayload) && (taskPayload.kind === "ai_director" || taskPayload.kind === "eval_repair")
+        ? MOTION_GEN_BANNER
+        : "";
+    const banner = inlineTaskBanner || (isActiveTask(taskPayload) ? defaultBanner : "");
     showInlineTaskProgress(sc, taskPayload, { bannerText: banner });
   }
 }
@@ -1975,6 +1991,7 @@ function syncActiveDirectorTaskProgress() {
   const targetScopes = ["script", "ingest"];
   const primaryScope = state.activeStep === "ingest" ? "ingest" : "script";
   const banner = directorTaskBannerText(task, "script");
+  const isHarness = task.kind === "harness_run";
   attachInlineTaskStream(task, primaryScope, {
     scopes: targetScopes,
     bannerText: banner,
@@ -1982,7 +1999,13 @@ function syncActiveDirectorTaskProgress() {
     async onSucceeded() {
       const detail = await syncWorkspaceSnapshotFromServer({ preserveSelection: true });
       if (detail) {
-        showToast("60fps 专属动效已生成完成，分镜与预览已自动刷新！", "ok");
+        if (isHarness) {
+          renderExportPanel();
+          switchStep("export");
+          showToast("⚡ Harness 全自动制片完成！已完成成片录制、独立评审与自动自愈。", "ok");
+        } else {
+          showToast("60fps 专属动效已生成完成，分镜与预览已自动刷新！", "ok");
+        }
       }
     },
     onFinished() {
@@ -2563,6 +2586,22 @@ function renderVideoEvalSection(project) {
   if (!block) return;
   const rep = project?.eval_report || null;
   const history = Array.isArray(project?.eval_repair_history) ? project.eval_repair_history : [];
+  const harnessHistory = Array.isArray(project?.harness_history) ? project.harness_history : [];
+  const lastHarness = harnessHistory.length ? harnessHistory[harnessHistory.length - 1] : null;
+  const harnessSummaryEl = $("eval-last-repair-summary");
+  if (harnessSummaryEl) {
+    if (lastHarness) {
+      const hDur = Number(lastHarness.total_duration_s || 0).toFixed(1);
+      const hHealed = Array.isArray(lastHarness.auto_healed_scenes) ? lastHarness.auto_healed_scenes.length : 0;
+      const hKept = Array.isArray(lastHarness.preserved_scenes) ? lastHarness.preserved_scenes.length : 0;
+      const hStatus = humanizeDeliverableStatus(lastHarness.deliverable_status || lastHarness.after_eval_status || "");
+      harnessSummaryEl.innerHTML = `<span class="badge ${hStatus.cls}" style="margin-right:6px;">⚡ Harness</span><span class="mono">最近 Harness 制片：耗时 ${esc(hDur)}s · 自愈 ${hHealed} 幕 · 保留 ${hKept} 幕缓存</span>`;
+      harnessSummaryEl.hidden = false;
+    } else {
+      harnessSummaryEl.hidden = true;
+      harnessSummaryEl.innerHTML = "";
+    }
+  }
   const hasVideo = Boolean(project?.outputs?.burned_mp4);
 
   const statusMeta = rep
@@ -4488,6 +4527,87 @@ function bindEvents() {
       btn.disabled = false;
       syncIngestGenUI();
       showToast(urlVal ? `${err.message}。也可以改用粘贴正文或上传 HTML。` : err.message, "err");
+    }
+  });
+
+  $("btn-harness-autopilot")?.addEventListener("click", async () => {
+    if (!state.activeSlug || isPptProject(state.project)) return;
+    const slug = state.activeSlug;
+    const workspace = workspaceVersion;
+    const path = `/api/projects/${encodeURIComponent(slug)}`;
+    const btn = $("btn-harness-autopilot");
+    const genBtn = $("btn-generate-unified-script");
+    const brief = $("draft-brief")?.value.trim() || "";
+    const urlVal = state.unifiedInputMode === "url" ? ($("ingest-url-input")?.value.trim() || "") : "";
+    const pasteVal = state.unifiedInputMode === "paste" ? ($("md-paste-content")?.value.trim() || "") : "";
+    const pasteName = $("md-paste-filename")?.value.trim() || "article.md";
+    const defaultVoice = selectDefaultVoiceKey(state.voices, state.settings, state.script) || "draft";
+
+    btn.disabled = true;
+    if (genBtn) genBtn.disabled = true;
+    $("ingest-task-progress").hidden = true;
+    try {
+      if (state.dirty) await saveCurrentScript(true);
+      if (urlVal) {
+        const detail = await api(`${path}/import-url`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: urlVal }),
+        });
+        if (workspaceVersion !== workspace) return;
+        state.project = detail;
+        if ($("ingest-url-input")) $("ingest-url-input").value = "";
+      } else if (pasteVal) {
+        const detail = await api(`${path}/save-markdown`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: pasteName, content: pasteVal }),
+        });
+        if (workspaceVersion !== workspace) return;
+        state.project = detail;
+      }
+
+      const res = await api(`${path}/harness-run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          brief,
+          tts_profile: defaultVoice,
+        }),
+      });
+      if (workspaceVersion !== workspace) return;
+      if (state.project) state.project.active_director_task = res;
+      attachInlineTaskStream(res, "ingest", {
+        scopes: ["ingest", "script"],
+        bannerText: HARNESS_RUN_BANNER,
+        autoRefreshProject: true,
+        async onSucceeded() {
+          const detail = await readCurrentWorkspace();
+          if (!detail) return;
+          state.project = detail;
+          if (!state.dirty && detail.script) {
+            state.script = structuredClone(detail.script);
+            if (state.activeSceneIdx >= state.script.scenes.length) state.activeSceneIdx = 0;
+          }
+          renderProjectHeader();
+          renderFocusedIngestCard();
+          renderExportPanel();
+          switchStep("export");
+          showToast("⚡ Harness 全自动制片完成！已生成成片与 6 维独立评审报告。", "ok");
+        },
+        onFinished() {
+          if (state.project?.active_director_task?.id === res.id) {
+            state.project.active_director_task = null;
+          }
+          btn.disabled = false;
+          syncIngestGenUI();
+        },
+      });
+    } catch (err) {
+      if (workspaceVersion !== workspace) return;
+      btn.disabled = false;
+      syncIngestGenUI();
+      showToast(err.message || "启动 Harness 全自动制片失败", "err");
     }
   });
 
