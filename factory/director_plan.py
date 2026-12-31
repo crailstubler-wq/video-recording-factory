@@ -6,7 +6,7 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from factory.ai_director import (
     MAX_SOURCE_CHARS,
@@ -26,6 +26,141 @@ from factory.skill_registry import build_skill_runtime_context
 from factory.stage_gate import confirm_stage
 
 PLAN_FILENAME = "director_plan.json"
+
+VISUAL_ARCHETYPES: Tuple[str, ...] = (
+    "hero_statement",
+    "stat_impact",
+    "flow_mechanism",
+    "split_contrast",
+    "evidence_quote",
+    "radial_summary",
+)
+
+VISUAL_ARCHETYPE_RULES: Dict[str, Dict[str, str]] = {
+    "hero_statement": {
+        "label": "反常识钩子/强冲突大字报",
+        "rule": "超大焦点关键词 + 单一强视觉隐喻，禁止多卡片排排坐",
+    },
+    "stat_impact": {
+        "label": "核心数据/金额/指标冲击",
+        "rule": "M.heroStat 110–140px 巨型数字 + 右侧/下方权威依据卡",
+    },
+    "flow_mechanism": {
+        "label": "业务链路/技术机制动态演进",
+        "rule": "M.flowBand 或动态管道脉冲 + 异常缺口/回流闭环",
+    },
+    "split_contrast": {
+        "label": "强烈对比/双轨对照",
+        "rule": "M.splitStage 左右/上下鲜明冷暖对比，如表象 vs 真相、黑箱 vs 源码",
+    },
+    "evidence_quote": {
+        "label": "政策/报告/案例原文剖析",
+        "rule": "M.docCard 浮空文档 + 关键词划线高亮 + 印章定论",
+    },
+    "radial_summary": {
+        "label": "全景闭环/体系收束",
+        "rule": "中心枢纽 + 环形轨道/四象限验收刻度，禁止普通横排卡片",
+    },
+}
+
+_ARCHETYPE_STAT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|％|亿|万|倍|美元|元|Mbps|Gbps|KB|MB|GB|ms|秒|分钟|小时|天|年|次|个)"
+)
+
+
+def _match_archetype_affinities(
+    title: str,
+    metaphor: str,
+    lines: Sequence[str],
+    *,
+    index: int,
+    total: int,
+) -> List[str]:
+    text = f"{title} {metaphor} {' '.join(lines)}"
+    low = text.lower()
+    matches: List[str] = []
+
+    has_hook = any(k in text for k in ("？", "?", "吗", "误区", "反常识", "偷工减料", "其实", "并非", "钩子", "居然"))
+    has_summary = any(k in text for k in ("总结", "闭环", "收束", "体系", "清单", "落地", "全景", "原则", "验收", "四象限", "环形", "枢纽"))
+    has_contrast = any(
+        k in text for k in ("对比", "对照", "双轨", "表象", "反差", "左右", "上下", "黑箱", "源码", "区别", "传统", "一边")
+    ) or (" vs " in low or "vs." in low or "vs" in title.lower())
+    has_evidence = any(
+        k in text for k in ("规范", "政策", "报告", "公告", "白皮书", "原文", "条款", "案例", "标准", "央行", "证言", "引述", "文件", "审计", "印章")
+    )
+    has_stat = bool(_ARCHETYPE_STAT_RE.search(text)) or any(
+        k in text for k in ("数据", "金额", "占比", "峰值", "指标", "千兆", "零点", "百万", "亿元", "巨型数字")
+    )
+    has_flow = any(
+        k in text for k in ("流程", "链路", "管道", "机制", "步骤", "路径", "节点", "切换", "心跳", "绕过", "回流", "演进", "传输", "架构", "篡改", "审批", "放行")
+    )
+
+    if index == 0 and has_hook:
+        matches.append("hero_statement")
+    if total >= 2 and index == total - 1 and has_summary:
+        matches.append("radial_summary")
+    if has_contrast:
+        matches.append("split_contrast")
+    if has_evidence:
+        matches.append("evidence_quote")
+    if has_stat:
+        matches.append("stat_impact")
+    if has_flow:
+        matches.append("flow_mechanism")
+    if has_summary and "radial_summary" not in matches:
+        matches.append("radial_summary")
+    if has_hook and "hero_statement" not in matches:
+        matches.append("hero_statement")
+    return matches
+
+
+def _infer_visual_archetype(
+    title: str,
+    metaphor: str,
+    lines: Sequence[str],
+    *,
+    index: int,
+    total: int,
+) -> str:
+    matches = _match_archetype_affinities(title, metaphor, lines, index=index, total=total)
+    if matches:
+        return matches[0]
+    if index == 0:
+        return "hero_statement"
+    if total >= 3 and index == total - 1:
+        return "radial_summary"
+    return VISUAL_ARCHETYPES[index % len(VISUAL_ARCHETYPES)]
+
+
+def _pick_non_duplicate_archetype(
+    prev_arch: str,
+    next_explicit: Optional[str],
+    title: str,
+    metaphor: str,
+    lines: Sequence[str],
+    *,
+    index: int,
+    total: int,
+) -> str:
+    affinities = [
+        a for a in _match_archetype_affinities(title, metaphor, lines, index=index, total=total) if a != prev_arch
+    ]
+    for cand in affinities:
+        if cand != next_explicit:
+            return cand
+    if affinities:
+        return affinities[0]
+
+    # Deterministic rotation avoiding both prev_arch and next_explicit
+    n = len(VISUAL_ARCHETYPES)
+    rotated = [VISUAL_ARCHETYPES[(index + offset) % n] for offset in range(n)]
+    for cand in rotated:
+        if cand != prev_arch and cand != next_explicit:
+            return cand
+    for cand in rotated:
+        if cand != prev_arch:
+            return cand
+    return VISUAL_ARCHETYPES[0]
 
 
 def _utc_now() -> str:
@@ -76,11 +211,17 @@ def sanitize_director_plan(
     if not isinstance(raw_scenes, list) or not raw_scenes:
         raise ValueError("导演策划案至少需要包含 1 幕分镜")
 
+    valid_items = [item for item in raw_scenes if isinstance(item, dict)]
+    total_valid = len(valid_items)
+    explicit_archs: List[Optional[str]] = []
+    for item in valid_items:
+        ra = str(item.get("visual_archetype") or "").strip().lower()
+        explicit_archs.append(ra if ra in VISUAL_ARCHETYPES else None)
+
     cleaned_scenes: List[Dict[str, Any]] = []
     used_ids: set[str] = set()
-    for idx, item in enumerate(raw_scenes, start=1):
-        if not isinstance(item, dict):
-            continue
+    for pos, item in enumerate(valid_items):
+        idx = pos + 1
         sid = str(item.get("id") or f"s{idx:02d}").strip()
         if not sid or sid in used_ids:
             sid = f"s{idx:02d}"
@@ -109,6 +250,21 @@ def sanitize_director_plan(
         if not lines:
             lines = [f"下面看{title}的核心逻辑。"]
 
+        arch = explicit_archs[pos] or _infer_visual_archetype(
+            title, metaphor, lines, index=pos, total=total_valid
+        )
+        if cleaned_scenes and arch == cleaned_scenes[-1]["visual_archetype"]:
+            next_exp = explicit_archs[pos + 1] if pos + 1 < total_valid else None
+            arch = _pick_non_duplicate_archetype(
+                cleaned_scenes[-1]["visual_archetype"],
+                next_exp,
+                title,
+                metaphor,
+                lines,
+                index=pos,
+                total=total_valid,
+            )
+
         ev = _sanitize_evidence(item.get("evidence"), valid_sources) if valid_sources is not None else (
             item.get("evidence") if isinstance(item.get("evidence"), list) else []
         )
@@ -117,6 +273,7 @@ def sanitize_director_plan(
                 "id": sid,
                 "title": title,
                 "motion_tone": tone,
+                "visual_archetype": arch,
                 "visual_metaphor": metaphor,
                 "spoken_lines": lines[:8],
                 "evidence": ev,
@@ -209,17 +366,26 @@ def generate_director_plan(
     dur_hint = f"约 {int(target_duration_sec)} 秒" if target_duration_sec else "约 90~120 秒（5~7 幕）"
     focus_hint = brief.strip() or "提炼最抓人的反常识冲突、底层原理与硬核证据，让观众一眼看懂。"
 
+    archetype_spec_lines = "\n".join(
+        f"   - `{k}`：{VISUAL_ARCHETYPE_RULES[k]['label']}（{VISUAL_ARCHETYPE_RULES[k]['rule']}）"
+        for k in VISUAL_ARCHETYPES
+    )
+
     prompt = f"""你是顶级科普短视频制片导演（参考 stormzhang / Vox 极简信息动效风格）。
-先不要写代码，请通读素材，帮用户策划一份**结构清晰、逻辑递进、每幕都有量身定制视觉隐喻**的导演策划案 JSON，直接快速输出 JSON，不要多余解释。
+先不要写代码，请通读素材，帮用户策划一份**结构清晰、逻辑递进、每幕都有量身定制视觉隐喻与专属构图原型**的导演策划案 JSON，直接快速输出 JSON，不要多余解释。
 
 【目标】时长：{dur_hint} | 画幅：{aspect_ratio} | 讲解侧重点：{focus_hint}
 【可用原文路径（仅能引用这里面的路径）】{valid_list}
 
 【策划铁律】
 1. **反常识钩子开场**：第 1 幕先抛观众最容易误解的问题或冲突，再层层拆解，最后收口闭环。
-2. **每幕专属视觉隐喻（严禁套话、严禁列表卡片）**：`visual_metaphor` 必须具体写出这一幕画什么物体、怎么动、怎么随口播变化（例如“上半区防火墙双粗管数据洪流 vs 下半区网闸机械摆渡开关左右交替通断”“千兆粗管道里飘过一粒 0.002% 蓝色脉冲点”）。
-3. **明暗情绪节奏**：整体以 `light`（暖石纸底）为主，在数据冲击、危机转折或收尾闭环安排 1~2 幕 `dark`（炭黑暗场）。
-4. **口播自然简短**：每幕 `spoken_lines` 放 3~4 句口语短句，每句 12~24 汉字，全部事实数据严格忠于原文。
+2. **每幕必填 `visual_archetype`（6 大视觉构图原型，严格按内容本质选型）**：
+{archetype_spec_lines}
+   - 选型硬准则：反常识钩子 -> `hero_statement`；核心大数字/金额/指标 -> `stat_impact`；多步业务链路/技术机制 -> `flow_mechanism`；强烈对比/双轨对照 -> `split_contrast`；政策/报告/案例原文剖析 -> `evidence_quote`；收尾体系/全景闭环 -> `radial_summary`。
+   - **HARD RULE（绝对红线）**：相邻两幕绝对禁止使用相同的 `visual_archetype`！严禁连续多幕套用同一种卡片排布！
+3. **每幕专属视觉隐喻（严禁套话、严禁列表卡片）**：`visual_metaphor` 必须具体写出这一幕画什么物体、怎么动、怎么随口播变化（例如“上半区防火墙双粗管数据洪流 vs 下半区网闸机械摆渡开关左右交替通断”“千兆粗管道里飘过一粒 0.002% 蓝色脉冲点”）。
+4. **明暗情绪节奏**：整体以 `light`（暖石纸底）为主，在数据冲击、危机转折或收尾闭环安排 1~2 幕 `dark`（炭黑暗场）。
+5. **口播自然简短**：每幕 `spoken_lines` 放 3~4 句口语短句，每句 12~24 汉字，全部事实数据严格忠于原文。
 
 仅输出严格 JSON：
 {{
@@ -232,6 +398,7 @@ def generate_director_plan(
       "id": "s01",
       "title": "两段式短标题（可用，或：分隔，后半句高亮）",
       "motion_tone": "light 或 dark",
+      "visual_archetype": "hero_statement | stat_impact | flow_mechanism | split_contrast | evidence_quote | radial_summary",
       "visual_metaphor": "35~90字具体描述本幕定制画面与动态演进过程",
       "spoken_lines": ["第1句口播短句。", "第2句口播短句。", "第3句口播短句。"],
       "evidence": [{{"source": "{next(iter(sorted(valid_sources)))}", "section": "章节", "excerpt": "简短原文依据"}}]
@@ -277,7 +444,7 @@ def revise_director_plan(
     docs, _ = _collect_inputs(project_dir)
     valid_sources = {rel for rel, _ in docs} if docs else None
 
-    prompt = f"""你是制片导演，请严格按照用户的修改意见，调整下面的视频导演策划案 JSON（保留未提及修改的优秀部分，只改用户要求改的地方），仅输出更新后的完整 JSON：
+    prompt = f"""你是制片导演，请严格按照用户的修改意见，调整下面的视频导演策划案 JSON（保留未提及修改的优秀部分，只改用户要求改的地方；每幕必须保留有效的 `visual_archetype` 且相邻两幕不得重复），仅输出更新后的完整 JSON：
 
 【用户修改意见】
 {fb}
@@ -394,6 +561,7 @@ def commit_director_plan(
     synthesize_audio: bool = True,
     generate_code: bool = True,
     verify_in_browser: bool = True,
+    enable_vlm_review: bool = True,
     on_progress: Optional[Callable[[int, int, str], None]] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
 ) -> Dict[str, Any]:
@@ -412,13 +580,15 @@ def commit_director_plan(
             {"id": f"b{bi:02d}", "lines": [{"text": ln}]}
             for bi, ln in enumerate(sc["spoken_lines"], start=1)
         ]
+        arch = str(sc.get("visual_archetype") or "").strip().lower()
+        motion_variant = arch if arch in VISUAL_ARCHETYPES else "bridge_flow"
         script_scenes.append(
             {
                 "id": sc["id"],
                 "template": "motion_metaphor",
                 "title": sc["title"],
                 "motion_tone": sc["motion_tone"],
-                "motion_variant": "bridge_flow",
+                "motion_variant": motion_variant,
                 "motion_concept": sc["visual_metaphor"],
                 "items": _build_skeleton_items(sc),
                 "evidence": sc.get("evidence") or [],
@@ -520,6 +690,7 @@ def commit_director_plan(
             max_scenes=len(script.scenes),
             synthesize_timeline_first=False,
             verify_in_browser=verify_in_browser,
+            enable_vlm_review=enable_vlm_review,
             on_progress=(
                 (lambda c, t, msg: on_progress(done_steps + c, max(1, total_steps), msg))
                 if on_progress is not None

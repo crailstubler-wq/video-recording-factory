@@ -27,6 +27,42 @@ FORBIDDEN_MOTION_CODE_RE = re.compile(
 )
 MAX_MOTION_CODE_CHARS = 14000
 
+ARCHETYPE_LAYOUT_BLUEPRINTS: Dict[str, str] = {
+    "hero_statement": (
+        "【强制构图原型：hero_statement（反常识钩子 / 强冲突大字报）】\n"
+        "- 严禁使用 M.flowBand / M.grid 等多卡片排排坐横排列表！\n"
+        "- 画面中央只保留 1 个极具张力的超大单一视觉隐喻（大尺寸 M.icon / M.ring / M.path 或定制 Canvas 2D 几何主体）+ 醒目超大反差主词/断言（字号 >= 48px，粗体强对比色）。\n"
+        "- 底部在最后一拍用 M.callout(M.safeBottom - 48, ...) 砸下反转结论，保留干净高级的杂志呼吸留白，绝不堆砌多张普通卡片！"
+    ),
+    "stat_impact": (
+        "【强制构图原型：stat_impact（核心数据 / 金额 / 指标冲击）】\n"
+        "- 必须调用 M.heroStat(...) 呈现 110–140px 巨型核心数字与单位胶囊（16:9 放左侧 48% 区域，3:4 放上半区）！\n"
+        "- 另一侧（16:9 右侧 / 3:4 下半区）必须配 M.docCard(...) 或权威依据时间轴/支撑卡片，形成「左数右据 / 上数下据」杂志级双区张力。\n"
+        "- 严禁退化为均分横排的普通多卡片列表！"
+    ),
+    "flow_mechanism": (
+        "【强制构图原型：flow_mechanism（业务链路 / 技术机制动态演进）】\n"
+        "- 必须调用 M.flowBand(...) 或 M.pipe(...) 构建动态流程/数据管道演进，并清晰展现关键节点间的脉冲流动！\n"
+        "- 必须包含动画化的异常缺口、阻断墙（M.wall）或绕过/回流闭环弧线（returnLabel 或 M.path 带 dot:true 脉冲），严格随 M.beat(i).start 逐步演进！"
+    ),
+    "split_contrast": (
+        "【强制构图原型：split_contrast（强烈对比 / 双轨对照）】\n"
+        "- 必须调用 M.splitStage(leftCfg, rightCfg, { centerLabel, centerIcon, ... }) 构建鲜明的左右（16:9）或上下（3:4）双轨大对比面板！\n"
+        "- 两侧必须采用强烈冷暖对比色（例如冷石板蓝 M.C.slate 表示表象/黑箱/旧方案，暖陶土红 M.C.accent 或 M.C.green 表示真相/源码/新方案），中央配张力徽标或图标（如 centerLabel: 'VS' 或 centerIcon: 'bolt'/'warning'）。"
+    ),
+    "evidence_quote": (
+        "【强制构图原型：evidence_quote（政策 / 报告 / 案例原文剖析）】\n"
+        "- 必须调用 M.docCard(...) 绘制浮空权威文档卡（完整填入 header、meta、quote、stampWord、stampMs、summary、summaryMs），还原真实报告/政策剖析质感！\n"
+        "- 必须配合 M.strikethrough(...) 划除误区或关键词高亮色条 + 精炼 M.pill 条款批注，用红底盖章砸实权威定论。"
+    ),
+    "radial_summary": (
+        "【强制构图原型：radial_summary（全景闭环 / 体系收束）】\n"
+        "- 严禁使用 M.flowBand 或扁平横排卡片列表！\n"
+        "- 必须以画面中心为枢纽（M.ring + M.icon + 核心词），通过 M.path 放射连线或环形轨道连接 3~4 个环绕式 M.boxNode / M.pill 节点（或四象限验收刻度），构成完整闭环体系。\n"
+        "- 最后一拍在底部用 M.callout(M.safeBottom - 48, ...) 收束全片核心法则或落地验收标准。"
+    ),
+}
+
 TOOLKIT_API_SPEC = """仅写 `function render(ctx, M)` 函数体纯 JS（禁 window/document/fetch/eval/setTimeout），画布已自动填底色与细腻纸纹/暗影，60fps 确定性运行。
 工具箱 M：
 - 安全区：M.W, M.H, M.cx, M.cy, M.isWide；主视觉必须完全在 y∈[M.safeTop+12, M.safeBottom-12], x∈[M.safeLeft, M.safeRight]（严禁越过 M.safeBottom 撞字幕！），且必须**撑满安全区 65%–85% 面积**，拒绝把内容挤成细横条或零散小框留大片空白！
@@ -736,6 +772,7 @@ def _verify_one_scene_on_page(
         "xray_snapshots": xray_snapshots,
         "stats": stats,
         "quality_score": quality_score,
+        "late_png": snaps.get("late"),
         "telemetry": {
             "used_headline": any_headline,
             "draw_count": max_draw_count,
@@ -940,25 +977,37 @@ def _build_motion_designer_prompt(
     repair_block = ""
     if prev_error:
         repair_block = f"""
-【上轮 X-Ray 自动验收发现问题，必须精准修复】
-报错详情：{prev_error}
+【上轮自动验收 / 视觉总监审片发现问题，必须精准修复】
+报错与重构指令：{prev_error}
 上轮代码（请修复后完整重出）：
 ```js
 {prev_code[:3600]}
 ```
 """
 
-    layout_hint = (
-        "当前为 16:9 横屏（1920x1080）：请充分利用横向大画幅！优先用 M.flowBand（3~5 步横排大卡片链）、M.splitStage（左右双大面板对比）、或左 M.heroStat + 右 M.docCard/M.grid，绝不要把内容缩成中间一条细长窄条！"
-        if aspect_ratio == "16:9"
-        else f"当前为 {aspect_ratio} 竖屏：请做好纵向层次与饱满占比，优先用 M.flowBand / M.splitStage / M.heroStat + M.grid / M.callout 撑满 65%~85% 安全区。"
-    )
+    archetype = str(getattr(scene, "motion_variant", "") or "").strip().lower()
+    archetype_blueprint = ARCHETYPE_LAYOUT_BLUEPRINTS.get(archetype, "")
+    archetype_header = f" | 构图原型：{archetype}" if archetype_blueprint else ""
+    archetype_block = f"\n{archetype_blueprint}\n" if archetype_blueprint else ""
+
+    if archetype_blueprint:
+        layout_hint = (
+            "当前为 16:9 横屏（1920x1080）：请严格遵守下方【强制构图原型】充分利用横向大画幅，撑满 65%~85% 安全区，绝不要把内容缩成中间细长窄条或退化为通用卡片列表！"
+            if aspect_ratio == "16:9"
+            else f"当前为 {aspect_ratio} 竖屏：请严格遵守下方【强制构图原型】做好纵向层次与饱满占比，撑满 65%~85% 安全区！"
+        )
+    else:
+        layout_hint = (
+            "当前为 16:9 横屏（1920x1080）：请充分利用横向大画幅！优先用 M.flowBand（3~5 步横排大卡片链）、M.splitStage（左右双大面板对比）、或左 M.heroStat + 右 M.docCard/M.grid，绝不要把内容缩成中间一条细长窄条！"
+            if aspect_ratio == "16:9"
+            else f"当前为 {aspect_ratio} 竖屏：请做好纵向层次与饱满占比，优先用 M.flowBand / M.splitStage / M.heroStat + M.grid / M.callout 撑满 65%~85% 安全区。"
+        )
     hint_line = f"本幕专属视觉隐喻构思（务必忠实画出来！）：{concept_hint.strip()}\n" if concept_hint.strip() else ""
     return f"""你是顶级 stormzhang/Vox 风格信息动效导演兼 Canvas 2D 程序员。请为下面一幕写出 40~80 行杂志级质感、饱满、零压字的 60fps 动效代码，直接快速输出 JSON，不要多余解释。
 
-画幅：{aspect_ratio} | 标题：{scene.title} | 明暗偏好：{scene.motion_tone} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
+画幅：{aspect_ratio} | 标题：{scene.title}{archetype_header} | 明暗偏好：{scene.motion_tone} | 时长：{timeline_dict.get('duration_ms', 4000)}ms
 {layout_hint}
-{hint_line}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
+{hint_line}{archetype_block}精确逐拍口播（每拍都在 M.beat(i).start 触发清晰画面演进）：
 {chr(10).join(beat_lines)}
 
 硬约束：
@@ -1087,6 +1136,21 @@ def generate_motion_code_for_scene(
     }
 
 
+def _sanitize_vlm_review_meta(raw: Any) -> Dict[str, Any]:
+    """Return a JSON-safe copy of VLM Art Director review metadata with zero raw image bytes."""
+    if not isinstance(raw, dict):
+        return {}
+    clean: Dict[str, Any] = {}
+    for k, v in raw.items():
+        if k == "late_png" or isinstance(v, (bytes, bytearray)):
+            continue
+        if isinstance(v, dict):
+            clean[k] = {sk: sv for sk, sv in v.items() if not isinstance(sv, (bytes, bytearray))}
+        else:
+            clean[k] = v
+    return clean
+
+
 def design_episode_code_motion(
     project_dir: Path,
     *,
@@ -1095,6 +1159,7 @@ def design_episode_code_motion(
     max_scenes: int = 8,
     synthesize_timeline_first: bool = False,
     verify_in_browser: bool = True,
+    enable_vlm_review: bool = True,
     max_workers: int = 7,
     max_repairs: int = 2,
     on_progress: Optional[Callable[[int, int, str], None]] = None,
@@ -1155,6 +1220,7 @@ def design_episode_code_motion(
             "tone": sc.motion_tone or "auto",
             "quality_score": 0,
             "errors": [],
+            "vlm_review": None,
         }
         for sc in targets
     }
@@ -1271,6 +1337,7 @@ def design_episode_code_motion(
                 theme=theme,
                 strict_xray=(wave_idx < max_repairs),
             )
+            xray_passed_with_png: List[Tuple[str, Optional[bytes]]] = []
             for sid, ver in zip(wave_candidates, ver_list):
                 st = states[sid]
                 if ver["ok"]:
@@ -1278,11 +1345,117 @@ def design_episode_code_motion(
                     st["verification_status"] = "PASS"
                     st["errors"] = []
                     st["quality_score"] = int(ver.get("quality_score") or 90)
+                    xray_passed_with_png.append((sid, ver.get("late_png")))
                 else:
                     st["verification_status"] = "FAIL"
                     st["errors"] = ver["errors"]
                     st["prev_err"] = "; ".join(ver["errors"])
                     st["prev_code"] = st["code"]
+
+            # 2b) Per-scene VLM Art Director vision-in-the-loop critique & auto-refinement
+            if xray_passed_with_png and enable_vlm_review:
+                try:
+                    import factory.eval_multimodal as eval_mm
+
+                    detect_vlm_fn = getattr(eval_mm, "detect_eval_vlm_backend", None)
+                    review_vlm_fn = getattr(eval_mm, "review_scene_frame_with_vlm", None)
+                except Exception:
+                    detect_vlm_fn = None
+                    review_vlm_fn = None
+
+                vlm_info = detect_vlm_fn(config) if callable(detect_vlm_fn) else {}
+                vlm_targets = [
+                    (sid, png)
+                    for sid, png in xray_passed_with_png
+                    if isinstance(png, (bytes, bytearray)) and len(png) > 0
+                ]
+                if (
+                    callable(review_vlm_fn)
+                    and isinstance(vlm_info, dict)
+                    and vlm_info.get("configured")
+                    and vlm_targets
+                ):
+                    vlm_model = str(vlm_info.get("model") or vlm_info.get("backend") or "VLM")
+                    if on_progress is not None:
+                        done_so_far = sum(1 for s in states.values() if s["ok"])
+                        on_progress(
+                            done_so_far,
+                            total,
+                            f"独立视觉总监 ({vlm_model}) 正在睁眼审片（{len(vlm_targets)} 幕并发中）...",
+                        )
+
+                    def _review_one(sid: str, png_bytes: bytes) -> Tuple[str, Dict[str, Any]]:
+                        st_local = states[sid]
+                        sc_obj = st_local["scene"]
+                        spoken_lines = [
+                            ln.text.strip()
+                            for beat in sc_obj.beats
+                            for ln in beat.lines
+                            if ln.text.strip()
+                        ]
+                        try:
+                            res = review_vlm_fn(
+                                bytes(png_bytes),
+                                config=config,
+                                scene_title=sc_obj.title,
+                                visual_metaphor=st_local["concept"] or sc_obj.motion_concept,
+                                visual_archetype=str(sc_obj.motion_variant or "").strip(),
+                                spoken_lines=spoken_lines,
+                                aspect_ratio=aspect_ratio,
+                            )
+                            return sid, _sanitize_vlm_review_meta(res)
+                        except Exception as exc:
+                            return sid, {
+                                "available": False,
+                                "passed": True,
+                                "status": "UNVERIFIED",
+                                "backend": vlm_info.get("backend", "none"),
+                                "model": vlm_model,
+                                "scores": {},
+                                "is_generic_cards": False,
+                                "summary": "",
+                                "fix_instruction": "",
+                                "error": str(exc),
+                            }
+
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=min(workers, len(vlm_targets))
+                    ) as vlm_pool:
+                        vlm_futs = [vlm_pool.submit(_review_one, sid, png) for sid, png in vlm_targets]
+                        for vfut in concurrent.futures.as_completed(vlm_futs):
+                            if check_cancelled is not None:
+                                check_cancelled()
+                            sid, vlm_res = vfut.result()
+                            st = states[sid]
+                            st["vlm_review"] = vlm_res
+                            if vlm_res.get("available") is True and vlm_res.get("passed") is False:
+                                scores = vlm_res.get("scores") or {}
+                                score_summary = (
+                                    f"content_fit={scores.get('content_fit', '?')}/5, "
+                                    f"aesthetics={scores.get('aesthetics', '?')}/5, "
+                                    f"legibility={scores.get('legibility', '?')}/5"
+                                )
+                                generic_note = (
+                                    "（被判定为千篇一律通用卡片模板，必须严格按本幕构图原型彻底重构）"
+                                    if vlm_res.get("is_generic_cards")
+                                    else ""
+                                )
+                                fix_inst = str(
+                                    vlm_res.get("fix_instruction")
+                                    or vlm_res.get("summary")
+                                    or "请重构画面布局并提升构图美学与清晰度"
+                                ).strip()
+                                critique_msg = (
+                                    f"独立视觉总监审片未通过（{score_summary}）{generic_note}：{fix_inst}"
+                                )
+                                if wave_idx < max_repairs:
+                                    st["ok"] = False
+                                    st["verification_status"] = "VLM_REVIEW"
+                                    st["errors"] = [critique_msg]
+                                    st["prev_err"] = critique_msg
+                                    st["prev_code"] = st["code"]
+                                # On final wave (wave_idx == max_repairs), X-Ray passed with zero critical blockers,
+                                # so keep st["ok"] = True and attach vlm_review metadata for clean termination.
         else:
             for sid in wave_candidates:
                 states[sid]["ok"] = True
@@ -1301,24 +1474,26 @@ def design_episode_code_motion(
     for sc in targets:
         st = states[sc.id]
         if st["ok"]:
-            upgraded.append(
-                {
-                    "scene_id": sc.id,
-                    "concept": sc.motion_concept,
-                    "tone": sc.motion_tone,
-                    "attempts": st["attempts"],
-                    "quality_score": st["quality_score"],
-                    "verification_status": st.get("verification_status", "UNVERIFIED"),
-                }
-            )
+            item_out: Dict[str, Any] = {
+                "scene_id": sc.id,
+                "concept": sc.motion_concept,
+                "tone": sc.motion_tone,
+                "attempts": st["attempts"],
+                "quality_score": st["quality_score"],
+                "verification_status": st.get("verification_status", "UNVERIFIED"),
+            }
+            if st.get("vlm_review") is not None:
+                item_out["vlm_review"] = _sanitize_vlm_review_meta(st["vlm_review"])
+            upgraded.append(item_out)
         else:
-            failed.append(
-                {
-                    "scene_id": sc.id,
-                    "verification_status": st.get("verification_status", "FAIL"),
-                    "errors": st["errors"],
-                }
-            )
+            fail_out: Dict[str, Any] = {
+                "scene_id": sc.id,
+                "verification_status": st.get("verification_status", "FAIL"),
+                "errors": st["errors"],
+            }
+            if st.get("vlm_review") is not None:
+                fail_out["vlm_review"] = _sanitize_vlm_review_meta(st["vlm_review"])
+            failed.append(fail_out)
 
     if on_progress is not None:
         on_progress(total, total, f"AI 专属动效完成：通过 {len(upgraded)}/{total} 幕，保留兜底 {len(failed)} 幕")

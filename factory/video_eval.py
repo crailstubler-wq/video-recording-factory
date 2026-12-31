@@ -2660,6 +2660,7 @@ def _evaluate_core(
     asr_verified = False
     asr_evidence = ""
     asr_backend = "none"
+    asr_model = ""
     asr_cer: Optional[float] = None
     asr_missing_numbers: List[str] = []
     asr_error = ""
@@ -2673,6 +2674,7 @@ def _evaluate_core(
         ):
             asr_verified = True
             asr_backend = str(asr_doc.get("backend") or "cached")
+            asr_model = str(asr_doc.get("model") or "")
             asr_evidence = str(asr_doc.get("summary") or "独立 ASR 语义核验已通过")
 
     human_listen_verified = bool(
@@ -2690,7 +2692,12 @@ def _evaluate_core(
     explicit_asr_mode = (
         config.get("EVAL_ASR_MODE", "").strip().lower() if config is not None else ""
     )
-    should_run_asr = bool(enable_asr) or explicit_asr_mode in ("openai_compat", "bl_cli", "local_whisper")
+    should_run_asr = bool(enable_asr) or explicit_asr_mode in (
+        "openai_compat",
+        "omni_audio",
+        "bl_cli",
+        "local_whisper",
+    )
 
     sem_status = "UNVERIFIED"
     sem_cov = "UNVERIFIED"
@@ -2715,6 +2722,7 @@ def _evaluate_core(
             work_dir=(pdir / "work" if pdir is not None else None),
         )
         asr_backend = str(asr_res.get("backend") or "none")
+        asr_model = str(asr_res.get("model") or "")
         asr_error = str(asr_res.get("error") or "")
         if asr_res.get("available"):
             cmp = compare_asr_with_srt(asr_res, cue_dicts)
@@ -2775,6 +2783,7 @@ def _evaluate_core(
                 "expect_audio": expect_audio,
                 "asr_verified": asr_verified,
                 "asr_backend": asr_backend,
+                "asr_model": asr_model,
                 "asr_cer": asr_cer,
                 "asr_missing_numbers": asr_missing_numbers,
                 "asr_error": asr_error,

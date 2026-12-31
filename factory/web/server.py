@@ -2542,6 +2542,7 @@ def create_app(
         scene_ids = [str(x).strip() for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else None
         max_scenes = max(1, min(12, int(body.get("max_scenes") or 6)))
         sync_audio = _is_truthy(body.get("synthesize_timeline_first", False))
+        enable_vlm = True if "enable_vlm_review" not in body else _is_truthy(body.get("enable_vlm_review"))
 
         from factory.motion_coder import design_episode_code_motion
 
@@ -2558,6 +2559,7 @@ def create_app(
                     scene_ids=scene_ids,
                     max_scenes=max_scenes,
                     synthesize_timeline_first=sync_audio,
+                    enable_vlm_review=enable_vlm,
                     on_progress=_on_prog,
                     check_cancelled=check_cancel,
                 )
@@ -2578,6 +2580,7 @@ def create_app(
             scene_ids=scene_ids,
             max_scenes=max_scenes,
             synthesize_timeline_first=sync_audio,
+            enable_vlm_review=enable_vlm,
         )
         _log_api("INFO", "motion_coder", f"批量专属动效完成：{result['upgraded_count']}/{result['total_targeted']} 幕", project=slug, t0=t0)
         return jsonify({"result": result, "project": _project_detail(pdir)})
@@ -2711,6 +2714,7 @@ def create_app(
         synth_audio = _is_truthy(body.get("synthesize_audio", True))
         gen_code = _is_truthy(body.get("generate_code", True))
         verify_browser = True if "verify_in_browser" not in body else _is_truthy(body.get("verify_in_browser"))
+        enable_vlm = True if "enable_vlm_review" not in body else _is_truthy(body.get("enable_vlm_review"))
         bgm = str(body.get("bgm") if body.get("bgm") is not None else lcfg.get("bgm") or "minimal-doc")
         bgm_vol = float(body.get("bgm_volume") if body.get("bgm_volume") is not None else lcfg.get("bgm_volume", 0.12))
         sfx = bool(body.get("sfx")) if "sfx" in body else bool(lcfg.get("sfx", True))
@@ -2735,6 +2739,7 @@ def create_app(
                     synthesize_audio=synth_audio,
                     generate_code=gen_code,
                     verify_in_browser=verify_browser,
+                    enable_vlm_review=enable_vlm,
                     on_progress=_on_prog,
                     check_cancelled=check_cancel,
                 )
@@ -2760,6 +2765,7 @@ def create_app(
             synthesize_audio=synth_audio,
             generate_code=gen_code,
             verify_in_browser=verify_browser,
+            enable_vlm_review=enable_vlm,
         )
         _log_api("INFO", "director_plan", f"已确认策划案并生成 {result['upgraded_count']}/{result['scene_count']} 幕 60fps 动效", project=slug, t0=t0)
         return jsonify({"result": result, "project": _project_detail(pdir)})

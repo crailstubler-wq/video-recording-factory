@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -16,8 +17,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import httpx
 from PIL import Image
 
-from factory.config import FactoryConfig
+from factory.config import FactoryConfig, parse_dotenv
 from factory.ocr import _ensure_ocr_binary, ocr_image_offline
+
+DASHSCOPE_COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_OMNI_MODEL = "qwen3.8-omni-flash"
 
 # Dimensions supported by independent VLM reviewer
 _VLM_DIMENSIONS = (
@@ -115,16 +119,48 @@ _CHINESE_IDIOM_RE = re.compile("|".join(_IDIOM_REGEX_PARTS))
 
 def _cfg_get(config: Optional[FactoryConfig], key: str, default: str = "") -> str:
     if config is not None:
-        val = config.get(key, "")
-        if val:
-            return val
+        return config.get(key, default).strip()
     return (os.environ.get(key) or default).strip()
+
+
+def _resolve_dashscope_key(config: Optional[FactoryConfig]) -> str:
+    """Prefer project `.env` DASHSCOPE_API_KEY over stale shell env when both exist."""
+    if config is not None:
+        dotenv_val = parse_dotenv(config.root_dir / ".env").get("DASHSCOPE_API_KEY", "").strip()
+        if dotenv_val:
+            return dotenv_val
+        return config.get("DASHSCOPE_API_KEY", "").strip()
+    return (os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+
+
+def _dashscope_thinking_extra(base_url: str, model: str) -> Dict[str, Any]:
+    """Disable verbose reasoning chains on DashScope Qwen Omni/VL eval calls so responses return in ~3s."""
+    if "dashscope" in (base_url or "").lower() and "qwen" in (model or "").lower():
+        return {"enable_thinking": False}
+    return {}
+
+
+def _extract_chat_message_text(body: Any) -> str:
+    if not isinstance(body, dict):
+        return ""
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message") if isinstance(first.get("message"), dict) else {}
+    raw_content = msg.get("content")
+    if isinstance(raw_content, list):
+        parts = [str(p.get("text") or "") for p in raw_content if isinstance(p, dict)]
+        return "\n".join(p for p in parts if p).strip()
+    if isinstance(raw_content, str):
+        return raw_content.strip()
+    return ""
 
 
 def _has_bailian_credentials(config: Optional[FactoryConfig], explicit_key: str = "") -> bool:
     if explicit_key.strip():
         return True
-    if _cfg_get(config, "DASHSCOPE_API_KEY", ""):
+    if _resolve_dashscope_key(config):
         return True
     bailian_cfg = Path.home() / ".bailian" / "config.json"
     return bailian_cfg.is_file()
@@ -166,6 +202,9 @@ def detect_eval_vlm_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
     api_key = _cfg_get(config, "EVAL_VLM_API_KEY", "")
     base_url = _cfg_get(config, "EVAL_VLM_BASE_URL", "").rstrip("/")
     model = _cfg_get(config, "EVAL_VLM_MODEL", "")
+    dashscope_key = _resolve_dashscope_key(config)
+    llm_model = _cfg_get(config, "LLM_MODEL", "")
+    llm_base_url = _cfg_get(config, "LLM_BASE_URL", "").rstrip("/")
 
     if mode == "off":
         return {
@@ -187,6 +226,7 @@ def detect_eval_vlm_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
                 "base_url": base_url,
                 "isolated": True,
                 "configured": True,
+                "key_source": "EVAL_VLM_API_KEY",
                 "reason": f"已配置独立 VLM API（{model}），与生成模型隔离",
             }
         return {
@@ -236,7 +276,28 @@ def detect_eval_vlm_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
             "base_url": base_url,
             "isolated": True,
             "configured": True,
+            "key_source": "EVAL_VLM_API_KEY",
             "reason": f"自动选用独立 VLM API（{model}），与生成模型隔离",
+        }
+
+    if dashscope_key:
+        eff_model = model or DEFAULT_OMNI_MODEL
+        isolated = (llm_model.strip().lower() != eff_model.strip().lower()) or (
+            bool(llm_base_url) and "dashscope" not in llm_base_url.lower()
+        )
+        return {
+            "mode": "auto",
+            "backend": "openai_compat",
+            "model": eff_model,
+            "base_url": DASHSCOPE_COMPAT_BASE_URL,
+            "isolated": isolated,
+            "configured": True,
+            "key_source": "DASHSCOPE_API_KEY",
+            "reason": (
+                f"自动复用 .env 千问 Key（{eff_model}），与生成模型隔离"
+                if isolated
+                else f"自动复用 .env 千问 Key（{eff_model}）"
+            ),
         }
 
     if shutil.which("bl") and _has_bailian_credentials(config, api_key):
@@ -258,19 +319,20 @@ def detect_eval_vlm_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
         "base_url": "",
         "isolated": True,
         "configured": False,
-        "reason": "未配置独立 VLM（需设置 EVAL_VLM_* 或本机百炼 bl CLI；绝不将文本生成模型误作 VLM）",
+        "reason": "未配置独立 VLM（需设置 EVAL_VLM_*、.env DASHSCOPE_API_KEY 或本机百炼 bl CLI；绝不将文本生成模型误作 VLM）",
     }
 
 
 def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
-    """Detect dedicated Eval ASR backend (`openai_compat` | `local_whisper` | `bl_cli` | `none`)."""
+    """Detect dedicated Eval ASR backend (`openai_compat` | `local_whisper` | `omni_audio` | `bl_cli` | `none`)."""
     mode = (_cfg_get(config, "EVAL_ASR_MODE", "auto") or "auto").strip().lower()
-    if mode not in ("auto", "openai_compat", "bl_cli", "local_whisper", "off"):
+    if mode not in ("auto", "openai_compat", "omni_audio", "bl_cli", "local_whisper", "off"):
         mode = "auto"
 
     api_key = _cfg_get(config, "EVAL_ASR_API_KEY", "")
     base_url = _cfg_get(config, "EVAL_ASR_BASE_URL", "").rstrip("/")
     model = _cfg_get(config, "EVAL_ASR_MODEL", "")
+    dashscope_key = _resolve_dashscope_key(config)
 
     if mode == "off":
         return {
@@ -291,6 +353,7 @@ def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
                 "model": eff_model,
                 "base_url": base_url,
                 "configured": True,
+                "key_source": "EVAL_ASR_API_KEY",
                 "reason": f"已配置独立 ASR API（{eff_model}）",
             }
         return {
@@ -300,6 +363,28 @@ def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
             "base_url": base_url,
             "configured": False,
             "reason": "EVAL_ASR_MODE=openai_compat 缺少 EVAL_ASR_API_KEY 或 EVAL_ASR_BASE_URL",
+        }
+
+    if mode == "omni_audio":
+        eff_key = dashscope_key or api_key
+        if eff_key:
+            eff_model = model or DEFAULT_OMNI_MODEL
+            return {
+                "mode": "omni_audio",
+                "backend": "omni_audio",
+                "model": eff_model,
+                "base_url": base_url or DASHSCOPE_COMPAT_BASE_URL,
+                "configured": True,
+                "key_source": "DASHSCOPE_API_KEY" if dashscope_key else "EVAL_ASR_API_KEY",
+                "reason": f"已配置千问原生听音转写（{eff_model}）",
+            }
+        return {
+            "mode": "omni_audio",
+            "backend": "none",
+            "model": model or DEFAULT_OMNI_MODEL,
+            "base_url": base_url or DASHSCOPE_COMPAT_BASE_URL,
+            "configured": False,
+            "reason": "EVAL_ASR_MODE=omni_audio 缺少 DASHSCOPE_API_KEY 或 EVAL_ASR_API_KEY",
         }
 
     if mode == "local_whisper":
@@ -358,6 +443,7 @@ def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
             "model": eff_model,
             "base_url": base_url,
             "configured": True,
+            "key_source": "EVAL_ASR_API_KEY",
             "reason": f"自动选用独立 ASR API（{eff_model}）",
         }
 
@@ -371,6 +457,18 @@ def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
             "base_url": "",
             "configured": True,
             "reason": f"自动选用本地 Whisper 引擎（{engine}, model={eff_model}）",
+        }
+
+    if dashscope_key:
+        eff_model = model or DEFAULT_OMNI_MODEL
+        return {
+            "mode": "auto",
+            "backend": "omni_audio",
+            "model": eff_model,
+            "base_url": DASHSCOPE_COMPAT_BASE_URL,
+            "configured": True,
+            "key_source": "DASHSCOPE_API_KEY",
+            "reason": f"自动复用 .env 千问 Key（{eff_model} 原生听音转写）",
         }
 
     if shutil.which("bl") and _has_bailian_credentials(config, api_key):
@@ -390,7 +488,7 @@ def detect_eval_asr_backend(config: Optional[FactoryConfig]) -> Dict[str, Any]:
         "model": "",
         "base_url": "",
         "configured": False,
-        "reason": "未配置独立 ASR 后端（支持 EVAL_ASR_* API、本地 Whisper 或本机百炼 bl CLI）",
+        "reason": "未配置独立 ASR 后端（支持 EVAL_ASR_* API、本地 Whisper、.env DASHSCOPE_API_KEY 或本机百炼 bl CLI）",
     }
 
 
@@ -555,7 +653,10 @@ def call_independent_eval_vlm(
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
                 )
 
-            api_key = _cfg_get(config, "EVAL_VLM_API_KEY", "")
+            if info.get("key_source") == "DASHSCOPE_API_KEY":
+                api_key = _resolve_dashscope_key(config) or _cfg_get(config, "EVAL_VLM_API_KEY", "")
+            else:
+                api_key = _cfg_get(config, "EVAL_VLM_API_KEY", "") or _resolve_dashscope_key(config)
             resp = httpx.post(
                 f"{info['base_url']}/chat/completions",
                 headers={
@@ -565,6 +666,8 @@ def call_independent_eval_vlm(
                 json={
                     "model": info["model"],
                     "temperature": 0.1,
+                    "max_tokens": 1600,
+                    **_dashscope_thinking_extra(info["base_url"], info["model"]),
                     "messages": [{"role": "user", "content": content_parts}],
                 },
                 timeout=60.0,
@@ -573,11 +676,10 @@ def call_independent_eval_vlm(
                 base_unverified["error"] = f"VLM HTTP {resp.status_code}: {resp.text[:200]}"
                 return base_unverified
             body = resp.json()
-            raw_content = (((body.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
-            if isinstance(raw_content, list):
-                raw_reply = "\n".join(str(p.get("text") or "") for p in raw_content if isinstance(p, dict))
-            else:
-                raw_reply = str(raw_content)
+            raw_reply = _extract_chat_message_text(body)
+            if not raw_reply:
+                base_unverified["error"] = "独立 VLM 返回空内容（可能因输出被截断）"
+                return base_unverified
 
         elif info["backend"] == "bl_cli":
             cmd = [
@@ -644,6 +746,218 @@ def call_independent_eval_vlm(
         "dimensions": dims,
         "error": "",
     }
+
+
+def review_scene_frame_with_vlm(
+    png_bytes: bytes,
+    *,
+    config: Optional[FactoryConfig],
+    scene_title: str,
+    visual_metaphor: str,
+    visual_archetype: str,
+    spoken_lines: Sequence[str],
+    aspect_ratio: str = "16:9",
+) -> Dict[str, Any]:
+    """Per-scene 'Open-Eyes' editorial Art Director VLM critique for motion generation loop."""
+    info = detect_eval_vlm_backend(config)
+    if not info.get("configured") or info.get("mode") == "off":
+        return {
+            "available": False,
+            "passed": True,
+            "status": "UNVERIFIED",
+            "backend": "none",
+            "model": "",
+            "scores": {},
+            "is_generic_cards": False,
+            "summary": "",
+            "fix_instruction": "",
+        }
+
+    if not png_bytes:
+        return {
+            "available": False,
+            "passed": True,
+            "status": "UNVERIFIED",
+            "backend": info["backend"],
+            "model": info["model"],
+            "scores": {},
+            "is_generic_cards": False,
+            "summary": "",
+            "fix_instruction": "",
+            "error": "缺少待审画面 PNG 数据",
+        }
+
+    lines_clean = [str(line).strip() for line in (spoken_lines or []) if str(line).strip()]
+    spoken_block = "\n".join(f"- {ln}" for ln in lines_clean[:12]) or "（无旁白文本）"
+
+    prompt = (
+        "你是一位严苛的顶尖编辑部动态平面艺术总监（Editorial Motion Art Director），"
+        "负责对刚渲染出来的单幕关键帧进行『睁眼审片』，严防平庸的圆角卡片排排坐、空洞装饰、文不对图或阅读困难。\n"
+        f"【画幅比例】{aspect_ratio}\n"
+        f"【本幕标题】{scene_title or '未命名'}\n"
+        f"【要求视觉原型 (visual_archetype)】{visual_archetype or '未指定'}\n"
+        f"【要求视觉隐喻 (visual_metaphor)】{visual_metaphor or '未指定'}\n"
+        f"【本幕旁白台词】\n{spoken_block}\n\n"
+        "请直接观察截图，从以下维度严格打分并输出唯一一个合法 JSON 对象（不要输出 Markdown 以外的解释）：\n"
+        "{\n"
+        '  "content_fit": 1-5整数（画面隐喻是否真正贴合台词核心与指定原型，而非无关图形或空框）,\n'
+        '  "aesthetics": 1-5整数（构图张力、主次层次、留白节奏与配色是否达到编辑级动效审美）,\n'
+        '  "legibility": 1-5整数（字体大小、对比度、边距与无遮挡可读性是否达标）,\n'
+        '  "is_generic_cards": true或false（是否沦为千篇一律的通用圆角信息卡排排坐/套模板）,\n'
+        '  "summary": "一句话评价当前画面表现",\n'
+        '  "fix_instruction": "若任一项<4分或is_generic_cards为true，给出具体可执行的画面/构图/字号重构指令；若全部达标则输出空字符串"\n'
+        "}"
+    )
+
+    tmp_jpeg_path: Optional[Path] = None
+    try:
+        with Image.open(io.BytesIO(png_bytes)) as im:
+            rgb = im.convert("RGB")
+            if max(rgb.width, rgb.height) > 1024:
+                rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=82)
+            jpeg_bytes = buf.getvalue()
+
+        raw_reply = ""
+        if info["backend"] == "openai_compat":
+            b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+            if info.get("key_source") == "DASHSCOPE_API_KEY":
+                api_key = _resolve_dashscope_key(config) or _cfg_get(config, "EVAL_VLM_API_KEY", "")
+            else:
+                api_key = _cfg_get(config, "EVAL_VLM_API_KEY", "") or _resolve_dashscope_key(config)
+            resp = httpx.post(
+                f"{info['base_url']}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": info["model"],
+                    "temperature": 0.1,
+                    "max_tokens": 1400,
+                    **_dashscope_thinking_extra(info["base_url"], info["model"]),
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                                },
+                            ],
+                        }
+                    ],
+                },
+                timeout=35.0,
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"VLM HTTP {resp.status_code}: {resp.text[:200]}")
+            raw_reply = _extract_chat_message_text(resp.json())
+            if not raw_reply:
+                raise ValueError("VLM 返回空内容（可能因输出被截断）")
+
+        elif info["backend"] == "bl_cli":
+            fd, tmp_str = tempfile.mkstemp(prefix="scene_vlm_", suffix=".jpg")
+            os.close(fd)
+            tmp_jpeg_path = Path(tmp_str)
+            tmp_jpeg_path.write_bytes(jpeg_bytes)
+            cmd = [
+                "bl",
+                "vision",
+                "describe",
+                "--image",
+                str(tmp_jpeg_path),
+                "--prompt",
+                prompt,
+                "--model",
+                info["model"],
+                "--output",
+                "json",
+                "--quiet",
+                "--non-interactive",
+            ]
+            eval_key = _cfg_get(config, "EVAL_VLM_API_KEY", "")
+            if eval_key:
+                cmd.extend(["--api-key", eval_key])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=35, check=False)
+            if res.returncode != 0:
+                err_msg = (res.stderr or res.stdout or "").strip()[:240]
+                raise RuntimeError(f"bl vision describe 失败 (rc={res.returncode}): {err_msg}")
+            raw_reply = _extract_bl_text(res.stdout or "")
+        else:
+            raise RuntimeError(info.get("reason") or "不支持的 VLM 后端")
+
+        parsed = _extract_json_object(raw_reply)
+        content_fit = _coerce_score_1_5(parsed.get("content_fit"))
+        aesthetics = _coerce_score_1_5(parsed.get("aesthetics"))
+        legibility = _coerce_score_1_5(parsed.get("legibility"))
+        if content_fit is None or aesthetics is None or legibility is None:
+            raise ValueError("VLM 响应缺少必需的 1-5 评分字段")
+
+        raw_generic = parsed.get("is_generic_cards")
+        if isinstance(raw_generic, bool):
+            is_generic_cards = raw_generic
+        else:
+            is_generic_cards = str(raw_generic or "").strip().lower() in ("true", "1", "yes")
+
+        passed = (
+            content_fit >= 4
+            and aesthetics >= 4
+            and legibility >= 4
+            and not is_generic_cards
+        )
+        summary = str(parsed.get("summary") or "").strip()[:400]
+        raw_fix = str(parsed.get("fix_instruction") or "").strip()[:800]
+        if passed:
+            fix_instruction = ""
+        else:
+            if raw_fix:
+                fix_instruction = raw_fix
+            else:
+                weak_parts: List[str] = []
+                if is_generic_cards:
+                    weak_parts.append("打破通用卡片排排坐模板")
+                if content_fit < 4:
+                    weak_parts.append(f"强化视觉隐喻与原型 {visual_archetype or '构图'} 贴合度")
+                if aesthetics < 4:
+                    weak_parts.append("提升版式构图张力与主次视觉焦点")
+                if legibility < 4:
+                    weak_parts.append("增大主标题与关键信息字号并拉开留白避免拥挤")
+                fix_instruction = "；".join(weak_parts) or "请重构本幕画面构图与层次以达到编辑级标准"
+
+        return {
+            "available": True,
+            "passed": passed,
+            "status": "PASS" if passed else "REVIEW",
+            "backend": info["backend"],
+            "model": info["model"],
+            "scores": {
+                "content_fit": content_fit,
+                "aesthetics": aesthetics,
+                "legibility": legibility,
+            },
+            "is_generic_cards": is_generic_cards,
+            "summary": summary,
+            "fix_instruction": fix_instruction,
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "passed": True,
+            "status": "UNVERIFIED",
+            "backend": info["backend"],
+            "model": info["model"],
+            "scores": {},
+            "is_generic_cards": False,
+            "summary": "",
+            "fix_instruction": "",
+            "error": str(exc),
+        }
+    finally:
+        if tmp_jpeg_path is not None:
+            tmp_jpeg_path.unlink(missing_ok=True)
 
 
 def _parse_bl_asr_json(raw_stdout: str) -> Tuple[str, List[Dict[str, Any]]]:
@@ -800,6 +1114,97 @@ def transcribe_mp4_audio(
                             "text": str(sg["text"]).strip(),
                         }
                     )
+
+        elif info["backend"] == "omni_audio":
+            if info.get("key_source") == "EVAL_ASR_API_KEY":
+                api_key = _cfg_get(config, "EVAL_ASR_API_KEY", "") or _resolve_dashscope_key(config)
+            else:
+                api_key = _resolve_dashscope_key(config) or _cfg_get(config, "EVAL_ASR_API_KEY", "")
+
+            with wave.open(str(wav_path), "rb") as wf:
+                n_channels = wf.getnchannels()
+                sampwidth = wf.getsampwidth()
+                framerate = wf.getframerate()
+                total_frames = wf.getnframes()
+                chunk_max_frames = max(1, int(framerate * 30))
+                wav_chunks: List[Tuple[float, float, bytes]] = []
+                offset_frames = 0
+                while offset_frames < total_frames:
+                    frames_to_read = min(chunk_max_frames, total_frames - offset_frames)
+                    raw_pcm = wf.readframes(frames_to_read)
+                    if not raw_pcm:
+                        break
+                    start_s = round(offset_frames / float(framerate), 3)
+                    end_s = round((offset_frames + frames_to_read) / float(framerate), 3)
+                    # Skip negligible trailing silence slivers (<50ms) when previous chunks exist
+                    if wav_chunks and (end_s - start_s) < 0.05:
+                        offset_frames += frames_to_read
+                        continue
+                    cbuf = io.BytesIO()
+                    with wave.open(cbuf, "wb") as out_wf:
+                        out_wf.setnchannels(n_channels)
+                        out_wf.setsampwidth(sampwidth)
+                        out_wf.setframerate(framerate)
+                        out_wf.writeframes(raw_pcm)
+                    wav_chunks.append((start_s, end_s, cbuf.getvalue()))
+                    offset_frames += frames_to_read
+
+            if not wav_chunks:
+                unverified["error"] = "提取的 16kHz 音频为空"
+                return unverified
+
+            chunk_texts: List[str] = []
+            for start_s, end_s, wav_bytes in wav_chunks:
+                b64_audio = base64.b64encode(wav_bytes).decode("ascii")
+                resp = httpx.post(
+                    f"{info['base_url']}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": info["model"],
+                        "temperature": 0.0,
+                        "max_tokens": 1000,
+                        **_dashscope_thinking_extra(info["base_url"], info["model"]),
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_audio",
+                                        "input_audio": {
+                                            "data": f"data:audio/wav;base64,{b64_audio}",
+                                            "format": "wav",
+                                        },
+                                    },
+                                    {
+                                        "type": "text",
+                                        "text": (
+                                            "请逐字准确转写这段中文视频旁白，保留原始数字与专有名词，"
+                                            "只输出转写文本本身，不要添加解释或标点修饰说明。"
+                                        ),
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    timeout=90.0,
+                )
+                if resp.status_code != 200:
+                    unverified["error"] = f"Omni Audio HTTP {resp.status_code}: {resp.text[:200]}"
+                    return unverified
+                chunk_text = _extract_chat_message_text(resp.json())
+                if chunk_text:
+                    chunk_texts.append(chunk_text)
+                    segments.append(
+                        {
+                            "start_s": start_s,
+                            "end_s": end_s,
+                            "text": chunk_text,
+                        }
+                    )
+            full_text = " ".join(chunk_texts).strip()
 
         elif info["backend"] == "bl_cli":
             cmd = [
@@ -1211,6 +1616,18 @@ def compare_asr_with_srt(
 
     asr_tokens = extract_numeric_tokens(asr_text)
     asr_cores = {_canonical_num_core(t) for t in asr_tokens}
+    # Add scale-unit equivalents (e.g. "一千八百万" -> 18000000 <-> "1800万元" -> 1800)
+    expanded_asr_cores = set(asr_cores)
+    for c in list(asr_cores):
+        try:
+            fv = float(c)
+            for scale in (10_000.0, 100_000_000.0):
+                if fv >= scale and (fv / scale).is_integer():
+                    expanded_asr_cores.add(str(int(fv / scale)))
+                if 0 < fv < 100_000 and (fv * scale).is_integer():
+                    expanded_asr_cores.add(str(int(fv * scale)))
+        except ValueError:
+            pass
 
     expected_numbers: List[str] = []
     expected_seen = set()
@@ -1225,7 +1642,7 @@ def compare_asr_with_srt(
             if num not in expected_seen:
                 expected_seen.add(num)
                 expected_numbers.append(num)
-            if core not in asr_cores and num not in missing_seen:
+            if core not in expanded_asr_cores and num not in missing_seen:
                 missing_seen.add(num)
                 missing_numbers.append(num)
                 issues.append(

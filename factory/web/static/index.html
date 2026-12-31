@@ -1072,7 +1072,7 @@
                   <p class="muted">独立配置成片 VLM 视觉复核与 ASR 语音听审服务，与生成用文本大模型隔离</p>
                 </div>
                 <div class="callout callout-info">
-                  说明：独立评审模型与生成用文本大模型完全隔离（防自审偏见）；本地 macOS Apple Vision 画数时序 OCR 核查默认离线自动运行，零 API 成本。
+                  说明：独立评审模型与生成用文本大模型完全隔离（防自审偏见）；自动检测将优先复用已配置的千问 DASHSCOPE_API_KEY 调用 qwen3.8-omni-flash 同时完成睁眼审图与听音核对（与 DeepSeek 生成模型完全隔离）；本地 macOS Apple Vision 画数时序 OCR 核查默认离线自动运行，零 API 成本。
                 </div>
                 <div class="stacked-form model-form-body">
                   <div class="control-block">
@@ -1091,7 +1091,7 @@
                       </label>
                       <label class="field-stack" for="set-eval-vlm-model">
                         <span>模型名称</span>
-                        <input id="set-eval-vlm-model" type="text" placeholder="qwen3-vl-plus / gpt-4o-mini / gemini-2.5-flash" />
+                        <input id="set-eval-vlm-model" type="text" placeholder="qwen3.8-omni-flash / qwen3-vl-plus / gpt-4o-mini" />
                       </label>
                     </div>
                   </div>
@@ -1112,7 +1112,7 @@
                       </label>
                       <label class="field-stack" for="set-eval-asr-model">
                         <span>模型名称</span>
-                        <input id="set-eval-asr-model" type="text" placeholder="fun-asr / whisper-1" />
+                        <input id="set-eval-asr-model" type="text" placeholder="qwen3.8-omni-flash / fun-asr / whisper-1" />
                       </label>
                     </div>
                   </div>
